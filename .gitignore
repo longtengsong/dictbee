@@ -36,3 +36,6 @@ eval/*.mp4
 .verify/
 .pipcache/
 .models/
+
+# E2E 截图输出
+e2e/shots/
