@@ -1,0 +1,68 @@
+/* ============================================================
+   #/dev/player —— U7 SegmentPlayer 验收屏（仅 dev build 引入）
+   播放控制区类名照抄设计稿（page-mode.html / segment.html）：
+   .player / .ab(.track .seg-a .head .meta) / .transport / .seg / .chip
+   其余 .dev-* 为验收屏自身布局，不进生产屏。
+   ============================================================ */
+
+.dev-wrap {
+  max-width: 980px;
+  margin: 0 auto;
+  padding: var(--sp-4) var(--sp-5) var(--sp-6);
+  display: grid;
+  gap: var(--sp-3);
+}
+
+.dev-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.dev-col { display: flex; flex-direction: column; gap: 8px; }
+.dev-grow { flex: 1; min-width: 180px; }
+
+.dev-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-12);
+  color: var(--muted);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.dev-input {
+  border: 1px solid var(--line);
+  border-radius: var(--r-s);
+  background: var(--surface);
+  color: var(--ink);
+  padding: 7px 10px;
+  font-size: var(--fs-13);
+}
+.dev-num { width: 96px; font-variant-numeric: tabular-nums; }
+
+.dev-player-card { max-width: 100%; }
+.dev-video-host video {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #000;
+}
+
+/* ---- A-B 循环条（照抄 page-mode.html .ab 段，逐字未改）---- */
+.ab { padding: 6px 18px 10px; border-top: 1px solid var(--line); }
+.ab .track { position: relative; height: 12px; border-radius: var(--r-full); background: var(--surface-2); margin-bottom: 6px; }
+.ab .track .seg-a { position: absolute; top: 0; bottom: 0; left: 40%; right: 60%; border-radius: var(--r-full); background: var(--accent-soft); border: 1.5px solid var(--accent); }
+.ab .track .head { position: absolute; top: -4px; bottom: -4px; width: 2px; background: var(--ink); left: 52%; }
+.ab .meta { display: flex; align-items: center; gap: 10px; font-size: var(--fs-12); color: var(--muted); }
+.ab .meta .grow { flex: 1; font-variant-numeric: tabular-nums; }
+
+/* ---- transport（照抄 page-mode.html，逐字未改）---- */
+.transport { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.transport .chip { font-variant-numeric: tabular-nums; }
+
+.dev-log {
+  margin: 0;
+  font: 12px/1.7 ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--muted);
+  max-height: 200px;
+  overflow: auto;
+  white-space: pre-wrap;
+  user-select: text;
+}

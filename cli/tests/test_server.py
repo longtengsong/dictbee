@@ -1,0 +1,275 @@
+"""serve 纯逻辑 + HTTP 层单测（mvp.md §4.6）。不含 ASR：任务执行链路由真机 e2e 验证。
+
+运行：cd cli && .venv/bin/python -m unittest tests.test_server -v
+"""
+
+import json
+import socket
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+from dictbee_cli.server import JobManager, make_server, parse_multipart
+
+FAKE_PAYLOAD = {
+    "format": "dictbee.sentences", "version": 1,
+    "media": {"durationMs": 1000},
+    "sentences": [{"index": 0, "startMs": 0, "endMs": 500, "text": "hi", "source": "asr"}],
+}
+
+MP_BODY = (
+    b"--XBOUND\r\n"
+    b'Content-Disposition: form-data; name="file"; filename="les1.mp4"\r\n'
+    b"Content-Type: video/mp4\r\n\r\n"
+    b"\x00\x01binary\xff\xfe\x0d\x0aDATA\r\n"
+    b"--XBOUND\r\n"
+    b'Content-Disposition: form-data; name="gapMs"\r\n\r\n'
+    b"700\r\n"
+    b"--XBOUND\r\n"
+    b'Content-Disposition: form-data; name="maxWords"\r\n\r\n'
+    b"25\r\n"
+    b"--XBOUND--\r\n"
+)
+
+
+class MultipartTest(unittest.TestCase):
+    def test_parse_file_and_params(self):
+        parts = parse_multipart("multipart/form-data; boundary=XBOUND", MP_BODY)
+        self.assertEqual(parts["file"], ("les1.mp4", b"\x00\x01binary\xff\xfe\x0d\x0aDATA"))
+        self.assertEqual(parts["gapMs"], (None, b"700"))
+        self.assertEqual(parts["maxWords"], (None, b"25"))
+
+    def test_missing_boundary_raises(self):
+        with self.assertRaises(ValueError):
+            parse_multipart("application/json", MP_BODY)
+
+
+class JobLifecycleTest(unittest.TestCase):
+    def setUp(self):
+        self.mgr = JobManager(tmp_root=Path(self.enterContext(
+            tempfile.TemporaryDirectory())))
+        self.job = self.mgr.create("a.mp4", b"\x00data", {"gapMs": "600"})
+        self.mgr.model_name = "small"
+
+    def test_queued_then_status_shape(self):
+        st = self.mgr.status(self.job.id)
+        self.assertEqual(st, {"phase": "queued", "pct": 0.0, "etaSec": None, "error": None})
+
+    def test_progress_and_complete(self):
+        self.mgr.begin(self.job)
+        self.assertEqual(self.mgr.status(self.job.id)["phase"], "decode")
+        self.job.t_start = time.monotonic()
+        self.mgr.progress(self.job, seg_end_s=10.0, total_s=100.0)
+        st = self.mgr.status(self.job.id)
+        self.assertEqual(st["phase"], "transcribe")
+        self.assertEqual(st["pct"], 10.0)
+        self.assertIsNotNone(st["etaSec"])
+        self.mgr.complete(self.job, FAKE_PAYLOAD)
+        st = self.mgr.status(self.job.id)
+        self.assertEqual((st["phase"], st["pct"], st["etaSec"]), ("done", 100.0, None))
+        self.assertEqual(self.mgr.list_unfinished(), [])  # 终态不进「解析中」列表
+        self.assertTrue(self.mgr.jobs[self.job.id].finished)
+
+    def test_result_needs_done(self):
+        code, obj = self.mgr.result(self.job.id)
+        self.assertEqual(code, 409)
+        self.assertIn("error", obj)
+
+    def test_result_after_done_200_and_keeps_record(self):
+        self.mgr.complete(self.job, FAKE_PAYLOAD)
+        code, obj = self.mgr.result(self.job.id)
+        self.assertEqual(code, 200)
+        self.assertEqual(obj, FAKE_PAYLOAD)
+
+    def test_cancel_queued_and_unknown_and_finished(self):
+        code, obj = self.mgr.cancel(self.job.id)
+        self.assertEqual((code, self.mgr.status(self.job.id)["phase"]), (200, "cancelled"))
+        code, obj = self.mgr.cancel(self.job.id)
+        self.assertEqual(code, 409)
+        self.assertEqual(self.mgr.cancel("j404")[0], 404)
+        self.assertEqual(self.mgr.result("j404")[0], 404)
+
+    def test_fail_sets_error(self):
+        self.mgr.begin(self.job)
+        self.mgr.fail(self.job, "解码失败")
+        self.assertEqual(self.mgr.status(self.job.id)["phase"], "error")
+        code, obj = self.mgr.result(self.job.id)
+        self.assertEqual(code, 409)
+        self.assertIn("解码失败", obj["error"])
+
+    def test_prune_after_24h(self):
+        self.job.created -= 25 * 3600
+        self.mgr.prune()
+        self.assertIsNone(self.mgr.status(self.job.id))  # 过期 job 连记录一起清理
+
+
+class JobArgsGuardTest(unittest.TestCase):
+    """断句参数下界（maxWords ≥ 1 / gapMs > 0）：非法值入队前即拒，不留孤儿临时文件。"""
+
+    def setUp(self):
+        self.mgr = JobManager(tmp_root=Path(self.enterContext(
+            tempfile.TemporaryDirectory())))
+
+    def test_job_args_rejects_out_of_bounds(self):
+        for params in ({"maxWords": "0"}, {"maxWords": "-1"}, {"gapMs": "0"}, {"gapMs": "-5"},
+                       {"pauseSplitMs": "0"}, {"pauseSplitMs": "-5"}, {"pauseSplitMs": "abc"},
+                       {"padStartMs": "-1"}, {"padStartMs": "abc"}):
+            with self.assertRaises(ValueError):
+                self.mgr._job_args(params)
+
+    def test_job_args_defaults_pass(self):
+        a = self.mgr._job_args({})
+        self.assertEqual((a.gap_ms, a.pause_split_ms, a.max_words), (600, 900, 30))
+        # A1/B1 新参缺省：句首气口 150，prompt/hotwords 不传（None，行为与历史一致）
+        self.assertEqual(a.pad_start_ms, 150)
+        self.assertIsNone(a.initial_prompt)
+        self.assertIsNone(a.hotwords)
+
+    def test_create_rejects_bad_params_without_tmp_file(self):
+        for params in ({"maxWords": "0"}, {"gapMs": "-5"}, {"maxWords": "abc"},
+                       {"pauseSplitMs": "0"}, {"pauseSplitMs": "abc"}):
+            with self.assertRaises(ValueError):
+                self.mgr.create("a.mp4", b"\x00data", params)
+        self.assertEqual(list(self.mgr.tmp_root.iterdir()), [])
+
+    def test_pause_split_ms_form_param_passthrough(self):
+        """serve parse 表单 pauseSplitMs → job args → 停顿优先断句参数（默认 900）。"""
+        job = self.mgr.create("b.mp4", b"\x00data", {"pauseSplitMs": "1200"})
+        self.assertEqual(job.args.pause_split_ms, 1200)
+
+    def test_pad_start_prompt_hotwords_form_passthrough(self):
+        """serve 表单 padStartMs/initialPrompt/hotwords 透传；空串/纯空白按缺省不传。"""
+        job = self.mgr.create("c.mp4", b"\x00data", {"padStartMs": "200",
+                                                     "initialPrompt": "Read like the textbook.",
+                                                     "hotwords": "DictBee CTranslate2"})
+        self.assertEqual(job.args.pad_start_ms, 200)
+        self.assertEqual(job.args.initial_prompt, "Read like the textbook.")
+        self.assertEqual(job.args.hotwords, "DictBee CTranslate2")
+        blank = self.mgr.create("d.mp4", b"\x00data", {"padStartMs": "", "initialPrompt": "  ",
+                                                       "hotwords": "\t"})
+        self.assertEqual(blank.args.pad_start_ms, 150)  # 空串回默认
+        self.assertIsNone(blank.args.initial_prompt)
+        self.assertIsNone(blank.args.hotwords)
+
+
+class HttpLayerTest(unittest.TestCase):
+    """起真实 ThreadingHTTPServer（端口 0 随机）自请求：ping / 400 / 404 / CORS。"""
+
+    def setUp(self):
+        self.mgr = JobManager(tmp_root=Path(self.enterContext(
+            tempfile.TemporaryDirectory())))
+        self.srv = make_server(self.mgr, "127.0.0.1", 0)
+        self.base = f"http://127.0.0.1:{self.srv.server_address[1]}"
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def tearDown(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+    def get(self, path):
+        with urllib.request.urlopen(self.base + path, timeout=5) as r:
+            return r.status, dict(r.headers), json.loads(r.read())
+
+    def test_ping(self):
+        status, headers, body = self.get("/api/ping")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["Access-Control-Allow-Origin"], "*")
+        self.assertEqual(body, {"tool": "dictbee-cli", "version": "0.1.0", "model": "small"})
+
+    def test_jobs_list_empty_and_unknown_404(self):
+        self.assertEqual(self.get("/api/jobs")[2], [])
+        with self.assertRaises(urllib.error.HTTPError) as cm:
+            self.get("/api/jobs/j99")
+        self.assertEqual(cm.exception.code, 404)
+
+    def test_parse_without_file_400(self):
+        body = (b"--B\r\nContent-Disposition: form-data; name=\"gapMs\"\r\n\r\n600\r\n--B--\r\n")
+        req = urllib.request.Request(self.base + "/api/parse", data=body, method="POST",
+                                     headers={"Content-Type": "multipart/form-data; boundary=B"})
+        try:
+            urllib.request.urlopen(req, timeout=5)
+            self.fail("应当 400")
+        except urllib.error.HTTPError as e:
+            self.assertEqual(e.code, 400)
+            self.assertIn("file", json.loads(e.read())["error"])
+
+    def test_parse_bad_content_type_400(self):
+        req = urllib.request.Request(self.base + "/api/parse", data=b"x", method="POST",
+                                     headers={"Content-Type": "application/json"})
+        try:
+            urllib.request.urlopen(req, timeout=5)
+            self.fail("应当 400")
+        except urllib.error.HTTPError as e:
+            self.assertEqual(e.code, 400)
+
+    def test_parse_out_of_bounds_split_params_400(self):
+        """maxWords=0/负数、gapMs 非正 → 400 人话错误（不会入队卡死 worker）。"""
+        for field, val in (("maxWords", "0"), ("maxWords", "-1"), ("gapMs", "0"), ("gapMs", "-5"),
+                           ("pauseSplitMs", "0"), ("pauseSplitMs", "-1")):
+            body = (
+                b"--B\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.mp4\"\r\n\r\n"
+                b"data\r\n"
+                b"--B\r\nContent-Disposition: form-data; name=\"" + field.encode() + b"\"\r\n\r\n"
+                + val.encode() + b"\r\n--B--\r\n"
+            )
+            req = urllib.request.Request(self.base + "/api/parse", data=body, method="POST",
+                                         headers={"Content-Type": "multipart/form-data; boundary=B"})
+            try:
+                urllib.request.urlopen(req, timeout=5)
+                self.fail(f"{field}={val} 应当 400")
+            except urllib.error.HTTPError as e:
+                self.assertEqual(e.code, 400)
+                self.assertIn("参数非法", json.loads(e.read())["error"])
+
+    def test_unknown_route_404(self):
+        with self.assertRaises(urllib.error.HTTPError) as cm:
+            self.get("/api/nope")
+        self.assertEqual(cm.exception.code, 404)
+
+
+@unittest.skipUnless(socket.has_ipv6, "本机无 IPv6 栈")
+class DualStackBindTest(unittest.TestCase):
+    """默认 make_server 双栈监听（"::" + IPV6_V6ONLY=0）：::1 与 127.0.0.1 同端口 ping 都通。
+
+    回归背景（用户环境）：旧默认只绑 127.0.0.1，浏览器把 localhost 解析成 ::1 时探针一律
+    拒连（curl -6 → ECONNREFUSED）→ 导入页永远「CLI 未运行 · 每 5s 自动重试中」。
+    """
+
+    def setUp(self):
+        self.mgr = JobManager(tmp_root=Path(self.enterContext(
+            tempfile.TemporaryDirectory())))
+        try:
+            # 显式 port=0（注释本意「端口 0 随机」）：本机已有 dictbee-serve 占用默认
+            # 8765 时，固定端口会让 IPv6 绑定 EADDRINUSE → 静默回退 IPv4 → 断言假失败
+            self.srv = make_server(self.mgr, port=0)
+        except OSError:
+            self.skipTest("本机不支持 IPv6 双栈监听")
+        self.port = self.srv.server_address[1]
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def tearDown(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+    def test_dual_stack_socket_keeps_ipv4_mapped(self):
+        self.assertEqual(self.srv.address_family, socket.AF_INET6)
+        try:
+            v6only = self.srv.socket.getsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY)
+            self.assertEqual(v6only, 0, "IPV6_V6ONLY 应为 0（保留 IPv4 映射，127.0.0.1 同端口可达）")
+        except OSError:  # 个别平台不提供该 sockopt：以两条回环路径实测为准
+            self.skipTest("平台不提供 IPV6_V6ONLY")
+
+    def test_ping_reaches_both_loopbacks(self):
+        for literal in ("127.0.0.1", "[::1]"):
+            with self.subTest(loopback=literal):
+                with urllib.request.urlopen(f"http://{literal}:{self.port}/api/ping", timeout=5) as r:
+                    self.assertEqual(r.status, 200)
+                    self.assertEqual(json.loads(r.read())["tool"], "dictbee-cli")
+
+
+if __name__ == "__main__":
+    unittest.main()

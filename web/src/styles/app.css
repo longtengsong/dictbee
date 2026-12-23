@@ -1,0 +1,390 @@
+/* ============================================================
+   DictBee 公共部件 —— 所有屏共用，样式只写这一份
+   ============================================================ */
+
+/* ---- 应用壳：网页顶栏 + 内容区（iPad Safari 横屏视口）---- */
+.app {
+  height: 100vh;
+  height: 100dvh;
+  display: grid;
+  grid-template-rows: var(--bar-h) minmax(0, 1fr);
+  overflow: hidden;
+}
+
+/* 网页自身导航（非原生 App 外框）：logo + 课程名 + 进度 + 设置 */
+.app-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: 0 var(--sp-5);
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  font-size: var(--fs-15);
+  letter-spacing: -0.01em;
+  color: var(--ink);
+  flex: none; /* 单 app-bar 收编屏内容后，挤压只落在面包屑 b（省略号）与进度条上，品牌不折行 */
+  white-space: nowrap;
+}
+.brand svg { width: 22px; height: 22px; color: var(--ink); }
+.brand small {
+  font-weight: 400;
+  color: var(--muted);
+  font-size: var(--fs-12);
+  margin-left: 2px;
+}
+
+.bar-crumb {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  color: var(--muted);
+  font-size: var(--fs-13);
+  min-width: 0;
+}
+.bar-crumb span, .bar-crumb .sep { white-space: nowrap; } /* 屏名/分隔符不折行，长标题由 b 出省略号 */
+.bar-crumb b { color: var(--ink); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bar-crumb .sep { color: var(--muted); }
+
+.bar-grow { flex: 1; min-width: 0; }
+
+.bar-actions { display: flex; align-items: center; gap: var(--sp-2); }
+
+/* ---- 屏内容注入槽（实现补充）：单 app-bar 统一后（收尾批次 A），各屏顶栏内容经
+   screens/app-bar.ts 写进 #bar-lead / #bar-slot 两个槽；display:contents 让屏内件
+   成为 .app-bar 的直接 flex 子项，子项顺序与原型 app-bar 一致
+   （back 在 brand 前，crumb / grow / 进度 / chip / 动作在 brand 后）---- */
+.bar-lead, .bar-slot { display: contents; }
+
+/* 槽位内的动作组（复盘出口等）：放不下折行而非溢出屏外 */
+.bar-slot .bar-actions { flex-wrap: wrap; min-width: 0; }
+
+/* 槽位内无 href 锚点的可交互态（<a> 不带 href 才不会污染 hash 路由）：指针 + 焦点环
+   （原 .edit-bar / .verdict-bar / .review-bar 屏内规则收编于此） */
+.bar-lead a, .bar-slot a { cursor: pointer; }
+.bar-lead a:focus-visible, .bar-slot a:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* .btn/.chip 的 display 压过 UA 的 [hidden]：全局兜底（原 .dict-host [hidden] 收编）。
+   屏内以 hidden 属性显隐的元素（unfold-btn / badge / hint-chip 等）强制生效 */
+[hidden] { display: none !important; }
+
+/* 顶栏内细进度条 */
+.bar-progress {
+  position: relative;
+  width: clamp(120px, 22vw, 260px);
+  height: 6px;
+  border-radius: var(--r-full);
+  background: var(--surface-2);
+  overflow: hidden;
+}
+.bar-progress i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 37%;
+  border-radius: var(--r-full);
+  background: var(--accent);
+}
+
+/* ---- 内容区 ---- */
+.app-main { min-height: 0; display: flex; }
+
+/* ---- 按钮 ---- */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 18px;
+  border-radius: var(--r-m);
+  font-size: var(--fs-15);
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  transition: transform 0.15s cubic-bezier(0.2, 0.8, 0.2, 1), background 0.15s, box-shadow 0.15s;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.btn svg { width: 18px; height: 18px; flex: none; }
+.btn:active { transform: scale(0.97); }
+
+.btn-primary { background: var(--primary); color: var(--primary-ink); }
+.btn-primary svg { color: var(--primary-ink); }
+.btn-ghost { border: 1px solid var(--line); color: var(--ink); background: var(--surface); }
+.btn-soft { background: var(--primary-soft); color: var(--ink); }
+.btn-accent { background: var(--accent); color: #fff; }
+.btn-danger-soft { background: var(--bad-soft); color: var(--bad); }
+.btn-honey-soft { background: var(--honey-soft); color: var(--honey); }
+.btn-lg { min-height: 52px; padding: 0 22px; font-size: var(--fs-17); border-radius: 14px; }
+.btn-sm { min-height: 36px; padding: 0 12px; font-size: var(--fs-13); }
+
+/* ---- 图标按钮（点击区 ≥44）---- */
+.icon-btn {
+  width: 44px;
+  height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--r-full);
+  color: var(--muted);
+  flex: none;
+}
+.icon-btn svg { width: 22px; height: 22px; }
+.icon-btn:hover { background: var(--surface-2); color: var(--ink); }
+
+/* ---- chip / 标签 ---- */
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: var(--r-full);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: var(--fs-13);
+  white-space: nowrap;
+}
+.chip svg { width: 15px; height: 15px; }
+.chip-on { background: var(--ink); color: var(--primary-ink); border-color: var(--ink); }
+.chip-accent { background: var(--accent-soft); color: var(--accent-ink); border-color: transparent; }
+.chip-honey { background: var(--honey-soft); color: var(--honey); border-color: transparent; }
+.chip-good { background: var(--good-soft); color: var(--good); border-color: transparent; }
+.chip-bad { background: var(--bad-soft); color: var(--bad); border-color: transparent; }
+
+/* ---- 分段控件 ---- */
+.seg {
+  display: inline-flex;
+  padding: 3px;
+  gap: 2px;
+  background: var(--surface-2);
+  border-radius: var(--r-m);
+}
+.seg a, .seg button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 14px;
+  border-radius: 9px;
+  font-size: var(--fs-13);
+  font-weight: 500;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.seg .on { background: var(--surface); color: var(--ink); font-weight: 600; box-shadow: var(--shadow-1); }
+
+/* ---- 卡片 ---- */
+.card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-l);
+  box-shadow: var(--shadow-1);
+}
+
+/* ---- 底部拇指操作栏：关键操作不贴屏幕底边（iOS Safari 工具栏安全边距）---- */
+.thumb-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: var(--sp-3) var(--sp-5) calc(var(--safe-b) + 4px);
+  background: var(--surface);
+  border-top: 1px solid var(--line);
+}
+
+/* ---- 拇指区大按钮（听写会话 / 判定结果共用）---- */
+.tbtn {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 76px;
+  min-height: 60px;
+  border-radius: var(--r-m);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  padding: 6px 12px;
+}
+.tbtn svg { width: 20px; height: 20px; color: var(--muted); }
+.tbtn b { font-size: var(--fs-13); font-weight: 600; }
+.tbtn small { font-size: 12px; color: var(--muted); white-space: nowrap; }
+
+/* ---- 设计标注条（给评审看的交互说明，实现时不渲染）---- */
+.note-strip {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: 8px var(--sp-5) calc(var(--safe-b) + 2px);
+  color: var(--muted);
+  font-size: var(--fs-12);
+  border-top: 1px dashed var(--line);
+  background: var(--bg);
+}
+.note-strip b { color: var(--ink); font-weight: 600; }
+.note-strip .tag {
+  flex: none;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent-ink);
+  background: var(--accent-soft);
+  border-radius: 4px;
+  padding: 1px 6px;
+}
+
+/* ---- 书页帧（视频画面里的教材原文，衬线）---- */
+.page-frame {
+  background: #FFFDF8;
+  color: #2A2A24;
+  border-radius: var(--r-s);
+  font-family: var(--font-book);
+  line-height: 1.75;
+}
+.page-frame .pg-head {
+  display: flex;
+  justify-content: space-between;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  color: #6E6A5F;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+/* ---- 词级 diff 反馈 ---- */
+.diff-line {
+  font-family: var(--font-book);
+  font-size: var(--fs-20);
+  line-height: 2;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  align-items: baseline;
+}
+.w { padding: 1px 6px; border-radius: 6px; white-space: nowrap; }
+.w-ok { color: var(--good); background: var(--good-soft); }
+.w-bad { color: var(--bad); background: var(--bad-soft); text-decoration: line-through; text-decoration-thickness: 1.5px; }
+.w-miss {
+  color: var(--miss);
+  border-bottom: 2.5px solid var(--miss);
+  background: var(--miss-soft);
+  font-style: normal;
+}
+.w-extra { color: var(--muted); background: var(--surface-2); text-decoration: line-through; text-decoration-thickness: 1.5px; }
+
+/* ---- 逐词填空槽位（S5 输入 / S6 回顾共用）---- */
+.slots {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 30px 18px;
+  align-items: flex-end;
+}
+.slot {
+  position: relative;
+  min-width: 30px;
+  padding: 0 3px 7px;
+  font-family: var(--font-book);
+  font-size: var(--fs-20);
+  line-height: 1.35;
+  color: var(--ink);
+  border-bottom: 2.5px solid var(--line);
+  white-space: nowrap;
+}
+.slot--w { width: calc(var(--n) * 0.58em + 8px); } /* 空槽按词长占位（词长信息随 H1 免费）*/
+.slot-ok { color: var(--good); border-bottom-color: var(--good); }
+.slot-bad { color: var(--bad); border-bottom-color: var(--bad); }
+.slot-bad s { text-decoration-thickness: 1.5px; margin-right: 5px; }
+.slot-cur { border-bottom-color: var(--accent); }
+.slot-cur .typing { color: var(--accent); }
+.slot-hint { color: var(--honey); border-bottom-color: var(--honey); }
+.slot-miss { border-bottom-style: dashed; border-bottom-color: var(--miss); color: var(--miss); }
+.slot .mark {
+  position: absolute;
+  top: -18px;
+  left: 0;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+.slot-bad .mark { color: var(--bad); }
+.slot-hint .mark { color: var(--honey); }
+.slot-miss .mark { color: var(--miss); }
+.slot .caret {
+  display: inline-block;
+  width: 2.5px;
+  height: 1em;
+  background: var(--accent);
+  vertical-align: -0.12em;
+  margin-left: 1px;
+}
+
+/* ---- 进度条（内容区用）---- */
+.progress {
+  position: relative;
+  height: 6px;
+  border-radius: var(--r-full);
+  background: var(--surface-2);
+  overflow: hidden;
+}
+.progress i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: var(--r-full);
+  background: var(--accent);
+}
+
+/* ---- 无障碍 ---- */
+.sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* ---- 整句自由输入（free-text · B2）：单输入区 + 检查/重写脚手架 + diff 回显 ---- */
+.ftx-input {
+  width: 100%;
+  min-height: var(--tap);
+  padding: var(--sp-1) 0;
+  font-family: var(--font-book);
+  font-size: var(--fs-20);
+  line-height: 1.6;
+  color: var(--ink);
+  background: transparent;
+  border: 0;
+  border-bottom: 2.5px solid var(--line);
+  border-radius: 0;
+  outline: none;
+}
+.ftx-input:focus { border-bottom-color: var(--accent); }
+.ftx-input[readonly] { color: var(--muted); border-bottom-color: var(--line); }
+.ftx-foot { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; margin-top: var(--sp-2); }
+.ftx-status { color: var(--muted); }
+/* B3 · 整句评分模式检查回显容器（dictation 槽位壳内）：diff 行 + 图例的上间距（既有令牌） */
+.ftx-diff { margin-top: var(--sp-2); }
+.ftx-diff:empty { margin-top: 0; }
+/* wrong 词的「输入 → 正确词」提示：.w-bad 的删除线只给用户词本身，提示不划线 */
+.w .w-fix { text-decoration: none; font-style: normal; font-weight: 700; margin-left: 2px; }
+/* diff 行角标（漏 / 多余）：.slot .mark 的轻量版（.diff-line 流式排布，不用绝对定位） */
+.w .mark {
+  margin-left: 4px;
+  font-style: normal;
+  font-family: var(--font-sans);
+  font-size: var(--fs-12);
+  font-weight: 700;
+  opacity: 0.9;
+}
+.w-miss .mark { color: var(--miss); }
+.w-extra .mark { color: var(--muted); }

@@ -1,0 +1,20 @@
+{
+  "name": "dictbee-web",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "DictBee 英语听写 MVP · Vite + TypeScript 零框架静态站（架构契约见 docs/design/mvp.md）",
+  "scripts": {
+    "dev": "if [ \"${DICTBEE_SKIP_PREFLIGHT:-}\" = \"1\" ]; then exec vite; elif [ -x ../node_modules/.bin/concurrently ]; then bash ../scripts/preflight.sh 5180 8765 && exec ../node_modules/.bin/concurrently --kill-others --names web,serve --prefix-colors cyan.bold,green.bold \"vite\" \"../cli/serve.sh\"; else echo '[dev] 根依赖 concurrently 未安装（web/ 直跑复用根 node_modules）。先在仓库根目录执行：pnpm install' >&2; exit 127; fi",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "fake-indexeddb": "^6.2.9",
+    "typescript": "~5.9.3",
+    "vite": "^7.1.0",
+    "vitest": "^4.0.0"
+  }
+}

@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="zh-CN" data-state="tapping">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="dsh-design" content="web 1180x820">
+<meta name="dsh-states" content="tapping:打点中, pairing:配对调整">
+<title>听音标句 · DictBee</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<style>
+  /* 纵向：播放器全宽在上（≈40-45%），当前句+句单在下，拇指区最底 */
+  .work {
+    flex: 1; min-width: 0; min-height: 0;
+    display: grid;
+    grid-template-rows: auto auto minmax(0, 1fr) auto auto;
+    gap: var(--sp-3);
+    padding: var(--sp-3) var(--sp-5) 0;
+  }
+  /* 配对态：播放器行收起，配对面板拿满剩余高度 */
+  [data-state="pairing"] .work { grid-template-rows: auto minmax(0, 1fr) 0 auto auto; }
+
+  /* ---- 上：播放器（全宽）---- */
+  .stage { min-height: 0; display: flex; flex-direction: column; }
+  .player { border-radius: var(--r-l); border: 1px solid var(--line); overflow: hidden; background: var(--surface); box-shadow: var(--shadow-1); flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .player .screen { padding: 16px 26px 18px; font-size: 14px; }
+  .player .screen p { margin: 0 0 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .player .screen .playing { color: #6E6A5F; }
+
+  /* 时间轴：全长条 + 放大窗 */
+  .tl-wrap { margin-top: auto; padding: 10px 18px 12px; border-top: 1px solid var(--line); display: grid; gap: 8px; }
+  .tl-full { position: relative; height: 10px; border-radius: var(--r-full); background: var(--surface-2); }
+  .tl-full i { position: absolute; inset: 0 auto 0 0; width: 19.3%; background: var(--line); border-radius: var(--r-full); }
+  .tl-full b { position: absolute; top: 2px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); opacity: .55; }
+  .tl-window { position: relative; height: 54px; border-radius: var(--r-s); background: var(--surface-2); overflow: hidden; }
+  .tl-window .band { position: absolute; top: 0; bottom: 0; border-left: 1.5px solid var(--accent); }
+  .tl-window .band.odd { background: color-mix(in srgb, var(--accent) 5%, transparent); }
+  .tl-window .band .no { position: absolute; top: 4px; left: 7px; font-size: 12px; color: var(--muted); }
+  .tl-window .band.active { background: var(--accent-soft); }
+  .tl-window .band.active .no { color: var(--accent-ink); font-weight: 700; }
+  .tl-window .head { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--ink); }
+  .tl-window .head::after {
+    content: "0:44"; position: absolute; top: -20px; left: -14px;
+    background: var(--ink); color: var(--primary-ink);
+    font-size: 12px; font-weight: 600; border-radius: 4px; padding: 0 5px; white-space: nowrap;
+  }
+  .tl-lbl { display: flex; justify-content: space-between; font-size: var(--fs-12); color: var(--muted); }
+
+  /* ---- 下：当前句 + 句单 ---- */
+  .bottom { min-height: 0; display: grid; grid-template-columns: 1fr 420px; gap: var(--sp-4); min-height: 0; }
+  .bottom .left { min-width: 0; display: flex; flex-direction: column; gap: var(--sp-3); }
+  .cur { padding: 10px 16px; display: flex; align-items: center; gap: 14px; flex: none; }
+  .cur .tx { font-family: var(--font-book); font-size: var(--fs-17); line-height: 1.5; min-width: 0; }
+  .cur .badge { margin-left: auto; flex: none; text-align: right; }
+  .cur .badge small { display: block; color: var(--muted); font-size: var(--fs-12); }
+  .expl { padding: 10px 16px; font-size: var(--fs-13); color: var(--muted); line-height: 1.6; flex: 1; }
+  .expl b { color: var(--ink); white-space: nowrap; }
+
+  .list-card { min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+  .list-head { padding: 10px 16px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 8px; }
+  .list-head b { font-size: var(--fs-15); }
+  .list-head .stat { margin-left: auto; color: var(--muted); font-size: var(--fs-12); }
+  .list-body { overflow-y: auto; min-height: 0; flex: 1; }
+  .srow { display: flex; align-items: center; gap: 10px; padding: 4px 10px 4px 14px; border-bottom: 1px solid var(--line); min-height: 40px; }
+  .srow .no { color: var(--muted); font-size: 12px; width: 24px; flex: none; }
+  .srow .tx { font-family: var(--font-book); font-size: var(--fs-13); line-height: 1.45; min-width: 0; flex: 1; overflow: hidden; }
+  .srow .rng { color: var(--muted); font-size: 12px; flex: none; font-variant-numeric: tabular-nums; }
+  .srow .acts { display: flex; gap: 2px; flex: none; }
+  .srow .acts .icon-btn { width: 34px; height: 34px; }
+  .srow .acts .icon-btn svg { width: 17px; height: 17px; }
+  .srow.on { background: var(--accent-soft); }
+  .srow.on .no { color: var(--accent-ink); font-weight: 700; }
+  .more-row { display: flex; align-items: center; gap: 8px; padding: 6px 14px; font-size: var(--fs-12); color: var(--muted); }
+  .adjust { display: flex; align-items: center; gap: 10px; padding: 6px 14px 8px 48px; background: var(--accent-soft); font-size: var(--fs-12); color: var(--muted); }
+  .adjust > span { flex: none; white-space: nowrap; }
+  .adjust .seg a { min-height: 30px; padding: 0 10px; }
+
+  /* ---- 配对态：全宽横贯 ---- */
+  .pair-banner {
+    display: none;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 16px;
+    border-radius: var(--r-m);
+    background: var(--honey-soft);
+    color: var(--honey);
+    font-size: var(--fs-13);
+    font-weight: 600;
+  }
+  .pair-banner svg { width: 18px; height: 18px; flex: none; }
+  .pair-banner .btn { margin-left: auto; }
+  [data-state="pairing"] .pair-banner { display: flex; }
+
+  .pair-panel { display: none; min-height: 0; flex: 1; flex-direction: column; gap: var(--sp-3); }
+  [data-state="pairing"] .pair-panel { display: flex; }
+  [data-state="pairing"] .player, [data-state="pairing"] .bottom { display: none; }
+
+  .pair-cols { display: grid; grid-template-columns: 220px 1fr; grid-template-rows: minmax(0, 1fr); gap: var(--sp-3); flex: 1; min-height: 0; }
+  .dots-col { border: 1px solid var(--line); border-radius: var(--r-m); background: var(--surface); overflow-y: auto; padding: 8px; min-height: 0; }
+  .dots-col h4 { font-size: 12px; color: var(--muted); padding: 2px 6px 8px; font-weight: 600; }
+  .dot-chip { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: var(--r-s); font-size: 12px; color: var(--ink); margin-bottom: 4px; background: var(--surface-2); }
+  .dot-chip svg { width: 13px; height: 13px; color: var(--accent); flex: none; }
+  .dot-chip .t { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .dot-chip.on { background: var(--accent-soft); color: var(--accent-ink); }
+
+  .pair-sent { border: 1px solid var(--line); border-radius: var(--r-m); background: var(--surface); overflow-y: auto; min-height: 0; }
+  .pair-sent .srow.warn { background: var(--honey-soft); }
+  .pair-sent .srow.warn .tag-warn { flex: none; font-size: 12px; font-weight: 600; color: var(--honey); background: var(--surface); border-radius: 4px; padding: 1px 6px; }
+  .suggest { padding: 12px 16px; border-radius: var(--r-m); background: var(--surface); border: 1px solid var(--line); flex: none; }
+  .suggest b { font-size: var(--fs-13); display: block; margin-bottom: 4px; }
+  .suggest p { font-size: var(--fs-13); color: var(--muted); margin-bottom: 8px; line-height: 1.55; }
+  .suggest .acts { display: flex; gap: 8px; flex-wrap: wrap; }
+
+  /* ---- 底部拇指区 ---- */
+  .thumb-zone {
+    display: flex; align-items: center; gap: var(--sp-2);
+    padding: 6px var(--sp-5);
+    border-top: 1px solid var(--line);
+    background: var(--surface);
+  }
+  .transport { display: flex; align-items: center; gap: 8px; }
+  .tap-btn {
+    margin-left: auto;
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 8px 20px 8px 12px;
+    border-radius: var(--r-full);
+    background: var(--honey);
+    color: var(--bg);
+    box-shadow: var(--shadow-2);
+    min-height: 58px;
+  }
+  .tap-btn:active { transform: scale(0.97); }
+  .tap-btn .ring { width: 42px; height: 42px; border-radius: 50%; background: rgba(255,253,248,0.22); display: inline-flex; align-items: center; justify-content: center; flex: none; }
+  .tap-btn .ring svg { width: 22px; height: 22px; }
+  .tap-btn .lbl b { display: block; font-size: var(--fs-15); line-height: 1.2; white-space: nowrap; }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="app-bar">
+    <a class="icon-btn" href="import.html" data-back aria-label="返回文本录入"><svg><use href="icons.svg#i-back"/></svg></a>
+    <a class="brand" href="home.html"><svg><use href="icons.svg#i-bee"/></svg>DictBee</a>
+    <div class="bar-crumb"><span>课的准备</span><span class="sep">/</span><b>听音标句 · Unit 4 · 情态动词</b></div>
+    <span class="bar-grow"></span>
+    <div class="bar-actions">
+      <span class="chip chip-good"><svg><use href="icons.svg#i-check"/></svg>已打 28 点 · 与 28 句自动配对</span>
+      <a class="btn btn-primary" href="dictation.html">完成，进入听写<svg><use href="icons.svg#i-arrow-r"/></svg></a>
+    </div>
+  </header>
+
+  <div class="app-main">
+    <div class="work">
+      <!-- 配对态横幅 -->
+      <div class="pair-banner">
+        <svg><use href="icons.svg#i-help"/></svg>
+        <span>打点 27 ≠ 文本句 28 —— 进入配对界面，不用重来</span>
+        <a class="btn btn-sm btn-primary" href="#accept">接受全部建议</a>
+      </div>
+
+      <!-- 上：播放器全宽（配对态换成配对面板） -->
+      <div class="stage">
+        <div class="player">
+          <div class="screen page-frame">
+            <div class="pg-head"><span>Unit 4 · p.18</span><span>MODAL VERBS</span></div>
+            <p>You must stop when the traffic light is red.</p>
+            <p>Can you swim across the river?</p>
+            <p>We might be a little late today.</p>
+            <p class="playing">▸ 正在播放 0:44 · 第 12 句结尾</p>
+          </div>
+          <div class="tl-wrap">
+            <div class="tl-lbl"><span>全课 06:12 · 28 个边界点</span><span>局部放大 0:20 – 1:20</span></div>
+            <div class="tl-full"><i></i><b style="left:5%"></b><b style="left:9%"></b><b style="left:12%"></b><b style="left:16%"></b><b style="left:19.3%"></b><b style="left:24%"></b><b style="left:28%"></b><b style="left:33%"></b><b style="left:38.3%"></b><b style="left:45%"></b><b style="left:52%"></b><b style="left:60%"></b><b style="left:71%"></b><b style="left:83%"></b><b style="left:94%"></b></div>
+            <div class="tl-window">
+              <div class="band odd" style="left:18.3%;width:6.7%"><span class="no">9</span></div>
+              <div class="band" style="left:25%;width:6.7%"><span class="no">10</span></div>
+              <div class="band odd" style="left:31.7%;width:6.6%"><span class="no">11</span></div>
+              <div class="band active" style="left:38.3%;width:6.7%"><span class="no">12</span></div>
+              <div class="band odd" style="left:45%;width:6.7%"><span class="no">13</span></div>
+              <div class="band" style="left:51.7%;width:8.3%"><span class="no">14</span></div>
+              <div class="band odd" style="left:60%;width:6.7%"><span class="no">15</span></div>
+              <div class="band" style="left:66.7%;width:6.6%"><span class="no">16</span></div>
+              <div class="band odd" style="left:73.3%;width:26.7%"><span class="no">17</span></div>
+              <div class="head" style="left:40%"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 配对态：全宽两列 -->
+        <div class="pair-panel">
+          <div class="pair-cols">
+            <div class="dots-col">
+              <h4>边界点 · 27</h4>
+              <div class="dot-chip on"><svg><use href="icons.svg#i-scissors"/></svg>#11<span class="t">0:43</span></div>
+              <div class="dot-chip"><svg><use href="icons.svg#i-scissors"/></svg>#12<span class="t">0:47</span></div>
+              <div class="dot-chip"><svg><use href="icons.svg#i-scissors"/></svg>#13<span class="t">0:51</span></div>
+              <div class="dot-chip"><svg><use href="icons.svg#i-scissors"/></svg>#14<span class="t">0:56</span></div>
+              <div class="dot-chip"><svg><use href="icons.svg#i-scissors"/></svg>#15<span class="t">1:00</span></div>
+              <div class="dot-chip" style="color:var(--honey); background:var(--honey-soft)">缺 1 点 · 见建议</div>
+              <div class="dot-chip"><svg><use href="icons.svg#i-scissors"/></svg>#27<span class="t">5:58</span></div>
+            </div>
+            <div class="pair-sent">
+              <div class="srow"><span class="no">17</span><span class="tx">She may come with us tonight.</span><span class="rng">1:04 – 1:09</span></div>
+              <div class="srow warn"><span class="no">18</span><span class="tx">You must finish it before Friday.</span><span class="tag-warn">无边界点</span><span class="rng">1:09 – ?</span></div>
+              <div class="srow warn"><span class="no">19</span><span class="tx">Could you say that again?</span><span class="tag-warn">无边界点</span><span class="rng">? – 1:18</span></div>
+              <div class="srow"><span class="no">20</span><span class="tx">I have to go now.</span><span class="rng">1:18 – 1:21</span></div>
+              <div class="srow"><span class="no">21</span><span class="tx">You needn't wait for me.</span><span class="rng">1:21 – 1:25</span></div>
+            </div>
+          </div>
+          <div class="suggest">
+            <b>建议：合并句 18 + 句 19</b>
+            <p>句 18 与 19 之间没有边界点 —— 朗读者可能连读了。合并为一句继续，或回去补打一个点。</p>
+            <div class="acts">
+              <a class="btn btn-sm btn-primary" href="#merge">合并 18+19（推荐）</a>
+              <a class="btn btn-sm btn-ghost" href="#add">补打一个点</a>
+              <a class="btn btn-sm btn-ghost" href="#replay"><svg><use href="icons.svg#i-replay"/></svg>重听这段</a>
+              <a class="btn btn-sm btn-soft" href="segment.html">返回打点态</a>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 下：当前句 + 说明 | 句单 -->
+      <div class="bottom">
+        <div class="left">
+          <div class="card cur">
+            <span class="chip chip-accent">正在听 · 第 12 句</span>
+            <span class="tx">You should drink more water.</span>
+            <span class="badge"><small>区间 0:43 – 0:47</small><small>听尾打点 · ±300ms 足够</small></span>
+          </div>
+          <div class="card expl">
+            <b>边听边点：</b>播放不暂停，听到一句的结尾就点右下「在此句结束」；点错了点「撤销」。<b>精修：</b>回退 2s 重听 → 在句单点选句子 → ±100ms 微调边界。打完自动与文本句按序配对；数量不符进配对界面（<a href="segment.html?state=pairing">查看配对态</a>）。
+          </div>
+        </div>
+        <div class="list-card card">
+          <div class="list-head"><b>句单 · 28 句</b><span class="stat">已配对 12 · 点击行查看边界</span></div>
+          <div class="list-body">
+            <div class="srow"><span class="no">09</span><span class="tx">Can I open the window?</span><span class="rng">0:31–0:35</span>
+              <div class="acts"><button class="icon-btn" aria-label="合并到上一句"><svg><use href="icons.svg#i-merge"/></svg></button><button class="icon-btn" aria-label="拆分此句"><svg><use href="icons.svg#i-split"/></svg></button></div></div>
+            <div class="srow"><span class="no">10</span><span class="tx">He can run very fast.</span><span class="rng">0:35–0:39</span>
+              <div class="acts"><button class="icon-btn" aria-label="合并到上一句"><svg><use href="icons.svg#i-merge"/></svg></button><button class="icon-btn" aria-label="拆分此句"><svg><use href="icons.svg#i-split"/></svg></button></div></div>
+            <div class="srow"><span class="no">11</span><span class="tx">May I borrow your pen?</span><span class="rng">0:39–0:43</span>
+              <div class="acts"><button class="icon-btn" aria-label="合并到上一句"><svg><use href="icons.svg#i-merge"/></svg></button><button class="icon-btn" aria-label="拆分此句"><svg><use href="icons.svg#i-split"/></svg></button></div></div>
+            <div class="srow on"><span class="no">12</span><span class="tx">You should drink more water.</span><span class="rng">0:43–0:47</span>
+              <div class="acts"><button class="icon-btn" aria-label="合并到上一句"><svg><use href="icons.svg#i-merge"/></svg></button><button class="icon-btn" aria-label="拆分此句"><svg><use href="icons.svg#i-split"/></svg></button></div></div>
+            <div class="adjust">
+              <span>句尾边界</span>
+              <div class="seg"><a href="#minus">−100ms</a><b style="align-self:center; font-size:12px; color:var(--ink)">0:47.0</b><a href="#plus">＋100ms</a></div>
+              <span>截尾确认 · 修改自动保存</span>
+            </div>
+            <div class="more-row"><svg style="width:14px;height:14px;flex:none"><use href="icons.svg#i-list"/></svg>其余 23 句 · 完成打点后可逐句微调</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 底部拇指区 -->
+      <div class="thumb-zone">
+        <div class="transport">
+          <a class="btn btn-ghost" href="#back2s"><svg><use href="icons.svg#i-replay"/></svg>回退 2s</a>
+          <button class="btn btn-soft btn-lg" aria-label="暂停"><svg><use href="icons.svg#i-pause"/></svg>暂停</button>
+          <div class="seg">
+            <a href="#075">0.75x</a>
+            <a class="on" href="#100">1.0x</a>
+            <a href="#125">1.25x</a>
+          </div>
+          <span class="chip">0:44 / 06:12</span>
+          <span class="chip">已打 28 点 · 自动配对中</span>
+        </div>
+        <button class="tap-btn" aria-label="在此句结束：听到句尾就点一下，记为第 28 个边界点">
+          <span class="ring"><svg><use href="icons.svg#i-scissors"/></svg></span>
+          <span class="lbl"><b>在此句结束</b></span>
+        </button>
+      </div>
+
+      <div class="note-strip">
+        <span class="tag">交互</span>
+        <span><b>纵向布局</b>：播放器全宽在上（≈40%，含全长+局部放大双时间轴），当前句/句单在下。<b>打点流</b>：右手拇指只管大按钮（≥58pt），左手管回退/暂停；打点数 ≠ 句数进配对界面（<a href="segment.html?state=pairing">查看配对态</a>，此时播放器收起、配对面板全宽），拖拽合并/拆分，不要求重来。<b>成本目标</b>：5 分钟课 30–60 点 + 逐页截图粘贴 ≤15 分钟（A11/A14 实测校准）。</span>
+      </div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

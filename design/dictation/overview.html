@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="dsh-design" content="diagram 1680x2082">
+<title>产品形态与交互流程总览 · DictBee</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="diagram.css">
+<style>
+  .dg-page { --dg-scale: 1.45; }
+  /* 状态机条（自定义，diagram.css 之外的部分）*/
+  .sm-wrap { margin-top: 28px; padding: 22px 26px; background: var(--surface); border: 1px solid var(--line); border-radius: 16px; color: var(--ink); }
+  .sm-title { font-size: calc(15px * var(--dg-scale, 1.25)); font-weight: 600; margin-bottom: 14px; display: flex; align-items: center; gap: 10px; color: var(--ink); }
+  .sm-title small { font-weight: 400; color: var(--muted); font-size: calc(12px * var(--dg-scale, 1.25)); }
+  .sm-title small { font-weight: 400; color: var(--muted); font-size: calc(12px * var(--dg-scale, 1.25)); }
+  .sm-chain { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 0; margin-bottom: 10px; }
+  .st-box {
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 7px 16px; border-radius: 999px;
+    border: 1.5px solid var(--line); background: var(--surface);
+    font-size: calc(13px * var(--dg-scale, 1.25)); font-weight: 600; white-space: nowrap;
+    color: var(--ink);
+  }
+  .st-box i { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
+  .st-go { color: var(--good); border-color: color-mix(in srgb, var(--good) 45%, transparent); background: var(--good-soft); }
+  .st-go i { background: var(--good); }
+  .st-stop { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, transparent); background: var(--bad-soft); }
+  .st-stop i { background: var(--bad); }
+  .st-skip { color: var(--muted); }
+  .st-arrow { display: inline-flex; align-items: center; gap: 8px; margin: 0 14px; white-space: nowrap; }
+  .st-arrow b { font-weight: 400; color: var(--muted); font-size: calc(12px * var(--dg-scale, 1.25)); }
+  .st-arrow u { text-decoration: none; color: var(--ink); font-weight: 600; font-size: calc(12px * var(--dg-scale, 1.25)); }  .st-arrow::after {
+    content: ""; width: 26px; height: 1.5px; background: var(--ink); position: relative; display: inline-block;
+  }
+  .st-arrow span.mk { position: relative; }
+  .sm-note { color: var(--muted); font-size: calc(12px * var(--dg-scale, 1.25)); margin-top: 6px; }
+  .sm-note b { color: var(--ink); font-weight: 600; }
+
+  /* 屏幕卡可点击：下划虚线提示可跳转 */
+  a.tr-box { cursor: pointer; }
+  a.tr-box small::after { content: " ↗"; color: var(--accent); }
+
+  /* 主色加深：白字对比度 ≥ 4.5:1 */
+  .dg.tr .tr-label, .dg.tr .tr-box.key { background: #1D4ED8; }
+  .dg.tr .tr-label { white-space: nowrap; }
+</style>
+</head>
+<body class="dg-page">
+<main class="dg-canvas">
+  <header class="dg-head">
+    <span class="dg-kicker">DictBee · 英语听写训练工具 · PRD v0.3 口径</span>
+    <h1>产品形态：书页朗读视频 → 逐句听写训练</h1>
+    <p>纯网页（iPad Safari 优先，横屏触控，数据全在本地浏览器 IndexedDB）· 素材 = 书页朗读视频（画面即教材原文，无字幕文件）· 答案以教材文本为准 · 横屏「视频区 + 输入区」同屏 · S1–S7 为原型屏，卡片可点击跳转</p>
+  </header>
+
+  <div class="dg tr">
+    <!-- 环节一：素材库 -->
+    <section class="tr-stage">
+      <h3 class="tr-label">① 素材库<small>入口 · 进度总览</small></h3>
+      <div class="tr-body">
+        <div class="tr-row">
+          <a class="tr-box" href="home.html">素材库 · S1<small>课时卡 / 进度 / 继续练习</small></a>
+          <div class="tr-box">书页朗读视频导入<small>mp4(H.264+AAC) 为主 · mkv/mov 礼貌拒绝</small></div>
+        </div>
+        <div class="tr-row"><div class="tr-box soft">「添加到主屏幕」引导 + 本地存储状态<small>Safari 7 天清存储防护 · 数据不出设备</small></div></div>
+      </div>
+      <div class="tr-out"><b>课时</b>媒体 + 进度</div>
+    </section>
+
+    <!-- 环节二：自动解析 · 课的准备 -->
+    <section class="tr-stage">
+      <h3 class="tr-label">② 自动解析<small>whisper 主路径 · 降级弱化</small></h3>
+      <div class="tr-body">
+        <div class="tr-row seq">
+          <a class="tr-box" href="import.html">导入视频 · 选文件<small>选文件即解析 · mkv/mov 礼貌拒绝</small></a>
+          <a class="tr-box key" href="import.html">自动解析 · S2<small>whisper 断句 + 文本直出 · 词级时间戳 · 本机 CLI 分钟级/课</small></a>
+          <a class="tr-box" href="sentences-edit.html">句单编辑确认 · U10<small>行内改文本 · ±100ms · 拆/并 · 导出 .sentences.json</small></a>
+        </div>
+        <div class="tr-row">
+          <a class="tr-box soft" href="segment.html">降级兜底 · 手动标句 · S3<small>无 CLI：粘贴文本 → ✂ 听音打点（入口已弱化）</small></a>
+          <a class="tr-box soft" href="page-mode.html">降级兜底 · S4<small>页级粗对齐 / 无对齐整段 · 不标句先练起来</small></a>
+        </div>
+      </div>
+      <div class="tr-out"><b>句单</b>文本 + 词级时间戳 + 来源</div>
+    </section>
+
+    <!-- 环节三：听写会话 -->
+    <section class="tr-stage">
+      <h3 class="tr-label">③ 听写会话<small>核心循环</small></h3>
+      <div class="tr-body">
+        <div class="tr-row seq">
+          <a class="tr-box key" href="dictation.html">逐句循环播放 · S5<small>画面遮罩只出声 · 循环 1/2/3/5/∞ · 0.5–2x 变速</small></a>
+          <div class="tr-box">触控输入<small>多行文本 · 自动更正/预测关闭（防作弊）</small></div>
+          <a class="tr-box" href="verdict.html">词级 diff 判定 · S6<small>归一化容错 · 绿对 / 红错 / 下划线漏 / 灰多</small></a>
+        </div>
+        <div class="tr-row">
+          <div class="tr-box soft">提示阶梯<small>H1 词数免费 → H2 首字母 → H3 揭一词 → H4「看一眼」整帧 = 记放弃</small></div>
+          <div class="tr-box soft">通过 → 自动下一句<small>未通过 → 保留输入 · 定位首错词 · 自动重播</small></div>
+        </div>
+      </div>
+      <div class="tr-out"><b>终态句</b>通过 / 放弃 / 跳过</div>
+    </section>
+
+    <!-- 环节四：复盘 -->
+    <section class="tr-stage">
+      <h3 class="tr-label">④ 复盘<small>错词与成绩</small></h3>
+      <div class="tr-body">
+        <div class="tr-row">
+          <a class="tr-box" href="review.html">复盘统计 · S7<small>三档成绩分布 / 提示用量 / 用时</small></a>
+          <div class="tr-box">错词本 + 错句重练<small>按次数排序 · 出处句跳转 · 自评 ✗ 同收错句池</small></div>
+        </div>
+        <div class="tr-row"><div class="tr-box soft">导出与备份<small>错词 CSV · 全量 JSON（换机逃生门）· Anki（V2）</small></div></div>
+      </div>
+      <div class="tr-out"><b>本课完成</b>数据可迁移</div>
+    </section>
+  </div>
+
+  <!-- 句子状态机 -->
+  <div class="sm-wrap">
+    <div class="sm-title">句子状态机 <small>Segment.status —— 「材料完成」= 不存在「未开始 / 听写中」的句子</small></div>
+    <div class="sm-chain">
+      <span class="st-box"><i></i>未开始</span>
+      <span class="st-arrow"><b>提交 ≥1 次未通过</b><span class="mk"></span></span>
+      <span class="st-box"><i></i>听写中</span>
+      <span class="st-arrow"><u>判定通过（逐词全对）</u><span class="mk"></span></span>
+      <span class="st-box st-go"><i></i>已通过</span>
+    </div>
+    <div class="sm-chain">
+      <span class="st-box" style="visibility:hidden"><i></i>占位</span>
+      <span class="st-arrow" style="visibility:hidden"></span>
+      <span class="st-box"><i></i>听写中</span>
+      <span class="st-arrow"><u>「看答案」/ 看一眼 H4</u><span class="mk"></span></span>
+      <span class="st-box st-stop"><i></i>已放弃（计入错句池）</span>
+    </div>
+    <div class="sm-chain">
+      <span class="st-box"><i></i>未开始</span>
+      <span class="st-arrow"><u>标记「跳过」</u><span class="mk"></span></span>
+      <span class="st-box st-skip"><i></i>已跳过</span>
+    </div>
+    <p class="sm-note"><b>降级 / 页级模式自评：</b>✓ 听对了 → 已通过 · 自评；✗ 没听出 → 已放弃 · 自评。自评口径<b>单独统计</b>，不与逐词判定的成绩混算（BR-8：自评无逐词证据，诚实性低一档）。</p>
+  </div>
+
+  <footer class="dg-foot">
+    <ul class="dg-legend">
+      <li class="c1">MVP（P0）</li>
+      <li class="plan">V1 自动化（帧 OCR / ASR 对齐，Mac CLI）</li>
+    </ul>
+    <p class="dg-note">DictBee 交互流程总览 · 依据 PRD-dictation v0.3（review）· 2026-12-19</p>
+  </footer>
+</main>
+</body>
+</html>

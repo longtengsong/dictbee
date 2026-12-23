@@ -1,0 +1,147 @@
+/* ============================================================
+   U9 · 判定页 —— 样式源 design/dictation/verdict.html <style> 块
+   （mvp.md §1.2：选择器与类名逐字照抄；.note-strip 实现不渲染，规则留在 app.css）。
+   「实现补充」小节 = 本屏运行必需的少量新增，均已注释标明；设计稿类名一律未改。
+   ============================================================ */
+
+/* 纵向：视频帧 + 标准答案在上（≈42%），判定回顾在下 */
+.session {
+  flex: 1; min-width: 0; min-height: 0;
+  display: grid;
+  grid-template-rows: minmax(0, 42fr) minmax(0, 58fr) auto auto;
+  gap: var(--sp-3);
+  padding: var(--sp-3) var(--sp-5) 0;
+}
+
+/* ---- 上：揭示帧 + 标准答案 ---- */
+.stage { min-height: 0; display: flex; flex-direction: column; gap: var(--sp-3); }
+.frame-card { flex: 1; min-height: 0; overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-l); box-shadow: var(--shadow-1); }
+.frame-card .frame { padding: 16px 26px 18px; font-size: 15px; }
+.frame-card .frame p { margin: 0 0 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.frame-card .frame p.cur span { background: #DCE7FB; box-shadow: 0 0 0 6px #DCE7FB; border-radius: 4px; }
+.answer-card { flex: none; padding: 10px 16px; display: flex; align-items: center; gap: 14px; }
+.answer-card .tx { font-family: var(--font-book); font-size: var(--fs-17); line-height: 1.5; flex: 1; min-width: 0; }
+.answer-card .side { flex: none; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+
+/* ---- 下：判定回顾 ---- */
+.content { min-height: 0; display: flex; flex-direction: column; gap: var(--sp-3); }
+.banner { display: flex; align-items: center; gap: 12px; padding: 10px 16px; border-radius: var(--r-m); font-size: var(--fs-15); font-weight: 600; flex: none; }
+.banner svg { width: 20px; height: 20px; flex: none; }
+.banner.fail { background: var(--bad-soft); color: var(--bad); }
+.banner.pass { background: var(--good-soft); color: var(--good); }
+.banner .sub { font-weight: 400; font-size: var(--fs-13); }
+.banner .grow { flex: 1; }
+.banner .badge-once {
+  display: inline-flex; align-items: center; gap: 6px;
+  background: var(--honey); color: var(--bg);
+  border-radius: var(--r-full); padding: 3px 12px;
+  font-size: var(--fs-12); font-weight: 700;
+}
+.banner .badge-once svg { width: 14px; height: 14px; color: inherit; }
+
+.diff-card { flex: 1; min-height: 0; overflow-y: auto; padding: 10px var(--sp-4) 16px; display: flex; flex-direction: column; gap: var(--sp-3); }
+.diff-card .lbl { font-size: var(--fs-12); color: var(--muted); font-weight: 600; letter-spacing: 0.04em; }
+.input-echo { font-family: var(--font-book); font-size: var(--fs-17); color: var(--muted); line-height: 1.8; }
+.legend { display: flex; gap: 8px; flex-wrap: wrap; }
+.legend .chip { min-height: 28px; font-size: var(--fs-12); }
+.legend .dot { width: 10px; height: 10px; border-radius: 3px; flex: none; }
+.slots-legend { display: flex; gap: 8px; flex-wrap: wrap; }
+.slots-legend .chip { min-height: 26px; font-size: 12px; }
+.slots { padding: 12px 0 6px; }
+
+.next-row { display: flex; align-items: center; gap: 14px; padding: 9px 16px; border-radius: var(--r-m); border: 1px solid var(--line); background: var(--surface); flex: none; }
+.next-row .ring {
+  width: 44px; height: 44px; border-radius: 50%; flex: none;
+  background: conic-gradient(var(--accent) 300deg, var(--surface-2) 0);
+  display: flex; align-items: center; justify-content: center;
+}
+.next-row .ring b {
+  width: 34px; height: 34px; border-radius: 50%;
+  background: var(--surface);
+  display: flex; align-items: center; justify-content: center;
+  font-size: var(--fs-13);
+}
+.next-row .txt b { display: block; font-size: var(--fs-15); }
+.next-row .txt small { color: var(--muted); font-size: var(--fs-12); }
+.next-row .grow { flex: 1; }
+
+.pass-only { display: none; }
+[data-state="pass"] .pass-only { display: flex; }
+[data-state="pass"] .fail-only { display: none; }
+.fail-only { display: flex; }
+
+/* 底部拇指区 */
+.thumb-zone {
+  display: flex; align-items: center; gap: 10px;
+  padding: 6px var(--sp-5);
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+  overflow-x: auto;
+}
+.thumb-zone .grow { flex: 1; }
+.tbtn.giveup { border-color: color-mix(in srgb, var(--honey) 55%, transparent); background: var(--honey-soft); }
+.tbtn.giveup svg, .tbtn.giveup small { color: var(--honey); }
+.tbtn.giveup small { font-weight: 600; }
+.tbtn.primary { background: var(--primary); color: var(--primary-ink); border-color: var(--primary); padding: 6px 22px; }
+.tbtn.primary svg { color: var(--primary-ink); }
+.tbtn.primary b { font-size: var(--fs-15); }
+.tbtn.primary small { color: color-mix(in srgb, var(--primary-ink) 70%, transparent); }
+
+/* ============================================================
+   实现补充（设计稿无对应类名，均为本屏运行必需）
+   ============================================================ */
+
+/* 屏壳（顶栏已收编进壳 app-bar：收尾批次 A · 单顶栏统一，见 screens/app-bar.ts）；
+   设计稿顶栏的 crumb/进度/提示用量 chip 由 verdict.view.barHtml 写入 #bar-slot */
+.verdict-host { height: 100%; min-height: 0; display: flex; flex-direction: column; }
+.verdict-body { flex: 1; min-height: 0; display: flex; }
+.verdict-body > * { flex: 1; min-width: 0; }
+.session-wrap { flex: 1; min-height: 0; display: flex; }
+.session-wrap .session { width: 100%; }
+
+/* 视频帧区：SegmentPlayer 的 video 节点常驻复用（横竖屏/重渲染不重挂）；
+   视频无画面（素材缺失/解码失败）时降级为设计稿的 .page-frame 页帧 */
+.frame-card .frame-video { height: 100%; }
+.frame-card .frame-video video {
+  display: block; width: 100%; height: 100%;
+  object-fit: cover; background: var(--surface-2);
+}
+.frame-card .frame-video.hidden { display: none; }
+
+/* 「答案有错？」行内编辑面板（设计稿只留 #answer-wrong 锚点，实现展开为编辑行） */
+.answer-edit {
+  flex: none; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 8px 16px 10px;
+  border: 1px solid var(--line); border-radius: var(--r-m);
+  background: var(--surface); box-shadow: var(--shadow-1);
+  font-size: var(--fs-13);
+}
+.answer-edit .lbl { color: var(--muted); font-weight: 600; flex: none; }
+.answer-edit input[type="text"] {
+  flex: 1; min-width: 220px; min-height: 38px;
+  border: 1.5px solid var(--accent); border-radius: var(--r-s);
+  background: var(--surface); color: var(--ink);
+  font-family: var(--font-book); font-size: var(--fs-15);
+  padding: 4px 12px; outline: none;
+}
+.answer-edit .chip { height: auto; min-height: 26px; white-space: normal; }
+
+/* 通知 / 错误条（save 反馈、放弃确认等；占 note-strip 在设计稿中的行位） */
+.verdict-msg { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 0 var(--sp-5); }
+.verdict-msg:empty { padding: 0; }
+.verdict-msg .chip { height: 30px; }
+
+/* 「看答案」二次确认态（armed = 已点一次等待确认）；已放弃后置灰 */
+.tbtn.giveup.armed { border-color: var(--bad); background: var(--bad-soft); }
+.tbtn.giveup.armed svg, .tbtn.giveup.armed small { color: var(--bad); }
+.tbtn.giveup.done { opacity: 0.55; }
+
+/* 全部句完成行（复用 .next-row 结构；ring 位改旗标） */
+.next-row.finish .ring { background: var(--good-soft); color: var(--good); }
+.next-row.finish .ring svg { width: 18px; height: 18px; }
+
+/* 可点元素指针 + 无 href 锚点的可交互态（<a> 不带 href 才不会污染 hash 路由）；
+   顶栏件的同款规则已收编进 app.css 的 .bar-lead/.bar-slot 全局段（收尾批次 A） */
+.session a[data-act] { cursor: pointer; }
+.session a[data-act]:focus-visible,
+.answer-edit input[type="text"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }

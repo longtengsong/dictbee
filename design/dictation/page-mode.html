@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="zh-CN" data-state="tap">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="dsh-design" content="web 1180x820">
+<meta name="dsh-states" content="tap:页级点听, self:整段自评">
+<title>页级 / 降级模式 · DictBee</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<style>
+  /* 纵向：页循环播放器全宽在上（≈44%），transport + 句列表在下 */
+  .page-mode {
+    flex: 1; min-width: 0; min-height: 0;
+    display: grid;
+    grid-template-rows: auto auto auto minmax(0, 1fr) auto;
+    gap: var(--sp-3);
+    padding: var(--sp-3) var(--sp-5) 0;
+  }
+
+  /* 模式说明带 */
+  .mode-band {
+    display: flex; align-items: center; gap: var(--sp-3);
+    padding: 6px 16px;
+    border-radius: var(--r-m);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    font-size: var(--fs-13);
+    overflow: hidden;
+  }
+  .mode-band .chip svg { width: 15px; height: 15px; }
+  .mode-band .exp { color: var(--muted); font-size: var(--fs-13); min-width: 0; }
+  .mode-band .grow { flex: 1; }
+
+  /* 播放器（页级模式默认不遮罩：FR-3.6 降级默认不遮）*/
+  .player { border-radius: var(--r-l); border: 1px solid var(--line); overflow: hidden; background: var(--surface); box-shadow: var(--shadow-1); min-height: 0; display: flex; flex-direction: column; }
+  .player .screen { padding: 10px 26px 12px; font-size: 15px; }
+  .player .screen p { margin: 0 0 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .player .screen p.show { color: #6E6A5F; }
+  .page-nav { display: flex; align-items: center; gap: 8px; padding: 8px 16px; border-top: 1px solid var(--line); font-size: var(--fs-13); color: var(--muted); }
+  .page-nav .chip { font-variant-numeric: tabular-nums; }
+  .page-nav .grow { flex: 1; }
+  .page-nav .icon-btn { width: 36px; height: 36px; }
+  .page-nav .icon-btn svg { width: 18px; height: 18px; }
+
+  /* A-B 循环条 */
+  .ab { padding: 6px 18px 10px; border-top: 1px solid var(--line); }
+  .ab .track { position: relative; height: 12px; border-radius: var(--r-full); background: var(--surface-2); margin-bottom: 6px; }
+  .ab .track .seg-a { position: absolute; top: 0; bottom: 0; left: 40%; right: 60%; border-radius: var(--r-full); background: var(--accent-soft); border: 1.5px solid var(--accent); }
+  .ab .track .head { position: absolute; top: -4px; bottom: -4px; width: 2px; background: var(--ink); left: 52%; }
+  .ab .meta { display: flex; align-items: center; gap: 10px; font-size: var(--fs-12); color: var(--muted); }
+  .ab .meta .grow { flex: 1; }
+
+  .transport { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+
+  /* 句列表（全宽） */
+  .list-card { min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+  .list-head { padding: 10px 16px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .list-head b { font-size: var(--fs-15); }
+  .list-head .stat { color: var(--muted); font-size: var(--fs-12); }
+  .list-head .grow { flex: 1; }
+  .list-body { overflow-y: auto; min-height: 0; flex: 1; padding-bottom: 14px; }
+  .lrow { display: flex; align-items: center; gap: 10px; padding: 2px 10px 2px 14px; border-bottom: 1px solid var(--line); min-height: 38px; }
+  .lrow .no { color: var(--muted); font-size: 12px; width: 24px; flex: none; }
+  .lrow .masked { flex: 1 1 0%; min-width: 0; overflow: hidden; display: flex; flex-direction: column; gap: 1px; }
+  .lrow .masked .dots { display: block; min-width: 0; font-family: var(--font-book); letter-spacing: 2px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .lrow .masked .len { display: block; flex: none; color: var(--muted); font-size: 12px; white-space: nowrap; }
+  .lrow .acts { display: flex; align-items: center; gap: 6px; flex: none; }
+  .lrow .acts .icon-btn { width: 36px; height: 36px; }
+  .lrow .acts .icon-btn svg { width: 18px; height: 18px; }
+  .lrow.playing { background: var(--accent-soft); }
+  .lrow.playing .no { color: var(--accent-ink); font-weight: 700; }
+  .verdict-chips { display: flex; gap: 6px; flex: none; }
+  .lrow .self-acts { display: none; gap: 8px; flex: none; }
+  [data-state="self"] .lrow .self-acts { display: flex; }
+
+  .eye-toggle { display: inline-flex; align-items: center; gap: 6px; }
+  .self-only { display: none; }
+  [data-state="self"] .self-only { display: inline-flex; }
+  [data-state="self"] .tap-only { display: none; }
+  .tap-only { display: inline-flex; }
+  [data-state="self"] .page-only { display: none; }
+  [data-state="self"] .self-hide { display: none; }
+
+  .self-note { margin-top: var(--sp-2); padding: 10px 16px; border-radius: var(--r-m); background: var(--surface-2); font-size: var(--fs-13); color: var(--muted); line-height: 1.6; flex: none; }
+  .self-note b { color: var(--ink); white-space: nowrap; }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="app-bar">
+    <a class="icon-btn" href="import.html" data-back aria-label="返回"><svg><use href="icons.svg#i-back"/></svg></a>
+    <a class="brand" href="home.html"><svg><use href="icons.svg#i-bee"/></svg>DictBee</a>
+    <div class="bar-crumb"><span>课的准备</span><span class="sep">/</span><b>页级 / 降级听写 · Unit 4 · 情态动词</b></div>
+    <span class="bar-grow"></span>
+    <div class="bar-actions">
+      <span class="chip chip-accent"><svg><use href="icons.svg#i-flag"/></svg>无需标句 · 先练起来</span>
+      <div class="seg">
+        <a class="on" href="page-mode.html"><svg style="width:15px;height:15px"><use href="icons.svg#i-list"/></svg>页级点听</a>
+        <a href="page-mode.html?state=self">整段自评</a>
+      </div>
+    </div>
+  </header>
+
+  <div class="app-main">
+    <div class="page-mode">
+      <!-- 模式说明带 -->
+      <div class="mode-band">
+        <span class="chip"><svg><use href="icons.svg#i-page"/></svg>页边界来自帧检测（V1 · CLI），无 CLI 时手动打 3–10 点</span>
+        <span class="exp">页级模式判定照常（逐词 diff），只是没有句级循环 —— 之后补上对齐，同一素材无缝升级，页数据保留。这屏解决什么：标句/对齐还没做完时依然马上开练 —— 按页循环、点哪句听哪句；连页边界都不想打，就切「整段自评」。</span>
+        <span class="grow"></span>
+        <a class="chip" href="segment.html"><svg><use href="icons.svg#i-scissors"/></svg>仍想逐句精练？去标句</a>
+      </div>
+
+      <!-- 上：页循环播放器（全宽，默认不遮罩） -->
+      <div class="player page-only">
+        <div class="screen page-frame">
+          <div class="pg-head"><span>Unit 4 · p.19（第 3/5 页）</span><span>MODAL VERBS</span></div>
+          <p class="show">▸ 页级循环播放中 · 1.0x · 循环整页</p>
+          <p>May I borrow your pen?</p>
+          <p>He can run very fast.</p>
+        </div>
+        <div class="page-nav">
+          <button class="icon-btn" aria-label="上一页"><svg><use href="icons.svg#i-back"/></svg></button>
+          <span class="chip chip-accent">第 3 页 · 0:44 – 1:38 循环</span>
+          <span class="grow"></span>
+          <button class="icon-btn" aria-label="下一页"><svg><use href="icons.svg#i-fwd"/></svg></button>
+          <span class="chip">5 页 · 28 句</span>
+        </div>
+        <div class="ab">
+          <div class="track"><span class="seg-a"></span><span class="head"></span></div>
+          <div class="meta">
+            <svg style="width:14px;height:14px;flex:none"><use href="icons.svg#i-loop"/></svg>
+            <span>页内 A–B 循环：A 0:52 – B 1:05（拖动两端可调）</span>
+            <span class="grow"></span>
+            <span>1:02 / 1:38</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- 自评态：整段播放器 -->
+      <div class="player self-only">
+        <div class="screen page-frame">
+          <div class="pg-head"><span>Unit 4 · 整段 06:12</span><span>SELF-ASSESS</span></div>
+          <p class="show">▸ 整段循环/顺序播放中 · 1.0x · 答案默认隐藏</p>
+          <p>听到一句 → 下方列表点「听对了 / 没听出」</p>
+          <p>✗ 的句子进错句池，之后重练或等补齐对齐再精练</p>
+        </div>
+        <div class="ab">
+          <div class="track"><span class="seg-a" style="left:0;right:0"></span><span class="head" style="left:18%"></span></div>
+          <div class="meta">
+            <svg style="width:14px;height:14px;flex:none"><use href="icons.svg#i-loop"/></svg>
+            <span>整段循环 · 或拖 A–B 只练一段</span>
+            <span class="grow"></span>
+            <span>1:07 / 06:12</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- 中：transport 全宽 -->
+      <div class="transport">
+        <button class="btn btn-ghost" href="#back2s"><svg><use href="icons.svg#i-replay"/></svg>回退 2s</button>
+        <button class="btn btn-soft" href="#pause"><svg><use href="icons.svg#i-pause"/></svg>暂停</button>
+        <div class="seg">
+          <a href="#075">0.75x</a>
+          <a class="on" href="#100">1.0x</a>
+          <a href="#125">1.25x</a>
+        </div>
+        <span class="chip"><svg><use href="icons.svg#i-slow"/></svg>减速重听</span>
+      </div>
+
+      <!-- 下：句列表（全宽） -->
+      <div class="col list-card card">
+        <div class="list-head">
+          <b class="page-only">第 3 页 · 8 句</b>
+          <b class="self-only">整段 · 8 句</b>
+          <span class="stat">点哪句听哪句 · 答案默认隐藏</span>
+          <span class="grow"></span>
+          <a class="chip eye-toggle" href="#eye"><svg><use href="icons.svg#i-eye"/></svg>显示答案</a>
+        </div>
+        <div class="list-body">
+          <div class="lrow"><span class="no">11</span>
+            <span class="masked"><span class="dots">●● ●●●● ●●●●● ●●●●</span><span class="len">9 词 · 4.1s</span></span>
+            <span class="verdict-chips"><span class="chip chip-good"><svg><use href="icons.svg#i-check"/></svg>已通过 · 自评</span></span>
+            <div class="acts tap-only"><a class="btn btn-sm btn-ghost" href="dictation.html">听写此句</a></div>
+            <div class="self-acts self-only"><button class="btn btn-sm btn-soft"><svg><use href="icons.svg#i-check"/></svg>听对了</button><button class="btn btn-sm btn-soft"><svg><use href="icons.svg#i-x"/></svg>没听出</button></div>
+          </div>
+          <div class="lrow playing"><span class="no">12</span>
+            <span class="masked"><span class="dots">●●● ●●●● ●●● ●●●●●●</span><span class="len">9 词 · 4.0s</span></span>
+            <div class="acts tap-only"><a class="btn btn-sm btn-soft"><svg><use href="icons.svg#i-play"/></svg>正在播放</a><a class="btn btn-sm btn-ghost" href="dictation.html">听写此句</a></div>
+            <div class="self-acts self-only"><button class="btn btn-sm btn-soft"><svg><use href="icons.svg#i-check"/></svg>听对了</button><button class="btn btn-sm btn-soft"><svg><use href="icons.svg#i-x"/></svg>没听出</button></div>
+          </div>
+          <div class="lrow"><span class="no">13</span>
+            <span class="masked"><span class="dots">●● ●●●●● ●● ● ●●●●●</span><span class="len">8 词 · 3.6s</span></span>
+            <div class="acts tap-only"><a class="btn btn-sm btn-ghost" href="dictation.html">听写此句</a></div>
+            <div class="self-acts self-only"><button class="btn btn-sm btn-soft"><svg><use href="icons.svg#i-check"/></svg>听对了</button><button class="btn btn-sm btn-soft"><svg><use href="icons.svg#i-x"/></svg>没听出</button></div>
+          </div>
+          <div class="lrow"><span class="no">14</span>
+            <span class="masked"><span class="dots">●●● ●●●● ●●●●● ●●●●●●</span><span class="len">8 词 · 3.8s</span></span>
+            <div class="acts tap-only"><a class="btn btn-sm btn-ghost" href="dictation.html">听写此句</a></div>
+            <div class="self-acts self-only"><button class="btn btn-sm btn-soft"><svg><use href="icons.svg#i-check"/></svg>听对了</button><button class="btn btn-sm btn-soft"><svg><use href="icons.svg#i-x"/></svg>没听出</button></div>
+          </div>
+          <div class="lrow self-hide"><span class="no">15</span>
+            <span class="masked"><span class="dots">●●●●● ●●●● ●●●●● ●●●●</span><span class="len">9 词 · 4.2s</span></span>
+            <span class="verdict-chips"><span class="chip chip-bad">已放弃 · 自评</span></span>
+            <div class="acts tap-only"><a class="btn btn-sm btn-ghost" href="dictation.html">听写此句</a></div>
+            <div class="self-acts self-only"><button class="btn btn-sm btn-soft"><svg><use href="icons.svg#i-check"/></svg>听对了</button><button class="btn btn-sm btn-soft"><svg><use href="icons.svg#i-x"/></svg>没听出</button></div>
+          </div>
+        </div>
+        <div class="self-note self-only">
+          <b>自评口径（BR-8）</b>：自评单独统计，不与逐词判定的听写成绩合并成单一正确率；✗ 句进错句池，可按来源筛选。
+        </div>
+      </div>
+
+      <div class="note-strip">
+        <span class="tag">交互</span>
+        <span><b>纵向</b>：播放器全宽在上（≈44%）。不遮罩（FR-3.6：降级默认不遮）。两档降级：页级点听（判定照常）→ 整段自评，升级对齐后数据无缝保留；点听/自评整行可点（≥44pt），无 hover 依赖。</span>
+      </div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

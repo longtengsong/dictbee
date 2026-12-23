@@ -1,0 +1,205 @@
+/* ============================================================
+   S1 · Home 素材库 —— 样式源 design/dictation/home.html <style> 块
+   （mvp.md §1.2：选择器与类名逐字照抄）。
+   「实现补充」小节 = 本屏运行必需的少量新增，均已注释标明；
+   设计稿类名一律未改。
+   ============================================================ */
+
+/* ---- 实现补充：屏壳布局。index.html 的 #view 是滚动容器（U1 壳不动），
+   屏内用 .home-shell 复刻设计稿 .side + .lib 双列，.lib 自持滚动 ---- */
+.home-shell {
+  height: 100%;
+  display: flex;
+  min-height: 0;
+}
+.home-shell .lib { min-width: 0; }
+
+/* ---- S1 专属布局（照抄） ---- */
+.side {
+  width: 216px;
+  flex: none;
+  border-right: 1px solid var(--line);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  padding: var(--sp-4) var(--sp-3);
+  gap: 2px;
+}
+.side a.nav-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  padding: 0 14px;
+  border-radius: var(--r-m);
+  font-size: var(--fs-15);
+  font-weight: 500;
+  color: var(--muted);
+}
+.side a.nav-item svg { width: 20px; height: 20px; }
+.side a.nav-item.on { background: var(--primary-soft); color: var(--ink); font-weight: 600; }
+.side .nav-sec {
+  font-size: var(--fs-12);
+  color: var(--muted);
+  padding: var(--sp-4) 14px var(--sp-1);
+  letter-spacing: 0.04em;
+}
+.storage-card {
+  margin-top: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--r-m);
+  padding: 12px 14px;
+  display: grid;
+  gap: 6px;
+}
+.storage-card .row { display: flex; align-items: center; gap: 8px; font-size: var(--fs-12); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.storage-card .row span { overflow: hidden; text-overflow: ellipsis; }
+.storage-card .row svg { width: 15px; height: 15px; color: var(--good); flex: none; }
+.storage-card b { font-size: var(--fs-12); color: var(--ink); }
+
+.lib { flex: 1; min-width: 0; overflow-y: auto; padding: var(--sp-5) var(--sp-6) var(--sp-6); }
+.lib-head { display: flex; align-items: center; gap: var(--sp-4); margin-bottom: var(--sp-2); }
+.lib-head h1 { font-size: var(--fs-24); font-weight: 700; letter-spacing: -0.02em; }
+.lib-head .count { color: var(--muted); font-size: var(--fs-13); }
+.lib-head .grow { flex: 1; }
+.filters { display: flex; gap: var(--sp-2); margin: var(--sp-3) 0 var(--sp-5); }
+
+.grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--sp-4); }
+.course { display: flex; flex-direction: column; overflow: hidden; }
+.course .thumb { padding: 14px 16px 0; }
+.course .mini-page { padding: 12px 16px 14px; font-size: 12px; min-height: 118px; display: flex; flex-direction: column; gap: 2px; }
+.course .mini-page p { margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.course .body { padding: var(--sp-4); display: flex; flex-direction: column; gap: 10px; flex: 1; }
+.course .body .row1 { display: flex; align-items: center; gap: 8px; }
+.course h2 { font-size: var(--fs-17); font-weight: 600; letter-spacing: -0.01em; }
+.course .meta { color: var(--muted); font-size: var(--fs-13); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.course .meta .dot { width: 3px; height: 3px; border-radius: 50%; background: var(--line); }
+.course .prog-row { display: flex; align-items: center; gap: 10px; font-size: var(--fs-12); color: var(--muted); }
+.course .prog-row .progress { flex: 1; }
+.course .go { margin-top: auto; display: flex; gap: 8px; align-items: center; }
+.course .go .btn { flex: 1; }
+
+.new-card {
+  border: 1.5px dashed var(--line);
+  border-radius: var(--r-l);
+  background: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: var(--muted);
+  min-height: 288px;
+  font-size: var(--fs-15);
+}
+.new-card svg { width: 28px; height: 28px; }
+.new-card:hover { border-color: var(--accent); color: var(--accent-ink); }
+
+.hint-band {
+  margin-top: var(--sp-5);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  border-radius: var(--r-m);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-size: var(--fs-13);
+}
+.hint-band svg { width: 18px; height: 18px; flex: none; }
+.hint-band a { text-decoration: underline; text-underline-offset: 3px; font-weight: 600; }
+
+/* ---- 实现补充 ---- */
+
+/* U11 前未开放的导航项（错词本/统计/备份）：span 复用 nav-item 外观，弱化 + 不可点 */
+.side span.nav-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  padding: 0 14px;
+  border-radius: var(--r-m);
+  font-size: var(--fs-15);
+  font-weight: 500;
+  color: var(--muted);
+  opacity: 0.55;
+  cursor: default;
+}
+.side span.nav-item svg { width: 20px; height: 20px; }
+
+/* 删除课程（mvp.md §6 U5：删除 = 二次确认 → 级联）。
+   可用性修复：旧 28px 纯图标弱化入口用户发现不了 → 「图标+文字」显式按钮，
+   独立一行收在卡底操作行下方右侧（不与徽章/课名/CTA 抢宽度），四种状态一致可见；
+   点击区 ≥44（触屏）；配色全走令牌，深浅色自动适配 */
+.course .body .del-btn {
+  align-self: flex-end;
+  min-height: 44px;
+  padding: 0 12px 0 11px;
+  gap: 5px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-full);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--fs-13);
+  font-weight: 600;
+  line-height: 1;
+  color: var(--muted);
+  background: var(--surface);
+  flex: none;
+  transition: color 0.15s, background 0.15s, border-color 0.15s, transform 0.15s;
+}
+.course .body .del-btn svg { width: 14px; height: 14px; }
+.course .body .del-btn:hover { background: var(--bad-soft); border-color: transparent; color: var(--bad); }
+.course .body .del-btn:active { transform: scale(0.97); }
+
+/* 卡标题来自文件名，超长省略不破卡 */
+.course .body .row1 h2 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 实现补充：pg-head 左侧长文件名不换行（设计稿标题短，真实数据是文件名） */
+.course .pg-head span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* 实现补充：待核对卡三入口（核对句单/直接听写/编辑句单）在 3 列卡宽内不裁切 —— 收紧横向内边距，点击高度仍 44 */
+.course .go .btn { padding: 0 8px; }
+
+/* 实现补充（L1 视觉修复，<1180px 三列卡 ≈238px）：.go 行防裁字 ——
+   ① .btn 基类 white-space:nowrap，被 flex 压到内容宽以下会裁字（「继续 · 第 N 句」被右侧
+     「昨天 HH:MM」时间 chip 挤裁）→ flex:1 1 auto + min-width:max-content 主按钮优先保字；
+   ② .go 允许换行：放不下时 chip / 多按钮行折行，宁折行不裁字（旧 Safari 无容器查询时的兜底）；
+   ③ chip 保持 flex:none，不在行内被压扁硬截；
+   ④ .course 设为 inline-size 容器：卡宽 ≤281px（1028 视口三列档 ≈232px；1180 档 ≈282px 不触发）时
+     行尾信息性 chip（「昨天 HH:MM」/「一次过 N」）display:none 降级，主按钮独占整行；
+     「完成后：…」提示 chip 是行首（:first-child）不受影响，走 ② 折行。 */
+.course { container-type: inline-size; }
+.course .go { flex-wrap: wrap; }
+.course .go .btn { flex: 1 1 auto; min-width: max-content; }
+.course .go .chip { flex: none; }
+@container (max-width: 281px) {
+  .course .go > .chip:last-child { display: none; }
+}
+
+/* 解析中卡的课文预览占位行 */
+.course .mini-page .pg-pending { color: #6E6A5F; opacity: 0.7; font-style: italic; }
+
+/* 空态（无课程时引导导入；同 new-card 的虚线语言） */
+.empty {
+  border: 1.5px dashed var(--line);
+  border-radius: var(--r-l);
+  min-height: 320px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-3);
+  text-align: center;
+  padding: var(--sp-6);
+  color: var(--muted);
+}
+.empty svg { width: 32px; height: 32px; }
+.empty h2 { font-size: var(--fs-17); color: var(--ink); }
+.empty p { max-width: 420px; font-size: var(--fs-13); }
+
+/* 窄视口收起侧栏（iPad 横屏 1180 为设计基准；Mac Chrome 拖窄时不破版） */
+@media (max-width: 900px) {
+  .home-shell .side { display: none; }
+}

@@ -1,0 +1,809 @@
+/**
+ * U8 听写页编排层（node 无 DOM，桩钉口径照 home.test.ts：repo / player / slots 整模块 mock）。
+ * 覆盖「循环间停」两条链路（遮罩面板 .loop-meta 内 gap-seg 档位 + gap-label 文案）：
+ * 1. 档位渲染：renderGapSeg 按 settings-view.LOOP_GAPS 出 4 档，on 态读 s.settings.loopGapMs；
+ * 2. 点击分支：data-gap → setSetting('loopGapMs', v) + player.setLoop({times, gapMs:v}) + 局部重渲染；
+ * 3. 设置面板双向同步：SETTINGS_EVENT 广播新记录 → gap-label 文案即时刷新、on 态与面板选中态一致。
+ * 语义边界（player.setLoop 固有行为，单测钉调用参数即可）：正在计时的气口按旧 gapMs 走完，下一轮生效。
+ * patchChrome / renderAll 的 DOM 落点用最小桩元素承接（barQuery 双落点在 node 下只查 host 桩）。
+ *
+ * B3 · 双模式分派与整句流程（free-text = 槽位输入 + 整句一次性评分，口径按用户澄清）：
+ * - defaultMode 分派 ClozeInput（逐词即时判分，零改动）| FreeTextSlotsInput（本文件内组件）；
+ * - 填空不判分（空格跳词/槽满自动前进），全部槽填完自动检查或点「检查」整句评分；
+ * - 「下一句」走既有 saveAttempt（mode='free-text'、hintLevel 恒 0）前进，末句 verdict；
+ * - onSettings 切模式即时重建输入组件，当前句 index 不丢；
+ * - FreeTextSlotsInput 纯模型（commit/retreat/goto/judge/finals）与组件桩单测另节覆盖。
+ */
+import { afterEach, beforeEach, beforeAll, describe, expect, it, vi, type Mock } from 'vitest'
+import { judgeFreeTextAttempt } from '../core/free-text'
+import { resolveRules } from '../core/normalize'
+
+vi.mock('../media/player', () => {
+  const instances: Array<{ setLoop: Mock; load: Mock }> = []
+  class SegmentPlayer {
+    playing = false
+    on = vi.fn(() => () => {})
+    load = vi.fn()
+    setLoop = vi.fn()
+    setRate = vi.fn()
+    pause = vi.fn()
+    play = vi.fn()
+    replay = vi.fn()
+    attach = vi.fn()
+    destroy = vi.fn()
+    constructor() {
+      instances.push(this)
+    }
+  }
+  return { SegmentPlayer, __instances: instances }
+})
+vi.mock('../storage/repo', () => ({
+  getSettings: vi.fn(),
+  getCourse: vi.fn(),
+  nextSegment: vi.fn(),
+  saveAttempt: vi.fn(),
+  setSetting: vi.fn(),
+}))
+vi.mock('./slots', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./slots')>()
+  const instances: Array<Record<string, unknown>> = []
+  return {
+    ...actual, // 纯模型函数走真实现（reachedSlotWidth 槽宽自动前进判据供 FreeTextSlotsInput 使用）
+    firstUnresolved: vi.fn(() => -1),
+    unresolvedCount: vi.fn(() => 0),
+    visitedUnresolved: vi.fn(() => 0),
+    __clozeInstances: instances,
+    ClozeInput: class {
+      state = { slots: [], entries: [], cur: -1 }
+      hintLevel = 0
+      constructor(
+        public host: unknown,
+        public rules: unknown,
+        public cb: unknown,
+      ) {
+        instances.push({ host, rules, cb, load: this.load, goto: this.goto })
+      }
+      load = vi.fn()
+      goto = vi.fn()
+      h2 = vi.fn()
+      h3 = vi.fn()
+      progress = vi.fn(() => ({ submitted: 0, skipped: 0, wordNo: 1 }))
+    },
+  }
+})
+
+const settingsRec = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
+  normRules: {},
+  loopTimes: 2,
+  loopGapMs: 600,
+  autoSubmit: false,
+  defaultMode: 'cloze',
+  autoReplay: true,
+  maskOn: true,
+  ...over,
+})
+const courseRec = () => ({
+  media: { fileName: 'unit4-modal.mp4', blob: new Blob() },
+  set: { id: 'set-1', confirmed: true },
+  segments: [{ id: 'set-1-s0', index: 0, startMs: 0, endMs: 4000, text: 'Where is the bee?' }],
+})
+
+/* ---- 桩元素：可记监听 / 可断言属性；同时承接编排层 data-ref/data-act 落点与
+ *      FreeTextSlotsInput 组件的真实挂载（node 无 DOM，见 free-text-input.test.ts 同款） ---- */
+type Listener = (ev: Record<string, unknown>) => void
+interface StubEl {
+  style: Record<string, string>
+  innerHTML: string
+  textContent: string
+  hidden: boolean
+  value: string
+  readOnly: boolean
+  disabled: boolean
+  className: string
+  attrs: Record<string, string>
+  focusCalls: number
+  listeners: Map<string, Listener[]>
+  classList: { add(): void; remove(): void; contains(c: string): boolean }
+  dataset: Record<string, string>
+  addEventListener(type: string, fn: Listener): void
+  removeEventListener(type: string, fn: Listener): void
+  focus(): void
+  setAttribute(name: string, v: string): void
+  getAttribute(name: string): string | null
+  after(): void
+  querySelector(sel: string): unknown
+  closest(sel: string): unknown
+  fire(type: string, ev?: Record<string, unknown>): void
+}
+
+const mkEl = (): StubEl => {
+  const el: StubEl = {
+    style: {},
+    innerHTML: '',
+    textContent: '',
+    hidden: false,
+    value: '',
+    readOnly: false,
+    disabled: false,
+    className: '',
+    attrs: {},
+    focusCalls: 0,
+    listeners: new Map(),
+    classList: { add: () => {}, remove: () => {}, contains: () => false },
+    dataset: {},
+    addEventListener(type, fn) {
+      const arr = el.listeners.get(type) ?? []
+      arr.push(fn)
+      el.listeners.set(type, arr)
+    },
+    removeEventListener(type, fn) {
+      el.listeners.set(type, (el.listeners.get(type) ?? []).filter((f) => f !== fn))
+    },
+    focus() {
+      el.focusCalls++
+    },
+    setAttribute(name, v) {
+      el.attrs[name] = v
+    },
+    getAttribute(name) {
+      return el.attrs[name] ?? null
+    },
+    after() {},
+    querySelector() {
+      return mkEl() // 交卷失败条内 [data-ref="submit-err-text"] 等嵌套查询：给独立可写桩
+    },
+    closest() {
+      return null
+    },
+    fire(type, ev = {}) {
+      for (const fn of el.listeners.get(type) ?? []) fn({ preventDefault: () => {}, ...ev })
+    },
+  }
+  return el
+}
+
+/** host 桩：barQuery 的屏内落点（顶栏壳槽在 node 下为 null，barQuery 直接落到 host 桩）+ 组件挂载落点。
+ *  所有桩的 querySelector 共用同一解析器：FreeTextSlotsInput 等组件在桩宿主上真实挂载时，
+ *  .slot-input / [data-ref="slots"] / [data-ref="ftx-diff"] 落到同一批可断言桩元素。 */
+function stubHost(): { el: HTMLElement; ref: (name: string) => StubEl } {
+  const refs = new Map<string, StubEl>()
+  const ref = (name: string): StubEl => {
+    if (!refs.has(name)) {
+      const e = mkEl()
+      e.querySelector = resolve
+      refs.set(name, e)
+    }
+    return refs.get(name)!
+  }
+  const resolve = (sel: string): unknown => {
+    // 组件专属落点优先（避免被通用 data-ref 分支先吞掉）
+    if (sel === '[data-ref="slots"]') return ref('ftx-slots') // 整句模式槽区自绘落点
+    if (sel === '[data-ref="ftx-diff"]') return ref('ftx-diff') // 检查后 diff 标色落点
+    if (sel === '.slot-input') return ref('ftx-input') // FreeTextSlotsInput 自持输入框
+    const m = /\[data-ref="([^"]+)"\]/.exec(sel)
+    if (m) return ref(m[1])
+    const a = /\[data-act="([^"]+)"\]/.exec(sel)
+    if (a) return ref(`act:${a[1]}`) // patchChrome 按 data-act 揭/藏拇指区按钮（B3 显隐口径）
+    return sel === '.session' ? session : null
+  }
+  const session = { classList: { add: () => {}, remove: () => {}, contains: () => false } }
+  const el = mkEl() as unknown as HTMLElement & { isConnected: boolean; dataset: Record<string, string>; onclick: unknown; onpointerdown: unknown }
+  ;(el as unknown as Record<string, unknown>).isConnected = true
+  ;(el as unknown as Record<string, unknown>).dataset = {}
+  ;(el as unknown as Record<string, unknown>).onclick = null
+  ;(el as unknown as Record<string, unknown>).onpointerdown = null
+  ;(el as unknown as { querySelector: (sel: string) => unknown }).querySelector = resolve
+  return { el, ref }
+}
+
+/** window 桩：dictation 用 window.addEventListener 挂 SETTINGS_EVENT，捕获以便测试内广播；
+ *  另补 hashchange 的裸全局 addEventListener（node 环境无此全局，挂载路径会调用，吞掉即可） */
+const winListeners = new Map<string, Array<(ev: unknown) => void>>()
+function stubWindow(): void {
+  vi.stubGlobal('window', {
+    addEventListener: (type: string, fn: (ev: unknown) => void) => {
+      const arr = winListeners.get(type) ?? []
+      arr.push(fn)
+      winListeners.set(type, arr)
+    },
+    removeEventListener: (type: string, fn: (ev: unknown) => void) => {
+      winListeners.set(type, (winListeners.get(type) ?? []).filter((f) => f !== fn))
+    },
+  })
+  vi.stubGlobal('addEventListener', () => {})
+  vi.stubGlobal('removeEventListener', () => {})
+}
+
+type PlayerStub = { setLoop: Mock; load: Mock }
+const lastPlayer = (mod: typeof import('../media/player')): PlayerStub =>
+  (mod as unknown as { __instances: PlayerStub[] }).__instances.at(-1) as PlayerStub
+
+describe('听写页 · 遮罩面板循环间停档位（LOOP_GAPS 复用 + 设置双向同步）', () => {
+  let dictationView: (root: HTMLElement, params: Record<string, string>) => void
+  let repo: typeof import('../storage/repo')
+  let playerMod: typeof import('../media/player')
+  let settingsView: typeof import('./settings-view')
+
+  beforeEach(async () => {
+    vi.clearAllMocks()
+    vi.resetModules()
+    winListeners.clear()
+    stubWindow()
+    ;({ dictationView } = await import('./dictation'))
+    repo = await import('../storage/repo')
+    playerMod = await import('../media/player')
+    settingsView = await import('./settings-view')
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  /** 挂载到「本句已载入、renderAll 已跑过」的稳态（mock 全同步 resolve，flush 微任务即可） */
+  async function mount(over?: Record<string, unknown>): Promise<ReturnType<typeof stubHost>> {
+    const h = stubHost()
+    ;(repo.getSettings as Mock).mockResolvedValue(settingsRec(over))
+    ;(repo.getCourse as Mock).mockResolvedValue(courseRec())
+    ;(repo.nextSegment as Mock).mockResolvedValue(courseRec().segments[0])
+    dictationView(h.el, { setId: 'set-1' })
+    for (let i = 0; i < 8; i++) await Promise.resolve()
+    return h
+  }
+
+  /** 模拟遮罩面板档位按钮点击（root.onclick 委托，closest 命中带 dataset 的落点） */
+  function clickSeg(h: ReturnType<typeof stubHost>, dataset: Record<string, string>): void {
+    const node: Record<string, unknown> = { dataset }
+    node.closest = (sel: string) => (sel === '[data-act],[data-loop],[data-gap],[data-rew]' ? node : null)
+    ;(h.el.onclick as (ev: unknown) => void)({ target: node })
+  }
+
+  it('档位渲染：gap-seg 出 LOOP_GAPS 四档，当前 loopGapMs=600 为 on、其余不带 on', async () => {
+    const h = await mount({ loopGapMs: 600 })
+    const seg = h.ref('gap-seg').innerHTML
+    const rendered = [...seg.matchAll(/data-gap="(\d+)"/g)].map((m) => Number(m[1]))
+    expect(rendered).toEqual([...settingsView.LOOP_GAPS]) // 档位复用常量，勿复制字面量
+    expect(seg).toContain('data-gap="600" class="on"')
+    expect(seg).not.toContain('data-gap="300" class="on"')
+    expect(seg).not.toContain('data-gap="1500" class="on"')
+    expect(h.ref('gap-label').textContent).toBe('循环间停 600ms')
+  })
+
+  it('点击 1500ms：setSetting("loopGapMs",1500) + player.setLoop({times:2,gapMs:1500})，on 态切换且不整屏重建', async () => {
+    const h = await mount({ loopGapMs: 600 })
+    const htmlBefore = h.el.innerHTML
+    clickSeg(h, { gap: '1500' })
+    await Promise.resolve() // setSetting 为 fire-and-forget promise
+    expect(repo.setSetting).toHaveBeenCalledWith('loopGapMs', 1500)
+    expect(lastPlayer(playerMod).setLoop).toHaveBeenLastCalledWith({ times: 2, gapMs: 1500 })
+    const seg = h.ref('gap-seg').innerHTML
+    expect(seg).toContain('data-gap="1500" class="on"')
+    expect(seg).not.toContain('data-gap="600" class="on"')
+    expect(h.el.innerHTML).toBe(htmlBefore) // 局部补丁：遮罩内档位换 on，host 不整屏重渲染（输入区/焦点态不动）
+  })
+
+  it('设置面板改 loopGapMs → SETTINGS_EVENT 回广播：gap-label 文案即时刷新、on 态与面板选中态一致', async () => {
+    const h = await mount({ loopGapMs: 600 })
+    for (const fn of winListeners.get(settingsView.SETTINGS_EVENT) ?? []) fn({ detail: settingsRec({ loopGapMs: 1500 }) })
+    expect(h.ref('gap-label').textContent).toBe('循环间停 1500ms') // 原为模板静态文案，现随设置即时刷新
+    const seg = h.ref('gap-seg').innerHTML
+    expect(seg).toContain('data-gap="1500" class="on"')
+    expect(seg).not.toContain('data-gap="600" class="on"')
+    expect(lastPlayer(playerMod).setLoop).toHaveBeenLastCalledWith({ times: 2, gapMs: 1500 }) // 循环计划即时重设
+  })
+})
+
+// ---------------------------------------------------------------------------
+// B3 · 双模式分派（settings.defaultMode → ClozeInput | FreeTextSlotsInput 到同一 slots-host）
+// 与整句流程「填空不判分 → 检查整句评分 → 下一句落库前进 / 末句 verdict」（口径按用户澄清）。
+// free-text 流程用真实 FreeTextSlotsInput 在桩宿主上挂载，经桩输入框事件驱动（非 mock 组件）。
+// ---------------------------------------------------------------------------
+
+const segs2 = (): Array<Record<string, unknown>> => [
+  { id: 'set-1-s0', index: 0, startMs: 0, endMs: 4000, text: 'Where is the bee?', status: 'unstarted' },
+  { id: 'set-1-s1', index: 1, startMs: 4000, endMs: 8000, text: 'The bee is here.', status: 'unstarted' },
+]
+const courseRecN = (segs: Array<Record<string, unknown>>): Record<string, unknown> => ({
+  media: { fileName: 'unit4-modal.mp4', blob: new Blob() },
+  set: { id: 'set-1', confirmed: true },
+  segments: segs,
+})
+
+const clozeCount = (mod: typeof import('./slots')): number =>
+  (mod as unknown as { __clozeInstances: unknown[] }).__clozeInstances.length
+
+describe('听写页 · B3 双模式分派与整句流程（free-text = 槽位输入 + 整句评分）', () => {
+  let dictationMod: typeof import('./dictation')
+  let repo: typeof import('../storage/repo')
+  let playerMod: typeof import('../media/player')
+  let settingsView: typeof import('./settings-view')
+  let slotsMod: typeof import('./slots')
+
+  beforeEach(async () => {
+    vi.clearAllMocks()
+    vi.resetModules()
+    winListeners.clear()
+    stubWindow()
+    dictationMod = await import('./dictation')
+    repo = await import('../storage/repo')
+    playerMod = await import('../media/player')
+    settingsView = await import('./settings-view')
+    slotsMod = await import('./slots')
+    ;(slotsMod as unknown as { __clozeInstances: unknown[] }).__clozeInstances.length = 0 // mock 工厂结果跨 resetModules 缓存：手动清点
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  async function mountN(
+    over?: Record<string, unknown>,
+    segs: Array<Record<string, unknown>> = segs2(),
+    enterSeg?: Record<string, unknown>,
+  ): Promise<ReturnType<typeof stubHost>> {
+    const h = stubHost()
+    ;(repo.getSettings as Mock).mockResolvedValue(settingsRec(over))
+    ;(repo.getCourse as Mock).mockResolvedValue(courseRecN(segs))
+    ;(repo.nextSegment as Mock).mockResolvedValue(enterSeg ?? segs[0])
+    ;(repo.saveAttempt as Mock).mockResolvedValue({ id: `${(enterSeg ?? segs[0]).id as string}#1` })
+    dictationMod.dictationView(h.el, { setId: 'set-1' })
+    for (let i = 0; i < 8; i++) await Promise.resolve()
+    return h
+  }
+
+  function clickAct(h: ReturnType<typeof stubHost>, dataset: Record<string, string>): void {
+    const node: Record<string, unknown> = { dataset }
+    node.closest = (sel: string) => (sel === '[data-act],[data-loop],[data-gap],[data-rew]' ? node : null)
+    ;(h.el.onclick as (ev: unknown) => void)({ target: node })
+  }
+
+  /** 驱动整句模式输入：往桩输入框写一个词并触发 input（达槽宽即自动交词前进，不判分） */
+  function typeWord(h: ReturnType<typeof stubHost>, word: string): void {
+    const input = h.ref('ftx-input')
+    input.value = word
+    input.fire('input')
+  }
+  /** 空格交当前缓冲（含空 = 跳过） */
+  function pressSpace(h: ReturnType<typeof stubHost>): void {
+    h.ref('ftx-input').fire('keydown', { key: ' ' })
+  }
+  const flush = async (): Promise<void> => {
+    for (let i = 0; i < 8; i++) await Promise.resolve()
+  }
+
+  it('模式分派：defaultMode=free-text（默认档）→ FreeTextSlotsInput 入驻宿主、ClozeInput 不实例化', async () => {
+    const h = await mountN({ defaultMode: 'free-text' })
+    expect(clozeCount(slotsMod)).toBe(0) // 逐词组件不上场
+    expect(h.ref('ftx-slots').innerHTML).toContain('slot-cur') // 槽区已建（当前槽打字位）
+    expect(h.ref('ftx-slots').innerHTML).not.toContain('slot-ok') // 填空中无红绿（不判分口径）
+    expect(h.ref('check-btn').hidden).toBe(false) // 「检查」入口可见
+    expect(h.ref('check-btn').disabled).toBe(true) // 无内容禁用
+    expect(h.ref('rewrite-btn').hidden).toBe(true) // 未检查无「重写」
+    expect(h.ref('next-btn').hidden).toBe(true) // 未检查无「下一句」（收口门：无死口）
+  })
+
+  it('模式分派：defaultMode=cloze → ClozeInput 入驻宿主、整句三钮恒 hidden（逐词流程零改动）', async () => {
+    const h = await mountN({ defaultMode: 'cloze' })
+    expect(clozeCount(slotsMod)).toBe(1)
+    expect(h.ref('check-btn').hidden).toBe(true)
+    expect(h.ref('rewrite-btn').hidden).toBe(true)
+    expect(h.ref('next-btn').hidden).toBe(true)
+    expect(h.ref('act:submit').hidden).toBe(false) // 「交卷判定」保持
+    expect(h.ref('act:h2').hidden).toBe(false)
+    expect(h.ref('cloze-legend').style.display).toBe('') // 逐词图例保持
+  })
+
+  it('填空不判分：逐词输入后槽区中性展示（无红绿无锁定），全部槽填完自动整句检查', async () => {
+    const h = await mountN({ defaultMode: 'free-text' })
+    typeWord(h, 'Where') // 达槽宽（5）自动前进
+    typeWord(h, 'is')
+    typeWord(h, 'the')
+    expect(h.ref('ftx-slots').innerHTML).toContain('data-rew="0" role="button">where</span>') // 已填词中性展示（A 路径存归一化 token，与 cloze 展示口径一致）
+    expect(h.ref('ftx-slots').innerHTML).not.toContain('slot-ok')
+    expect(h.ref('ftx-slots').innerHTML).not.toContain('slot-bad')
+    expect(h.ref('next-btn').hidden).toBe(true) // 未检查：下一句不出现
+    expect(h.ref('check-btn').disabled).toBe(false) // 有内容 → 检查放开
+    expect(h.ref('status-chip').textContent).toBe('已填 3/4 词 · 空格跳词 · 填完自动检查')
+    typeWord(h, 'bex') // 第 4 词（错拼）→ 槽满自动整句检查
+    expect(h.ref('next-btn').hidden).toBe(false) // 检查后出现
+    expect(h.ref('rewrite-btn').hidden).toBe(false)
+    expect(h.ref('check-btn').disabled).toBe(true) // 检查后锁定
+    expect(h.ref('ftx-slots').innerHTML).toContain('slot-bad') // 错词标红
+    expect(h.ref('ftx-slots').innerHTML).toContain('bee') // 正确拼写角标（slot.answer）
+    expect(h.ref('ftx-diff').innerHTML).toContain('w-bad') // diff 行「输入 → 正确词」标色
+    expect(h.ref('status-chip').textContent).toBe('未通过 · 1 处（错 1 · 漏 0 · 多 0）')
+  })
+
+  it('检查→下一句落库参数：mode=free-text、wordAttempts=整句判定契约、hintLevel 恒 0，并前进下一句', async () => {
+    const h = await mountN({ defaultMode: 'free-text' })
+    typeWord(h, 'Where')
+    typeWord(h, 'is')
+    typeWord(h, 'the')
+    typeWord(h, 'bex') // 槽满自动检查
+    clickAct(h, { act: 'next-seg' })
+    await flush()
+    const expected = judgeFreeTextAttempt('Where is the bex', 'Where is the bee?')
+    expect(repo.saveAttempt).toHaveBeenCalledTimes(1)
+    expect(repo.saveAttempt).toHaveBeenCalledWith(
+      expect.objectContaining({
+        segmentId: 'set-1-s0',
+        mode: 'free-text',
+        wordAttempts: expected.wordAttempts, // 与 core 判定同源（extra 不在内）
+        passed: expected.passed,
+        hintLevel: 0, // 整句模式无提示参与 → hintsUsed 恒 0
+        elapsedMs: expect.any(Number),
+      }),
+    )
+    expect(lastPlayer(playerMod).load).toHaveBeenLastCalledWith(expect.anything(), 4000, 8000) // 前进第 2 句
+    expect(h.ref('ftx-slots').innerHTML).toContain('slot-cur') // 新句槽区重建
+    expect(h.ref('next-btn').hidden).toBe(true) // 新句未检查：按钮收起
+  })
+
+  it('F3：整句连句顶栏进度/「一次过 N」即时刷新（doNext 本地记账与 statusAfterAttempt/computeFirstTryPass 同口径）', async () => {
+    const segs = [
+      ...segs2(),
+      { id: 'set-1-s2', index: 2, startMs: 8000, endMs: 12000, text: 'Buzz buzz buzz.', status: 'unstarted' },
+    ]
+    const h = await mountN({ defaultMode: 'free-text' }, segs)
+    for (const w of ['Wherr', 'iz', 'zee', 'bee']) typeWord(h, w) // 第 1 句含错 → 自动检查未通过
+    clickAct(h, { act: 'next-seg' })
+    await flush()
+    expect(h.ref('chip-stat').textContent).toBe('句 0/3 · 一次过 0') // attempting 不计 done、fail 不计一次过
+    for (const w of ['The', 'bee', 'is', 'here']) typeWord(h, w) // 第 2 句全对
+    clickAct(h, { act: 'next-seg' })
+    await flush()
+    expect(h.ref('chip-stat').textContent).toBe('句 1/3 · 一次过 1') // 本地记账后 renderAll 即时刷新
+  })
+
+  it('「检查」按钮可随时整句评分：含未填/跳过槽（记 missed）也可检查；未检查时 next-seg 不落库不前进', async () => {
+    const h = await mountN({ defaultMode: 'free-text' })
+    typeWord(h, 'Where') // 达槽宽自动交词（justFull 置位）
+    pressSpace(h) // F1：整词交满后的尾随空格吞一次，不跳过下一槽
+    expect(h.ref('ftx-slots').innerHTML).not.toContain('跳过')
+    expect(h.ref('ftx-slots').innerHTML).toContain('slot-cur" data-cur="1') // 仍在第 2 槽
+    pressSpace(h) // 再按一次 = 明确跳过当前槽（D4 语义，检查时 missed）
+    typeWord(h, 'is')
+    clickAct(h, { act: 'check' }) // 半截句子主动检查
+    expect(h.ref('ftx-slots').innerHTML).toContain('slot-miss')
+    expect(h.ref('ftx-slots').innerHTML).toContain('漏') // 检查后跳过/未填统一按 missed 标黄
+    expect(h.ref('ftx-diff').innerHTML).toContain('w-miss')
+    expect(h.ref('status-chip').textContent).toBe('未通过 · 2 处（错 0 · 漏 2 · 多 0）')
+    clickAct(h, { act: 'next-seg' })
+    await flush()
+    const expected = judgeFreeTextAttempt('Where is', 'Where is the bee?')
+    expect(repo.saveAttempt).toHaveBeenCalledWith(
+      expect.objectContaining({ segmentId: 'set-1-s0', mode: 'free-text', passed: false, wordAttempts: expected.wordAttempts }),
+    )
+    // 未检查不前进（双保险）：重挂后未检查直接点 next-seg → 不落库、不前进
+    await mountN({ defaultMode: 'free-text' })
+    const savesBefore = (repo.saveAttempt as Mock).mock.calls.length
+    const loadsBefore = lastPlayer(playerMod).load.mock.calls.length
+    clickAct(h, { act: 'next-seg' })
+    await flush()
+    expect(repo.saveAttempt).toHaveBeenCalledTimes(savesBefore) // 仍只是上面那一次
+    expect(lastPlayer(playerMod).load).toHaveBeenCalledTimes(loadsBefore)
+  })
+
+  it('重写 = 回到可编辑状态：定位首个未过槽保留已填词，只改错词再检查后按新结果落库', async () => {
+    const h = await mountN({ defaultMode: 'free-text' })
+    typeWord(h, 'Where')
+    typeWord(h, 'is')
+    typeWord(h, 'the')
+    typeWord(h, 'bex') // 自动检查：末词错
+    clickAct(h, { act: 'rewrite' })
+    expect(h.ref('next-btn').hidden).toBe(true) // 回到编辑态：下一句收起
+    expect(h.ref('check-btn').disabled).toBe(false)
+    expect(h.ref('ftx-input').readOnly).toBe(false)
+    expect(h.ref('ftx-input').value).toBe('bex') // 错词退回输入缓冲可改（只改错词）
+    typeWord(h, 'bee') // 改对 → 槽满自动再检查
+    expect(h.ref('ftx-slots').innerHTML).toContain('slot-ok')
+    expect(h.ref('status-chip').textContent).toBe('通过 · 逐词全对')
+    clickAct(h, { act: 'next-seg' })
+    await flush()
+    expect(repo.saveAttempt).toHaveBeenCalledWith(
+      expect.objectContaining({ segmentId: 'set-1-s0', mode: 'free-text', passed: true, hintLevel: 0 }),
+    )
+    expect(lastPlayer(playerMod).load).toHaveBeenLastCalledWith(expect.anything(), 4000, 8000)
+  })
+
+  it('末句（其后无非终态句）→ 走既有 verdict 跳转（整课复盘口径不变）', async () => {
+    const loc = { hash: '' }
+    vi.stubGlobal('location', loc)
+    const segs = segs2()
+    segs[0] = { ...segs[0], status: 'passed' } // 第 1 句已终态
+    const h = await mountN({ defaultMode: 'free-text' }, segs, segs[1])
+    for (const w of ['The', 'bee', 'is', 'here']) typeWord(h, w) // 全对 → 自动检查
+    clickAct(h, { act: 'next-seg' })
+    await flush()
+    expect(repo.saveAttempt).toHaveBeenCalledWith(
+      expect.objectContaining({ segmentId: 'set-1-s1', mode: 'free-text', passed: true, hintLevel: 0 }),
+    )
+    expect(loc.hash).toMatch(/^#\/verdict\/set-1\/set-1-s1%231$/) // 既有 verdict 跳转（attemptId 编码同 doSubmit）
+  })
+
+  it('保存失败：回滚可重试（retry-submit 回到整句保存链路），本句不前进；成功后照常前进', async () => {
+    const h = await mountN({ defaultMode: 'free-text' })
+    vi.stubGlobal('document', { createElement: () => h.ref('submit-err-bar') }) // showSubmitError 动态注入错误条（桩承接）
+    ;(repo.saveAttempt as Mock).mockRejectedValueOnce(new Error('IDB dead'))
+    typeWord(h, 'Where')
+    typeWord(h, 'is')
+    typeWord(h, 'the')
+    typeWord(h, 'bee')
+    clickAct(h, { act: 'next-seg' })
+    await flush()
+    expect(lastPlayer(playerMod).load).toHaveBeenCalledTimes(1) // 停在本句
+    expect(h.ref('submit-err-bar').style.display).toBe('flex') // 人话错误条（复用交卷失败条）
+    clickAct(h, { act: 'retry-submit' }) // 重试（saveAttempt 已恢复 resolve）
+    await flush()
+    expect(repo.saveAttempt).toHaveBeenCalledTimes(2)
+    expect(lastPlayer(playerMod).load).toHaveBeenLastCalledWith(expect.anything(), 4000, 8000) // 重试成功后前进
+  })
+
+  it('onSettings 切模式（cloze→free-text）：整句组件即时重建、当前句 index 不丢、cloze 控件即时隐藏', async () => {
+    const h = await mountN({ defaultMode: 'cloze' })
+    expect(clozeCount(slotsMod)).toBe(1)
+    const loadCallsBefore = lastPlayer(playerMod).load.mock.calls.length
+    for (const fn of winListeners.get(settingsView.SETTINGS_EVENT) ?? []) {
+      fn({ detail: settingsRec({ defaultMode: 'free-text' }) })
+    }
+    expect(h.ref('check-btn').hidden).toBe(false) // 整句控件即时揭示
+    expect(h.ref('act:submit').hidden).toBe(true) // cloze 专属控件即时隐藏
+    expect(h.ref('cloze-legend').style.display).toBe('none')
+    expect(lastPlayer(playerMod).load.mock.calls.length).toBe(loadCallsBefore) // 不重载媒体（当前句不变）
+    // 进度（当前句 index）不丢：在重建后的组件里填完整句 → 下一句落库仍落在本句上
+    for (const w of ['Where', 'is', 'the', 'bee']) typeWord(h, w)
+    clickAct(h, { act: 'next-seg' })
+    await flush()
+    expect(repo.saveAttempt).toHaveBeenCalledWith(expect.objectContaining({ segmentId: 'set-1-s0', mode: 'free-text' }))
+  })
+
+  it('onSettings 切回 cloze：逐词流程即时回归（ClozeInput 重建并载入当前句，整句三钮收起）', async () => {
+    const h = await mountN({ defaultMode: 'free-text' })
+    for (const fn of winListeners.get(settingsView.SETTINGS_EVENT) ?? []) {
+      fn({ detail: settingsRec({ defaultMode: 'cloze' }) })
+    }
+    expect(clozeCount(slotsMod)).toBe(1) // cloze 组件重建
+    expect(h.ref('act:submit').hidden).toBe(false)
+    expect(h.ref('act:h2').hidden).toBe(false)
+    expect(h.ref('check-btn').hidden).toBe(true)
+    expect(h.ref('rewrite-btn').hidden).toBe(true)
+    expect(h.ref('next-btn').hidden).toBe(true)
+    expect(h.ref('cloze-legend').style.display).toBe('')
+    const clozeInst = (slotsMod as unknown as { __clozeInstances: Array<{ load: Mock }> }).__clozeInstances.at(-1)!
+    expect(clozeInst.load).toHaveBeenCalledWith('Where is the bee?') // 当前句文本重载（index 不丢）
+  })
+
+  it('cloze 回归不破坏：交卷判定仍走 doSubmit（mode=cloze、hintLevel 口径不变）→ verdict 跳转', async () => {
+    const loc = { hash: '' }
+    vi.stubGlobal('location', loc)
+    const h = await mountN({ defaultMode: 'cloze' })
+    clickAct(h, { act: 'submit' }) // unresolvedCount mock 恒 0 → 直接交卷
+    await flush()
+    expect(repo.saveAttempt).toHaveBeenCalledWith(
+      expect.objectContaining({ segmentId: 'set-1-s0', mode: 'cloze', hintLevel: 0, passed: true }),
+    )
+    expect(loc.hash).toMatch(/^#\/verdict\/set-1\/set-1-s0%231$/)
+    expect(lastPlayer(playerMod).load).toHaveBeenCalledTimes(1) // cloze 无「下一句」前进（交卷即出屏）
+  })
+
+  it('free-text chrome 口径：cloze 专属控件全隐藏（hintsUsed 恒 0），检查后「下一句」揭示', async () => {
+    const h = await mountN({ defaultMode: 'free-text' })
+    expect(h.ref('act:submit').hidden).toBe(true) // 交卷判定
+    expect(h.ref('act:h2').hidden).toBe(true) // H2
+    expect(h.ref('act:h3').hidden).toBe(true) // H3
+    expect(h.ref('act:peek').hidden).toBe(true) // 看一眼 H4（提示链整体不出）
+    expect(h.ref('hint-chip').hidden).toBe(true)
+    expect(h.ref('fix-btn').hidden).toBe(true) // 回头改错
+    expect(h.ref('confirm-bar').style.display).toBe('none') // 确认条
+    expect(h.ref('cloze-legend').style.display).toBe('none') // 逐词图例（跳过/退格文案）
+    for (const w of ['Where', 'is', 'the', 'bee']) typeWord(h, w) // 全对自动检查
+    expect(h.ref('next-btn').hidden).toBe(false) // 检查后出现
+    expect(h.ref('status-chip').textContent).toBe('通过 · 逐词全对')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// B3 · FreeTextSlotsInput 纯模型（填空不判分 / 跳过 / 回改 / 整句评分 / 逐槽终态映射）
+// ---------------------------------------------------------------------------
+
+describe('B3 · FreeTextSlotsInput 会话模型（填空不判分，检查整句评分）', () => {
+  let m: typeof import('./dictation')
+  beforeAll(async () => {
+    m = await import('./dictation')
+  })
+
+  const session = (): import('./dictation').FreeSlotsState => m.newFreeSlotsSession('Where is the bee?')
+
+  it('newFreeSlotsSession：槽位 = 归一化答案 token（RK7），初始指向第 0 槽', () => {
+    const s = session()
+    expect(s.slots.map((x) => x.answer)).toEqual(['where', 'is', 'the', 'bee'])
+    expect(s.texts).toEqual(['', '', '', ''])
+    expect(s.cur).toBe(0)
+    expect(s.checked).toBe(false)
+  })
+
+  it('commitFreeSlot：只记原文前进不判分；整词交满后尾随空提交吞一次（F1），再按才跳过；填完 cur=-1', () => {
+    const s = session()
+    expect(m.commitFreeSlot(s, 'Where')).toBe('ok')
+    expect(s.texts[0]).toBe('Where')
+    expect(s.cur).toBe(1)
+    expect(s.justFull).toBe(true) // 词长=槽宽 → 交满置位（cloze justFull 同口径）
+    expect(m.commitFreeSlot(s, '  ')).toBe('suppressed') // F1：尾随空格吞一次，不跳过下一槽
+    expect(s.skipped[1]).toBe(false)
+    expect(s.cur).toBe(1)
+    expect(m.commitFreeSlot(s, '')).toBe('ok') // 再按一次 = 明确跳过
+    expect(s.skipped[1]).toBe(true)
+    expect(s.cur).toBe(2)
+    m.commitFreeSlot(s, 'the')
+    m.commitFreeSlot(s, 'bee')
+    expect(s.cur).toBe(-1)
+    expect(s.checked).toBe(false) // 模型层不自动检查（自动检查是组件 submit 的职责）
+  })
+
+  it('F4 · freeAutoAdvanceCount：判据与判定同管道（全规则）——前缀吻合跨槽 / 宽度交 1 槽', () => {
+    // N3 开启：don't → do not（2 槽吻合，一次跨槽）
+    const s3 = m.newFreeSlotsSession("Don't stop.", { n3: true })
+    expect(s3.slots.map((x) => x.answer)).toEqual(['do', 'not', 'stop'])
+    s3.typing = "don't"
+    expect(m.freeAutoAdvanceCount(s3, { n3: true })).toBe(2) // A：前缀吻合跨槽
+    s3.typing = 'do'
+    expect(m.freeAutoAdvanceCount(s3, { n3: true })).toBe(1)
+    s3.typing = 'don' // 未吻合、同管道长 3 ≥ 槽宽 2 → 交 1（错词也前进，不阻断）
+    expect(m.freeAutoAdvanceCount(s3, { n3: true })).toBe(1)
+    s3.typing = 'd'
+    expect(m.freeAutoAdvanceCount(s3, { n3: true })).toBe(0) // 未达宽不前进（不提前切槽）
+    // 默认管道（N3 关）：整词长度判据与既有行为一致（回归）
+    const s0 = session()
+    s0.typing = 'Where'
+    expect(m.freeAutoAdvanceCount(s0)).toBe(1)
+    s0.typing = 'Wher'
+    expect(m.freeAutoAdvanceCount(s0)).toBe(0)
+    s0.typing = 'Wherr' // 错词但达槽宽 → 前进
+    expect(m.freeAutoAdvanceCount(s0)).toBe(1)
+  })
+
+  it('retreat/goto：已填词退回输入缓冲可改；checked 后不可回改', () => {
+    const s = session()
+    m.commitFreeSlot(s, 'Where')
+    m.commitFreeSlot(s, 'is')
+    expect(m.retreatFreeSlot(s)).toBe(true)
+    expect(s.cur).toBe(1)
+    expect(s.typing).toBe('is') // 词退回缓冲
+    expect(s.texts[1]).toBe('')
+    expect(m.retreatFreeSlot(s)).toBe(true)
+    expect(m.retreatFreeSlot(s)).toBe(false) // 第 0 槽不可退
+    m.commitFreeSlot(s, 'x') // 拼错前进
+    s.checked = true // 检查锁定（模型层无 check 动作，锁定态由组件 check 置位）
+    expect(m.gotoFreeSlot(s, 3)).toBe(false) // 检查后锁定：点槽回改不可用（重写解锁才可改）
+  })
+
+  it('judgeFreeSlots：整句 DP 对齐（错词 wrong/跳过 missed），wordAttempts.slotIndex = 槽序', () => {
+    const s = session()
+    m.commitFreeSlot(s, 'Where')
+    m.commitFreeSlot(s, '') // 跳过 is
+    m.commitFreeSlot(s, 'the')
+    m.commitFreeSlot(s, 'bex')
+    const r = m.judgeFreeSlots(s)
+    expect(r.passed).toBe(false)
+    expect(r.wrongCount).toBe(1)
+    expect(r.missedCount).toBe(1)
+    expect(r.wordAttempts.map((w) => [w.slotIndex, w.final])).toEqual([
+      [0, 'correct'],
+      [1, 'missed'],
+      [2, 'correct'],
+      [3, 'wrong'],
+    ])
+    const ok = session()
+    for (const w of ['Where', 'is', 'the', 'bee']) m.commitFreeSlot(ok, w)
+    expect(m.judgeFreeSlots(ok).passed).toBe(true) // 一字不差才过（D9 口径）
+  })
+
+  it('freeSlotFinals / firstFreeUnresolved：终态映射按槽序；重写定位首个未过槽', () => {
+    const s = session()
+    for (const w of ['Where', 'zz', 'the', 'bex']) m.commitFreeSlot(s, w)
+    const r = m.judgeFreeSlots(s)
+    const finals = m.freeSlotFinals(r, s.slots.length)
+    expect(finals).toEqual(['correct', 'wrong', 'correct', 'wrong'])
+    expect(m.firstFreeUnresolved({ ...s, checked: true, result: r })).toBe(1) // 首个 wrong
+    const allOk = session()
+    for (const w of ['Where', 'is', 'the', 'bee']) m.commitFreeSlot(allOk, w)
+    expect(m.firstFreeUnresolved({ ...allOk, checked: true, result: m.judgeFreeSlots(allOk) })).toBe(0) // 全对 → 第 0 槽重填
+  })
+
+  it('组件：空格跳过/退格回改/检查锁定 readOnly/重写解锁定位首个错槽（桩输入框事件驱动）', async () => {
+    const { FreeTextSlotsInput } = await import('./dictation')
+    const host = mkEl()
+    const input = mkEl()
+    const slots = mkEl()
+    const diff = mkEl()
+    host.querySelector = (sel: string): unknown =>
+      sel === '.slot-input' ? input : sel === '[data-ref="slots"]' ? slots : sel === '[data-ref="ftx-diff"]' ? diff : null
+    const checked: unknown[] = []
+    const c = new FreeTextSlotsInput(host as unknown as HTMLElement, resolveRules(), {
+      onChange: () => {},
+      onChecked: (r) => checked.push(r),
+    })
+    c.load('Where is the bee?')
+    input.value = ' '
+    input.fire('keydown', { key: ' ' }) // 空缓冲空格 = 跳过
+    expect(slots.innerHTML).toContain('跳过')
+    input.value = ''
+    input.fire('keydown', { key: 'Backspace' }) // 退格回改（缓冲空才生效）
+    expect(slots.innerHTML).toContain('slot-cur') // 回到打字位
+    for (const w of ['Where', 'is', 'the', 'bex']) {
+      input.value = w
+      input.fire('input') // 达槽宽自动前进，末槽自动检查
+    }
+    expect(checked).toHaveLength(1)
+    expect(input.readOnly).toBe(true) // 检查后锁定
+    expect(diff.innerHTML).toContain('w-bad')
+    c.rewrite()
+    expect(input.readOnly).toBe(false)
+    expect(input.value).toBe('bex') // 首个错槽词退回缓冲
+    expect(input.attrs['aria-label']).not.toContain('已检查')
+    input.value = 'bee'
+    input.fire('input') // 改对 → 自动再检查
+    expect(checked).toHaveLength(2)
+    expect((checked[1] as { passed: boolean }).passed).toBe(true)
+    c.destroy()
+    expect(host.innerHTML).toBe('')
+    expect(input.listeners.get('keydown')).toHaveLength(0) // 监听已解绑
+  })
+
+  it('F4：N3 开启时槽宽判据与判定同管道——缩写 don\'t 一次跨 do+n\'t 两槽吻合前进', async () => {
+    const { FreeTextSlotsInput } = await import('./dictation')
+    const rules = resolveRules({ n3: true }) // don't → do not（2 token 2 槽）
+    const host = mkEl()
+    const input = mkEl()
+    const slots = mkEl()
+    const diff = mkEl()
+    host.querySelector = (sel: string): unknown =>
+      sel === '.slot-input' ? input : sel === '[data-ref="slots"]' ? slots : sel === '[data-ref="ftx-diff"]' ? diff : null
+    const checked: Array<{ passed: boolean }> = []
+    const c = new FreeTextSlotsInput(host as unknown as HTMLElement, rules, {
+      onChange: () => {},
+      onChecked: (r) => checked.push(r),
+    })
+    c.load("Don't stop.")
+    input.value = "don't"
+    input.fire('input') // A：归一化 tokens [do, not] 与答案前缀逐槽吻合 → 一次跨两槽（旧 N3 关判据会把缩写提前切槽判错漏）
+    expect(slots.innerHTML).toContain('>do</span>')
+    expect(slots.innerHTML).toContain('>not</span>')
+    expect(slots.innerHTML).toContain('slot-cur" data-cur="2') // 光标到第 3 槽
+    input.value = 'stop'
+    input.fire('input') // 填完 → 自动整句检查
+    expect(checked).toHaveLength(1)
+    expect(checked[0].passed).toBe(true) // join 'do not stop' 与答案同管道对齐全对
+    c.destroy()
+  })
+
+  it('F5/F8：全跳过锁输入 readOnly（退格解锁）；复合期间点「检查」不触发评分', async () => {
+    const { FreeTextSlotsInput } = await import('./dictation')
+    const host = mkEl()
+    const input = mkEl()
+    const slots = mkEl()
+    const diff = mkEl()
+    host.querySelector = (sel: string): unknown =>
+      sel === '.slot-input' ? input : sel === '[data-ref="slots"]' ? slots : sel === '[data-ref="ftx-diff"]' ? diff : null
+    const checked: Array<{ passed: boolean }> = []
+    const c = new FreeTextSlotsInput(host as unknown as HTMLElement, resolveRules(), {
+      onChange: () => {},
+      onChecked: (r) => checked.push(r),
+    })
+    c.load('Where is the bee?')
+    for (let i = 0; i < 4; i++) {
+      input.value = ''
+      input.fire('keydown', { key: ' ' }) // 连续跳过 4 槽 → cur=-1、check 无内容早退
+    }
+    expect(input.readOnly).toBe(true) // F5：全跳过无可填内容 → 锁输入防静默堆积
+    expect(checked).toHaveLength(0)
+    input.fire('keydown', { key: 'Backspace' }) // 退格回改（readOnly 保焦点）
+    expect(input.readOnly).toBe(false) // F5：退回可填态即解锁
+    input.value = 'Where'
+    input.fire('compositionstart')
+    c.check() // F8：复合期间「检查」不触发
+    expect(checked).toHaveLength(0)
+    input.fire('compositionend') // 门禁出口交词（RK17）：缓冲有内容 → 提交并触发整句评分（半句含跳过 → 未通过）
+    expect(checked).toHaveLength(1)
+    expect(checked[0].passed).toBe(false)
+    expect(diff.innerHTML).toContain('w-miss') // 3 个跳过槽按 missed 计入
+    c.destroy()
+  })
+})

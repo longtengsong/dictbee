@@ -1,0 +1,400 @@
+"""serve HTTP API（mvp.md §4.6）：stdlib ThreadingHTTPServer，零新增依赖。
+
+所有响应带 Access-Control-Allow-Origin: *（设计文档口径，覆盖本地 dev origin），
+数据 JSON（UTF-8）；错误返回 {"error": "人话信息"} + 4xx/5xx。
+约束：单 job 串行（1 个 worker 线程排队执行）；job 在内存（重启即失，前端以 ping 探测）；
+临时文件在 result 被取走或 24h 后清理；取消为段粒度协作取消（stdlib 无线程 terminate）。
+进度经 stderr 结构化行（[serve] job=<id> phase=… pct=…）供外部轮询，HTTP /api/jobs/<id> 为准。
+"""
+
+from __future__ import annotations
+
+import argparse
+import atexit
+import json
+import queue
+import re
+import shutil
+import socket
+import tempfile
+import threading
+import time
+from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Optional
+
+from . import __version__
+from .contract import validate_payload
+from .dictbee_prep import (
+    ModelNotFoundError,
+    TranscribeCancelled,
+    build_payload_with_pause,
+    eprint,
+    load_model,
+    sha256_of,
+    transcribe_words,
+)
+
+DEFAULT_PORT = 8765
+UNFINISHED_PHASES = ("queued", "decode", "transcribe", "build")
+JOB_TTL_S = 24 * 3600
+
+
+def joblog(job: "Job", msg: str = "") -> None:
+    extra = f" {msg}" if msg else ""
+    eprint(f"[serve] job={job.id} phase={job.phase} pct={job.pct:.0f}{extra}")
+
+
+@dataclass
+class Job:
+    id: str
+    file_name: str
+    path: Path
+    args: argparse.Namespace
+    created: float = field(default_factory=time.monotonic)
+    phase: str = "queued"           # queued|decode|transcribe|build|done|error|cancelled
+    pct: float = 0.0
+    eta_sec: Optional[float] = None
+    error: Optional[str] = None
+    result: Optional[dict] = None
+    cancel_req: bool = False
+    tmp_gone: bool = False
+    t_start: float = 0.0
+
+    def is_cancelled(self) -> bool:
+        return self.cancel_req
+
+    @property
+    def finished(self) -> bool:
+        return self.phase in ("done", "error", "cancelled")
+
+
+def parse_multipart(content_type: str, body: bytes) -> dict[str, tuple[Optional[str], bytes]]:
+    """手写 multipart/form-data 解析（stdlib）：name → (filename, 原始字节)。"""
+    m = re.search(r'boundary="?([^";,]+)"?', content_type or "")
+    if not m:
+        raise ValueError("Content-Type 不是 multipart/form-data（缺 boundary）")
+    delim = b"--" + m.group(1).encode()
+    out: dict[str, tuple[Optional[str], bytes]] = {}
+    for seg in body.split(delim):
+        if seg[:2] == b"--" or not seg.strip():  # 结尾 "--" 段 / 空段
+            continue
+        seg = seg[2:] if seg.startswith(b"\r\n") else seg.lstrip(b"\r\n")
+        head, _, data = seg.partition(b"\r\n\r\n")
+        data = data[:-2] if data.endswith(b"\r\n") else data
+        cd = next((ln for ln in head.decode("utf-8", "replace").split("\r\n")
+                   if ln.lower().startswith("content-disposition:")), "")
+        name = _cd_param(cd, "name")
+        if name:
+            out[name] = (_cd_param(cd, "filename"), data)
+    return out
+
+
+def _cd_param(disposition: str, key: str) -> Optional[str]:
+    m = re.search(rf'{key}="([^"]*)"', disposition)
+    return m.group(1) if m else None
+
+
+class JobManager:
+    """job 生命周期 + 单 worker 串行执行（模型惰性加载，全部 job 复用同一实例）。"""
+
+    def __init__(self, model: str = "small", model_dir: Optional[str] = None,
+                 tmp_root: Optional[Path] = None):
+        self.model_name, self.model_dir = model, model_dir
+        self.jobs: dict[str, Job] = {}
+        self.lock = threading.RLock()
+        self.q: queue.Queue[Job] = queue.Queue()
+        self._seq = 0
+        self.model = None  # 惰性加载的 WhisperModel
+        self.tmp_root = Path(tmp_root or tempfile.mkdtemp(prefix="dictbee-serve-"))
+        atexit.register(self.cleanup_tmp)
+
+    # ---- 入队 / 状态 ----
+    def create(self, file_name: str, data: bytes, params: dict[str, str]) -> Job:
+        job_args = self._job_args(params)  # 参数先校验，避免留孤儿临时文件
+        safe = re.sub(r"[^\w.\- ]+", "_", Path(file_name or "media").name) or "media"
+        path = self.tmp_root / f"{int(time.time() * 1000)}_{safe}"
+        path.write_bytes(data)
+        with self.lock:
+            self.prune()
+            self._seq += 1
+            job = Job(id=f"j{self._seq}", file_name=safe, path=path, args=job_args)
+            self.jobs[job.id] = job
+        self.q.put(job)
+        joblog(job, "queued")
+        return job
+
+    def _job_args(self, params: dict[str, str]) -> argparse.Namespace:
+        def num(key: str, default: int, minimum: Optional[int] = None, label: str = "") -> int:
+            v = int(params[key]) if key in params and params[key] != "" else default
+            if minimum is not None and v < minimum:
+                # 入口下界：maxWords=0/负数会让断句规则 c 切点为 0 → 单 worker 死循环、cancel 无效
+                raise ValueError(f"{label or key}不能小于 {minimum}（收到 {v}）")
+            return v
+
+        def text(key: str) -> Optional[str]:
+            """可选字符串表单字段：缺字段/空串/纯空白 → None（缺省不传，行为与历史一致）。"""
+            v = params.get(key)
+            v = v.strip() if isinstance(v, str) else ""
+            return v or None
+
+        return argparse.Namespace(
+            model=self.model_name, model_dir=self.model_dir, language="en", device="auto",
+            gap_ms=num("gapMs", 600, 1, "词间隙阈值毫秒 gapMs"),
+            pause_split_ms=num("pauseSplitMs", 900, 1, "强停顿必断阈值毫秒 pauseSplitMs"),
+            max_words=num("maxWords", 30, 1, "单句词数上限 maxWords"),
+            max_sec=num("maxSec", 20), min_words=num("minWords", 3),
+            pad_start_ms=num("padStartMs", 150, 0, "句首气口毫秒 padStartMs"),
+            initial_prompt=text("initialPrompt"),
+            hotwords=text("hotwords"),
+        )
+
+    def status(self, jid: str) -> Optional[dict]:
+        with self.lock:
+            self.prune()
+            job = self.jobs.get(jid)
+            if job is None:
+                return None
+            return {"phase": job.phase, "pct": round(job.pct, 1),
+                    "etaSec": job.eta_sec, "error": job.error}
+
+    def result(self, jid: str) -> tuple[int, dict]:
+        with self.lock:
+            self.prune()
+            job = self.jobs.get(jid)
+            if job is None:
+                return 404, {"error": f"job 不存在：{jid}（serve 重启后内存 job 会丢失，请重传）"}
+            if job.phase == "done":
+                if not job.tmp_gone:
+                    job.path.unlink(missing_ok=True)  # 结果被取走 → 临时文件清理（§4.6）
+                    job.tmp_gone = True
+                return 200, job.result
+            if job.phase in ("error", "cancelled"):
+                return 409, {"error": f"job 未产出结果（{job.phase}：{job.error or ''}）"}
+            return 409, {"error": f"job 尚未完成（phase={job.phase}, pct={job.pct:.0f}）"}
+
+    def cancel(self, jid: str) -> tuple[int, dict]:
+        with self.lock:
+            job = self.jobs.get(jid)
+            if job is None:
+                return 404, {"error": f"job 不存在：{jid}"}
+            if job.finished:
+                return 409, {"error": f"job 已结束（{job.phase}），无法取消"}
+            job.cancel_req = True
+            if job.phase == "queued":  # 还没开跑：直接转 cancelled
+                job.phase, job.eta_sec = "cancelled", None
+            joblog(job, "cancel 请求")
+            return 200, {"jobId": jid, "phase": job.phase, "cancelled": True}
+
+    def list_unfinished(self) -> list[dict]:
+        with self.lock:
+            self.prune()
+            return [{"jobId": j.id, "fileName": j.file_name, "phase": j.phase, "pct": round(j.pct, 1)}
+                    for j in self.jobs.values() if not j.finished]
+
+    def prune(self) -> None:  # 24h 兜底清理（持锁调用）
+        now = time.monotonic()
+        for jid in [i for i, j in self.jobs.items() if now - j.created > JOB_TTL_S]:
+            job = self.jobs.pop(jid)
+            job.path.unlink(missing_ok=True)
+            joblog(job, "expired(24h) 清理")
+
+    def cleanup_tmp(self) -> None:
+        shutil.rmtree(self.tmp_root, ignore_errors=True)
+
+    # ---- worker 使用的状态迁移（tests 也直接调用，免起 ASR） ----
+    def begin(self, job: Job) -> None:
+        with self.lock:
+            job.phase, job.pct, job.eta_sec = "decode", 0.0, None
+        joblog(job)
+
+    def progress(self, job: Job, seg_end_s: float, total_s: float) -> None:
+        """worker 线程独占调用：phase decode→transcribe，pct=已转写秒/总秒，eta 外推。"""
+        if job.phase == "decode":
+            job.phase = "transcribe"
+        if total_s > 0 and seg_end_s > 0:
+            elapsed = time.monotonic() - job.t_start
+            job.pct = max(job.pct, min(99.0, seg_end_s / total_s * 100.0))
+            job.eta_sec = round((total_s - seg_end_s) * (elapsed / seg_end_s), 1)
+        joblog(job)
+
+    def complete(self, job: Job, payload: dict) -> None:
+        validate_payload(payload)  # 失败 → ValueError → fail()
+        with self.lock:
+            job.phase, job.pct, job.eta_sec, job.result = "done", 100.0, None, payload
+        joblog(job, "完成")
+
+    def fail(self, job: Job, msg: str) -> None:
+        with self.lock:
+            job.phase, job.error, job.eta_sec = "error", msg, None
+        joblog(job, msg)
+
+    def mark_cancelled(self, job: Job) -> None:
+        with self.lock:
+            job.phase, job.eta_sec = "cancelled", None
+        joblog(job, "已取消")
+
+    # ---- 单 worker：串行消费，模型复用 ----
+    def worker_loop(self) -> None:
+        while True:
+            job = self.q.get()
+            if job.phase == "cancelled":
+                continue
+            job.t_start = time.monotonic()
+            try:
+                self.begin(job)
+                if self.model is None:
+                    self.model = load_model(job.args, "auto")
+                digest = sha256_of(job.path)
+                def on_progress(seg_end: float, total: float) -> None:
+                    self.progress(job, seg_end, total)
+                words, duration_ms = transcribe_words(
+                    self.model, job.args, job.path,
+                    progress=on_progress, cancelled=job.is_cancelled)
+                with self.lock:
+                    job.phase = "build"
+                payload = build_payload_with_pause(job.args, job.file_name, job.path.stat().st_size,
+                                                   digest, words, duration_ms, "cpu")
+                self.complete(job, payload)
+            except TranscribeCancelled:
+                self.mark_cancelled(job)
+            except ModelNotFoundError as e:  # 已是人话（MODEL_FIX_HINT），前端 humanizeJobError 原样透传
+                self.fail(job, str(e))
+            except Exception as e:  # noqa: BLE001 —— 人话错误透出给前端
+                self.fail(job, f"{type(e).__name__}: {e}")
+            finally:
+                self.q.task_done()
+
+
+def ping_payload(manager: JobManager) -> dict:
+    return {"tool": "dictbee-cli", "version": __version__, "model": manager.model_name}
+
+
+class Handler(BaseHTTPRequestHandler):
+    manager: JobManager
+    protocol_version = "HTTP/1.1"
+
+    def _send(self, code: int, obj: dict | list) -> None:
+        data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _body(self) -> bytes:
+        return self.rfile.read(int(self.headers.get("Content-Length", 0)))
+
+    def do_OPTIONS(self) -> None:  # 预检（浏览器跨 origin POST multipart 需要）
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_GET(self) -> None:  # noqa: N802
+        path = self.path.split("?")[0]
+        mgr = self.manager
+        if path == "/api/ping":
+            self._send(200, ping_payload(mgr))
+        elif path == "/api/jobs":
+            self._send(200, mgr.list_unfinished())
+        elif m := re.fullmatch(r"/api/jobs/([^/]+)/result", path):
+            code, obj = mgr.result(m.group(1))
+            self._send(code, obj)
+        elif m := re.fullmatch(r"/api/jobs/([^/]+)", path):
+            st = mgr.status(m.group(1))
+            self._send(200, st) if st is not None else self._send(404, {"error": f"job 不存在：{m.group(1)}"})
+        else:
+            self._send(404, {"error": f"未知路径：{path}"})
+
+    def do_POST(self) -> None:  # noqa: N802
+        path = self.path.split("?")[0]
+        mgr = self.manager
+        if m := re.fullmatch(r"/api/jobs/([^/]+)/cancel", path):
+            code, obj = mgr.cancel(m.group(1))
+            self._send(code, obj)
+        elif path == "/api/parse":
+            try:
+                parts = parse_multipart(self.headers.get("Content-Type", ""), self._body())
+            except ValueError as e:
+                self._send(400, {"error": str(e)})
+                return
+            if "file" not in parts or not parts["file"][1]:
+                self._send(400, {"error": "缺少文件字段 file（multipart 字段名必须是 file）"})
+                return
+            params = {k: (v[1].decode("utf-8", "replace")) for k, v in parts.items() if k != "file"}
+            try:
+                job = mgr.create(parts["file"][0] or "media", parts["file"][1], params)
+            except ValueError as e:  # 断句参数非法
+                self._send(400, {"error": f"参数非法：{e}"})
+                return
+            self._send(200, {"jobId": job.id})
+        else:
+            self._send(404, {"error": f"未知路径：{path}"})
+
+    def log_message(self, fmt: str, *args) -> None:  # 静默默认访问日志，joblog 已够用
+        pass
+
+
+class DualStackHTTPServer(ThreadingHTTPServer):
+    """AF_INET6 + IPV6_V6ONLY=0：同一条 socket 同时接 ::1 与 127.0.0.1（macOS/主流 Linux 默认支持）。
+
+    背景（用户环境实测回归）：默认 ThreadingHTTPServer 只绑 IPv4 127.0.0.1，而浏览器把 localhost
+    解析成 ::1（macOS 解析序 ::1 优先）时探针一律拒连（curl -6 → ECONNREFUSED），
+    导入页永远「CLI 未运行 · 每 5s 自动重试中」。双栈绑定后两条回环路径皆可达。
+    """
+
+    address_family = socket.AF_INET6
+
+    def server_bind(self) -> None:
+        try:
+            self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        except OSError:  # 平台不支持双栈（罕见）：退化为仅监听所配 IPv6 地址（::1 仍可探）
+            pass
+        super().server_bind()
+
+
+def make_server(manager: JobManager, host: str = "::", port: int = DEFAULT_PORT) -> ThreadingHTTPServer:
+    """默认 "::" 双栈监听：::1 与 127.0.0.1 同端口皆可达（探针/数据不再依赖 localhost 的解析方向）；
+    显式 IPv4 地址（如 0.0.0.0 供 iPad 局域网访问）仍走 IPv4 单栈；无 IPv6 栈的机器回落 127.0.0.1。"""
+    Handler.manager = manager
+    srv: ThreadingHTTPServer
+    if ":" in host:
+        try:
+            srv = DualStackHTTPServer((host, port), Handler)
+        except OSError:  # 本机无 IPv6 栈：回落 IPv4 回环单栈
+            srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    else:
+        srv = ThreadingHTTPServer((host, port), Handler)
+    srv.daemon_threads = True
+    return srv
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    p = argparse.ArgumentParser(prog="dictbee-serve",
+                                description="DictBee serve：本机 HTTP 解析服务（§4.6），供网页导入页调用。")
+    p.add_argument("--host", default="::",
+                   help='监听地址（默认 "::" 双栈：::1 与 127.0.0.1 皆可达；0.0.0.0 供局域网/iPad）')
+    p.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"监听端口（默认 {DEFAULT_PORT}）")
+    p.add_argument("--model", choices=["tiny", "base", "small", "medium"], default="small",
+                   help="本服务固定使用的模型档位（默认 small；ping 会回显）")
+    p.add_argument("--model-dir", help="本地模型目录（离线预置，跳过下载）")
+    args = p.parse_args(argv)
+    manager = JobManager(model=args.model, model_dir=args.model_dir)
+    threading.Thread(target=manager.worker_loop, daemon=True).start()
+    srv = make_server(manager, args.host, args.port)
+    shown = (f"http://127.0.0.1:{args.port} 与 http://[::1]:{args.port}" if args.host == "::"
+             else f"http://{args.host}:{args.port}")
+    eprint(f"[serve] listening {shown}（model={args.model}，Ctrl-C 退出）")
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()
+        manager.cleanup_tmp()
+    return 0

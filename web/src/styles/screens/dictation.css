@@ -1,0 +1,184 @@
+/* ============================================================
+   U8 · 听写屏 —— 样式源 design/dictation/dictation.html <style> 块
+   （类名逐字照抄，docs/design/mvp.md §1.2）
+   「实现补充」小节 = 本屏运行必需的少量新增，均已注释标明
+   ============================================================ */
+
+/* 纵向：视频区在上（钳制在视口主要部分 ≈44vh，不再吃满剩余高度——原 1fr 会把
+   剩余空间全部给视频、作答卡被压成底部小条且卡内留大片空白）；中部作答带拿剩余
+   高度，输入卡在带内垂直居中（听写主流程一眼聚焦），拇指区照旧贴底。
+   选择器带 .dict-host 提特异度：main.ts 静态引入全部屏样式，verdict.css 的同名
+   .session/.stage/.slots/.thumb-zone 规则在本屏之后级联、会整条压掉本屏布局
+   （U8 页面曾被判定页的 42fr/58fr 网格接管 → 视频区缩水、卡内底部大片空白）；
+   verdict 屏不带 .dict-host，不受影响。verdict.css 本身不在本批改动范围 */
+.dict-host .session {
+  flex: 1; min-width: 0; min-height: 0;
+  display: grid;
+  grid-template-rows:
+    clamp(220px, 44vh, 680px) /* stage：下限保「视频区不过小」，上限防超高视口无限拉大 */
+    minmax(200px, 1fr)        /* 作答带：剩余高度全给输入卡；地板 200px ≈ 满内容高度，矮视口宁走 #view 滚动也不裁槽区（作答带可滚，槽区保底见 .slots-wrap） */
+    auto;                     /* thumb：贴底 */
+  gap: var(--sp-3);
+  padding: var(--sp-3) var(--sp-5) 0;
+}
+
+/* ---- 上：视频区（全宽大画面）---- */
+.dict-host .stage { position: relative; min-height: 0; }
+.player-card { position: absolute; inset: 0; border-radius: var(--r-l); overflow: hidden; border: 1px solid var(--line); box-shadow: var(--shadow-1); background: var(--surface); }
+.fold { position: absolute; top: 10px; right: 10px; z-index: 3; }
+.fold .chip { background: var(--surface); color: var(--ink); border-color: var(--line); }
+.corner-l { position: absolute; top: 10px; left: 10px; z-index: 3; display: flex; gap: 8px; flex-wrap: wrap; }
+.corner-l .chip { background: var(--surface); color: var(--ink); border-color: var(--line); }
+
+/* 遮罩面板：盖住画面、只出声 */
+.mask {
+  position: absolute; inset: 0;
+  background: var(--scrim); color: var(--scrim-ink);
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 12px; text-align: center; padding: var(--sp-5); z-index: 1;
+}
+.mask .lock { width: 52px; height: 52px; border-radius: 50%; border: 1.5px solid rgba(255,255,255,0.25); display: flex; align-items: center; justify-content: center; }
+.mask .lock svg { width: 26px; height: 26px; }
+.mask h2 { font-size: var(--fs-17); font-weight: 600; }
+.mask p { font-size: var(--fs-13); opacity: 0.72; max-width: 46ch; line-height: 1.6; }
+.wave { display: flex; align-items: flex-end; gap: 4px; height: 34px; margin-top: 4px; }
+.wave i { width: 5px; border-radius: 3px; background: rgba(255,255,255,0.55); }
+.loop-meta { display: flex; align-items: center; gap: 10px; font-size: var(--fs-12); opacity: 0.75; }
+.loop-meta .seg { background: rgba(255,255,255,0.12); }
+.loop-meta .seg a { color: rgba(255,255,255,0.88); min-height: 30px; }
+.loop-meta .seg .on { background: rgba(255,255,255,0.9); color: #18181B; }
+.peek-confirm { display: none; margin-top: 6px; gap: 10px; }
+[data-state="peek"] .peek-confirm { display: flex; }
+
+/* 揭开态（看一眼） */
+.reveal { display: none; position: absolute; inset: 0; padding: var(--sp-4); flex-direction: column; gap: var(--sp-3); z-index: 2; background: var(--bg); }
+[data-state="peek"] .reveal { display: flex; }
+[data-state="peek"] .mask { visibility: hidden; }
+.reveal .frame { flex: 1; min-height: 0; padding: 22px 30px; font-size: 16px; overflow: hidden; border: 1px solid var(--line); box-shadow: var(--shadow-1); border-radius: var(--r-s); }
+.reveal .frame p { margin: 0 0 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.reveal .frame p.cur span { background: #F6E7BF; box-shadow: 0 0 0 6px #F6E7BF; border-radius: 4px; }
+.reveal .banner {
+  display: flex; align-items: center; gap: 12px;
+  padding: 12px 16px; border-radius: var(--r-m);
+  background: var(--honey-soft); color: var(--honey);
+  font-size: var(--fs-13); font-weight: 600;
+}
+.reveal .banner svg { width: 18px; height: 18px; flex: none; }
+.reveal .banner .btn { margin-left: auto; }
+
+/* ---- 下：逐词填空输入卡（内容自适应高度，在作答带内垂直居中）----
+   align-self: safe center：剩余空间上下均分（居中聚焦）；作答带被挤到比内容矮时
+   回退 start + 卡内滚动，绝不把槽位顶出带外（键盘弹出场景同规则，不用媒体查询兜）。
+   max-height:100% + min-height:min(208px,100%)：原 min-height 固定 208 会越过 max
+   直接溢出作答带、压住 thumb 区，故改为随带高收缩 */
+.input-card {
+  min-height: min(208px, 100%);
+  align-self: center;
+  align-self: safe center;
+  max-height: 100%;
+  display: flex; flex-direction: column; gap: 10px; padding: 12px 16px;
+  overflow-x: hidden; overflow-y: auto;
+}
+.ctx { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.ctx .sp { flex: 1; }
+.trans-row { display: flex; align-items: center; gap: 8px; font-size: var(--fs-13); color: var(--muted); flex-wrap: wrap; min-height: 26px; }
+.trans-row, .slots-legend, .input-foot { flex-shrink: 0; } /* 挤压只落在槽区（min-height:0 可滚），chip 行不被压出溢出 */
+.trans-row .sp { flex: 1; }
+/* padding-top：首行 .slot .mark（app.css top:-18px 角标）伸在槽区上界外，没有这段
+   内衬会被本滚动容器裁掉半截；30px 行距下行间角标互不重叠，不受影响。
+   min-height 54 = 内衬 18 + 一行槽 36.5：本卡被 max-height 压缩时（矮视口/键盘挤压），
+   挤压只允许到「首行槽完整可见」为止，其余差额转成卡内滚动——槽区不可塌缩裁没，
+   否则输入区消失、点选/打字全失效（U8 可点选性回归修复） */
+.slots-wrap { overflow-y: auto; min-height: 54px; padding-top: 18px; }
+/* verdict.css 的 .slots { padding: 12px 0 6px }（判定页回显区用）同样越级联压到本屏：
+   抵消回原型 .slots 无内衬的间距（照原型 gap 30px 18px） */
+.dict-host .slots { padding: 0; }
+.slots-legend { display: flex; gap: 8px; flex-wrap: wrap; }
+.slots-legend .chip { min-height: 26px; font-size: 12px; }
+.slots-legend .dot { width: 12px; height: 3px; border-radius: 2px; flex: none; }
+.input-foot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.input-foot .grow { flex: 1; }
+.confirm-bar {
+  display: flex; align-items: center; gap: 10px;
+  padding: 9px 14px;
+  border-radius: var(--r-m);
+  background: var(--bad-soft); color: var(--bad);
+  font-size: var(--fs-13); font-weight: 600;
+}
+.confirm-bar .btn { margin-left: auto; }
+
+/* ---- 底部拇指操作区 ---- */
+.dict-host .thumb-zone {
+  display: flex; align-items: center; gap: 10px;
+  padding: 6px var(--sp-5);
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+  overflow-x: auto;
+}
+.thumb-zone .grow { flex: 1; }
+.tbtn.peek { border-color: color-mix(in srgb, var(--honey) 55%, transparent); background: var(--honey-soft); }
+.tbtn.peek svg { color: var(--honey); }
+.tbtn.peek small { color: var(--honey); font-weight: 600; }
+.tbtn.submit { background: var(--primary); color: var(--primary-ink); border-color: var(--primary); min-height: 60px; padding: 6px 22px; }
+.tbtn.submit svg { color: var(--primary-ink); }
+.tbtn.submit b { font-size: var(--fs-15); }
+.tbtn.submit small { color: color-mix(in srgb, var(--primary-ink) 70%, transparent); }
+
+/* ============================================================
+   实现补充（设计稿 mock 没有或形态不同的真实控件，集中在此并注明缘由）
+   ============================================================ */
+
+/* 屏壳：index.html 的 #view 是滚动容器，本屏自持满高纵向布局。
+   顶栏件（返回/面包屑/课程进度/待核对徽章/结束复盘）已收编进全局壳 app-bar 槽位
+   （收尾批次 A · 单顶栏统一，见 screens/app-bar.ts），屏内不再自绘第二条顶栏 */
+.dict-host { height: 100%; min-height: 0; display: flex; flex-direction: column; }
+
+/* SegmentPlayer 的 <video>（player.attach 挂进 .player-card）：铺满卡片、压在遮罩层之下 */
+.player-card > video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #101012; }
+
+/* 折叠视频区（设计稿折叠 chip）：stage 不生成格子，作答卡升为第一行吃满剩余高度
+   （「给输入让位」名副其实），槽区随之变高可容多行角标；thumb 照旧贴底 */
+.dict-host .session.folded { grid-template-rows: minmax(0, 1fr) auto; }
+.session.folded .stage { display: none; }
+.session.folded .input-card { align-self: stretch; }
+.session.folded .slots-wrap { flex: 1 1 0; }
+
+/* 隐藏输入框（RK17 交词通道的唯一焦点目标）：不可见但可聚焦，唤起 iOS 软键盘 */
+.slot-input {
+  position: absolute; width: 1px; height: 1px; opacity: 0;
+  border: 0; padding: 0; pointer-events: none; left: -8px;
+}
+
+/* 设计稿 confirm-bar 在 mock 里常显；实现按状态显示（有未改错词且填满/按了交卷），
+   由 dictation.ts 直接置 inline display:none/flex，无需额外规则 */
+
+/* 循环次数 seg 在遮罩面板上：用按钮而不是设计稿的 <a href="#…">（不污染 hash 路由） */
+.loop-meta .seg button { color: rgba(255,255,255,0.88); min-height: 30px; padding: 0 12px; }
+.loop-meta .seg button.on { background: rgba(255,255,255,0.9); color: #18181B; }
+
+/* 可点元素指针 + 无 href 交互件的可聚焦态 */
+.slot[data-rew], .mask, .fold .chip { cursor: pointer; }
+.tbtn:focus-visible, .fold .chip:focus-visible, .loop-meta .seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* app.css 的 .btn/.chip display 会压过 UA 的 [hidden]，收尾批次 A 起由 app.css 全局
+   [hidden]{display:none!important} 统一兜底（顶栏件也在 .dict-host 之外了），屏内不再重复 */
+
+/* 遮罩面板点按播放/暂停的可达性：role=button 的焦点环 */
+.mask:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+/* 课程不存在 / 全部完成（实现态，设计稿无） */
+.dict-empty {
+  margin: auto; max-width: 480px; width: 100%;
+  display: flex; flex-direction: column; align-items: center; gap: var(--sp-3);
+  text-align: center; padding: var(--sp-6); color: var(--muted);
+}
+.dict-empty h2 { font-size: var(--fs-17); color: var(--ink); }
+.dict-empty p { font-size: var(--fs-13); }
+.dict-empty a { color: var(--accent-ink); text-decoration: underline; }
+
+/* 小屏（iPad 竖屏 / 窄窗口）：视频区再让一档（40vh，键盘弹出时不把作答区挤出视口），
+   拇指区换行不裁切；输入卡滚动已入基线规则（overflow-y:auto），不再重复声明 */
+@media (max-width: 900px) {
+  .dict-host .session { padding: var(--sp-3) var(--sp-3) 0; grid-template-rows: clamp(180px, 40vh, 460px) minmax(180px, 1fr) auto; }
+  .thumb-zone { flex-wrap: wrap; }
+}

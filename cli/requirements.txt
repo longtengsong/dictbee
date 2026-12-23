@@ -1,0 +1,7 @@
+# 与 pyproject.toml 同步维护（mvp.md §4.2：直接依赖仅 faster-whisper 一项）
+# uv sync 用 pyproject；venv+pip 兜底用本文件
+# 注意：需 Python 3.11–3.13（av<15 无 cp314 macOS wheel；requires-python 已同步钉住）
+faster-whisper>=1.0,<2
+# 兼容性上界：av 15+ 移除了 av.open(metadata_errors=…)（faster-whisper 1.2.x 仍用）；
+# 14.3/14.4 无 cp313 macOS wheel 且 pip 不回退，故钉 13.x–14.2（14.2.0 实测通过）
+av>=13,<14.3

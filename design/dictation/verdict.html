@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="zh-CN" data-state="fail">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="dsh-design" content="web 1180x820">
+<meta name="dsh-states" content="fail:未通过, pass:通过">
+<title>判定结果 · DictBee</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<style>
+  /* 纵向：视频帧 + 标准答案在上（≈40%），判定回顾在下 */
+  .session {
+    flex: 1; min-width: 0; min-height: 0;
+    display: grid;
+    grid-template-rows: minmax(0, 42fr) minmax(0, 58fr) auto auto;
+    gap: var(--sp-3);
+    padding: var(--sp-3) var(--sp-5) 0;
+  }
+
+  /* ---- 上：揭示帧 + 标准答案 ---- */
+  .stage { min-height: 0; display: flex; flex-direction: column; gap: var(--sp-3); }
+  .frame-card { flex: 1; min-height: 0; overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-l); box-shadow: var(--shadow-1); }
+  .frame-card .frame { padding: 16px 26px 18px; font-size: 15px; }
+  .frame-card .frame p { margin: 0 0 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .frame-card .frame p.cur span { background: #DCE7FB; box-shadow: 0 0 0 6px #DCE7FB; border-radius: 4px; }
+  .answer-card { flex: none; padding: 10px 16px; display: flex; align-items: center; gap: 14px; }
+  .answer-card .tx { font-family: var(--font-book); font-size: var(--fs-17); line-height: 1.5; flex: 1; min-width: 0; }
+  .answer-card .side { flex: none; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+
+  /* ---- 下：判定回顾 ---- */
+  .content { min-height: 0; display: flex; flex-direction: column; gap: var(--sp-3); }
+  .banner { display: flex; align-items: center; gap: 12px; padding: 10px 16px; border-radius: var(--r-m); font-size: var(--fs-15); font-weight: 600; flex: none; }
+  .banner svg { width: 20px; height: 20px; flex: none; }
+  .banner.fail { background: var(--bad-soft); color: var(--bad); }
+  .banner.pass { background: var(--good-soft); color: var(--good); }
+  .banner .sub { font-weight: 400; font-size: var(--fs-13); }
+  .banner .grow { flex: 1; }
+  .banner .badge-once {
+    display: inline-flex; align-items: center; gap: 6px;
+    background: var(--honey); color: var(--bg);
+    border-radius: var(--r-full); padding: 3px 12px;
+    font-size: var(--fs-12); font-weight: 700;
+  }
+  .banner .badge-once svg { width: 14px; height: 14px; color: inherit; }
+
+  .diff-card { flex: 1; min-height: 0; overflow-y: auto; padding: 10px var(--sp-4) 16px; display: flex; flex-direction: column; gap: var(--sp-3); }
+  .diff-card .lbl { font-size: var(--fs-12); color: var(--muted); font-weight: 600; letter-spacing: 0.04em; }
+  .input-echo { font-family: var(--font-book); font-size: var(--fs-17); color: var(--muted); line-height: 1.8; }
+  .legend { display: flex; gap: 8px; flex-wrap: wrap; }
+  .legend .chip { min-height: 28px; font-size: var(--fs-12); }
+  .legend .dot { width: 10px; height: 10px; border-radius: 3px; flex: none; }
+  .slots-legend { display: flex; gap: 8px; flex-wrap: wrap; }
+  .slots-legend .chip { min-height: 26px; font-size: 12px; }
+  .slots { padding: 12px 0 6px; }
+
+  .next-row { display: flex; align-items: center; gap: 14px; padding: 9px 16px; border-radius: var(--r-m); border: 1px solid var(--line); background: var(--surface); flex: none; }
+  .next-row .ring {
+    width: 44px; height: 44px; border-radius: 50%; flex: none;
+    background: conic-gradient(var(--accent) 300deg, var(--surface-2) 0);
+    display: flex; align-items: center; justify-content: center;
+  }
+  .next-row .ring b {
+    width: 34px; height: 34px; border-radius: 50%;
+    background: var(--surface);
+    display: flex; align-items: center; justify-content: center;
+    font-size: var(--fs-13);
+  }
+  .next-row .txt b { display: block; font-size: var(--fs-15); }
+  .next-row .txt small { color: var(--muted); font-size: var(--fs-12); }
+  .next-row .grow { flex: 1; }
+
+  .pass-only { display: none; }
+  [data-state="pass"] .pass-only { display: flex; }
+  [data-state="pass"] .fail-only { display: none; }
+  .fail-only { display: flex; }
+
+  /* 底部拇指区 */
+  .thumb-zone {
+    display: flex; align-items: center; gap: 10px;
+    padding: 6px var(--sp-5);
+    border-top: 1px solid var(--line);
+    background: var(--surface);
+    overflow-x: auto;
+  }
+  .thumb-zone .grow { flex: 1; }
+  .tbtn.giveup { border-color: color-mix(in srgb, var(--honey) 55%, transparent); background: var(--honey-soft); }
+  .tbtn.giveup svg, .tbtn.giveup small { color: var(--honey); }
+  .tbtn.giveup small { font-weight: 600; }
+  .tbtn.primary { background: var(--primary); color: var(--primary-ink); border-color: var(--primary); padding: 6px 22px; }
+  .tbtn.primary svg { color: var(--primary-ink); }
+  .tbtn.primary b { font-size: var(--fs-15); }
+  .tbtn.primary small { color: color-mix(in srgb, var(--primary-ink) 70%, transparent); }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="app-bar">
+    <a class="icon-btn" href="dictation.html" data-back aria-label="返回听写"><svg><use href="icons.svg#i-back"/></svg></a>
+    <a class="brand" href="home.html"><svg><use href="icons.svg#i-bee"/></svg>DictBee</a>
+    <div class="bar-crumb"><span>听写 · Unit 3 · 现在完成时</span><span class="sep">/</span><b>第 12 句判定</b></div>
+    <span class="bar-grow"></span>
+    <div class="bar-progress"><i style="width:34%"></i></div>
+    <span class="chip">句 12/32 · 第 2 次尝试 · 已用提示 1（H3）</span>
+  </header>
+
+  <div class="app-main">
+    <div class="session">
+      <!-- 上：视频帧 + 标准答案 -->
+      <div class="stage">
+        <div class="frame-card">
+          <div class="frame page-frame">
+            <div class="pg-head"><span>Unit 3 · p.14</span><span>PRESENT PERFECT</span></div>
+            <p>I have just cleaned my room.</p>
+            <p>They have lived here for ten years.</p>
+            <p class="cur"><span>She has already finished her homework.</span></p>
+            <p>Have you ever been to Japan?</p>
+          </div>
+        </div>
+        <div class="card answer-card">
+          <span class="tx">She has already finished her homework.</span>
+          <span class="side">
+            <span class="chip">来源：实况文本粘贴 · 可信</span>
+            <a class="chip" href="#answer-wrong"><svg><use href="icons.svg#i-help"/></svg>答案有错？</a>
+          </span>
+        </div>
+      </div>
+
+      <!-- 下：逐槽回顾 -->
+      <div class="content">
+        <!-- 未通过 -->
+        <div class="banner fail fail-only">
+          <svg><use href="icons.svg#i-x"/></svg>
+          <span>未通过 · 3 处（错 2 · 漏 1）<span class="sub">　带错交卷已确认 · 未改错词按错计入 · 已自动重播（可关）</span></span>
+          <span class="grow"></span>
+          <span class="chip" style="background:var(--surface); color:var(--bad)">第 2 次</span>
+        </div>
+        <!-- 通过 -->
+        <div class="banner pass pass-only">
+          <svg><use href="icons.svg#i-check"/></svg>
+          <span>通过 · 逐词全对<span class="sub">　判定用时 0.08s</span></span>
+          <span class="grow"></span>
+          <span class="badge-once"><svg><use href="icons.svg#i-bee"/></svg>一次过 · 0 提示</span>
+        </div>
+
+        <div class="card diff-card">
+          <span class="lbl fail-only" style="display:block">逐槽回顾 —— 绿槽＝对 · 红槽＝错 · 虚线槽＝漏</span>
+          <div class="slots fail-only" aria-label="逐词槽位判定回顾（未通过）">
+            <span class="slot slot-ok">She</span>
+            <span class="slot slot-bad">hva<i class="mark">✗ 未改 · 第 2 词</i></span>
+            <span class="slot slot-ok">already</span>
+            <span class="slot slot-bad">finish<i class="mark">✗ 未改 · 第 4 词</i></span>
+            <span class="slot slot-miss slot--w" style="--n:3"><i class="mark">漏 · 3 字母</i></span>
+            <span class="slot slot-ok">homework</span>
+          </div>
+          <div class="slots pass-only" aria-label="逐词槽位判定回顾（通过）">
+            <span class="slot slot-ok">She</span>
+            <span class="slot slot-ok">has</span>
+            <span class="slot slot-ok">already</span>
+            <span class="slot slot-ok">finished</span>
+            <span class="slot slot-ok">her</span>
+            <span class="slot slot-ok">homework</span>
+          </div>
+          <div class="slots-legend fail-only">
+            <span class="chip chip-bad">错 2：hva → has（第 2 词）· finish → finished（第 4 词）</span>
+            <span class="chip chip-honey">漏 1：her（跳过后未回头写）</span>
+            <span class="chip">带错交卷已确认 · 未改错词按错计 fail · 已入错词本</span>
+          </div>
+          <div class="slots-legend pass-only">
+            <span class="chip chip-honey">一次过：无 H2–H4 提示 · 错误 0 次（改对不降档，D2）</span>
+            <span class="chip">逐词即时判定 + 填完自动交卷，全对即过（BR-7）</span>
+          </div>
+          <div>
+            <span class="lbl fail-only" style="display:block">你的输入（整句原文）</span>
+            <p class="input-echo fail-only">She hva already finish homework.</p>
+          </div>
+          <div class="legend fail-only">
+            <span class="chip"><span class="dot" style="background:var(--good)"></span>对 3</span>
+            <span class="chip"><span class="dot" style="background:var(--bad)"></span>错 2</span>
+            <span class="chip"><span class="dot" style="background:var(--miss)"></span>漏 1</span>
+            <span class="chip"><span class="dot" style="background:var(--line)"></span>多 0</span>
+            <span class="chip">容错：大小写 / 标点 / 缩写等价已归一（严格模式可全关）</span>
+          </div>
+        </div>
+
+        <!-- 通过：自动下一句 -->
+        <div class="next-row pass-only">
+          <span class="ring"><b>2s</b></span>
+          <span class="txt"><b>2 秒后自动进入第 13 句并播放</b><small>可停 · 一次过句不再进错句重练</small></span>
+          <span class="grow"></span>
+          <a class="btn btn-ghost" href="dictation.html">停在本句</a>
+          <a class="btn btn-primary btn-lg" href="dictation.html">下一句<svg><use href="icons.svg#i-arrow-r"/></svg></a>
+        </div>
+      </div>
+
+      <!-- 底部拇指区 -->
+      <div class="thumb-zone">
+        <a class="tbtn" href="#replay"><svg><use href="icons.svg#i-replay"/></svg><b>重听本句</b><small>答案句重播</small></a>
+        <a class="tbtn giveup fail-only" href="#giveup"><svg><use href="icons.svg#i-eye-off"/></svg><b>看答案</b><small>本句记放弃 · 二次确认</small></a>
+        <span class="grow"></span>
+        <a class="tbtn primary fail-only" href="dictation.html"><svg><use href="icons.svg#i-pencil"/></svg><b>修改重写</b><small>清空本句槽位 · 重听再写</small></a>
+        <a class="tbtn primary pass-only" href="dictation.html"><svg><use href="icons.svg#i-arrow-r"/></svg><b>立即下一句</b><small>跳过倒计时</small></a>
+      </div>
+
+      <div class="note-strip">
+        <span class="tag">交互</span>
+        <span><b>纵向布局</b>：视频帧 + 标准答案在上，逐槽回顾在下。<b>判定管线</b>：逐词提交即即时判定，整句填完自动交卷 → 本屏逐槽回顾；全对才过（BR-7）。<b>未通过</b>：错/漏槽标色 + 单低音 + 自动重播（可关）；<b>修改重写</b> = 清空本句槽位回 S5；<b>通过</b>：全槽变实 + 上行双音 → 自动下一句（倒计时 2s 可停），写完最后一句此屏直达复盘。<b>看答案</b>＝放弃，二次确认；「<a href="#answer-wrong">答案有错？</a>」编辑入口保留。</span>
+      </div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="dsh-design" content="web 1180x820">
+<title>句单编辑 · DictBee</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<style>
+  /* 纵向：课程信息条 + 时间轴概览在上，句列表为主在下 */
+  .edit {
+    flex: 1; min-width: 0; min-height: 0;
+    display: grid;
+    grid-template-rows: auto auto minmax(0, 1fr) auto;
+    gap: var(--sp-3);
+    padding: var(--sp-3) var(--sp-5) 0;
+  }
+
+  /* 课程信息条 */
+  .info-band {
+    display: flex; align-items: center; gap: var(--sp-2);
+    padding: 8px 16px;
+    border-radius: var(--r-m);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    font-size: var(--fs-13);
+    flex-wrap: wrap;
+  }
+  .info-band .grow { flex: 1; }
+
+  /* 时间轴概览（句块分布，可点选定位） */
+  .tl-overview { padding: 10px 16px 12px; }
+  .tl-head { display: flex; justify-content: space-between; font-size: var(--fs-12); color: var(--muted); margin-bottom: 8px; }
+  .tl-track { position: relative; height: 44px; border-radius: var(--r-s); background: var(--surface-2); overflow: hidden; }
+  .tl-track a { position: absolute; top: 0; bottom: 0; border-left: 1.5px solid var(--accent); display: flex; align-items: flex-start; padding: 3px 0 0 6px; }
+  .tl-track a.odd { background: color-mix(in srgb, var(--accent) 5%, transparent); }
+  .tl-track a .no { font-size: 12px; color: var(--muted); }
+  .tl-track a.on { background: var(--accent-soft); }
+  .tl-track a.on .no { color: var(--accent-ink); font-weight: 700; }
+  .tl-track a.fixed { background: var(--honey-soft); }
+  .tl-track a.fixed .no { color: var(--honey); }
+
+  /* 句列表 */
+  .list-card { min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+  .list-head { padding: 10px 16px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .list-head b { font-size: var(--fs-15); }
+  .list-head .stat { color: var(--muted); font-size: var(--fs-12); }
+  .list-head .grow { flex: 1; }
+  .list-body { overflow-y: auto; min-height: 0; flex: 1; padding-bottom: 14px; }
+
+  .erow { border-bottom: 1px solid var(--line); }
+  .erow-main {
+    display: grid;
+    grid-template-columns: 34px 158px minmax(0, 1fr) auto;
+    gap: 10px; align-items: center;
+    padding: 4px 10px 4px 14px;
+    min-height: 44px;
+  }
+  .erow-main .no { color: var(--muted); font-size: 12px; }
+  .erow-main .time { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .erow-main .time .stepper { display: inline-flex; }
+  .erow-main .time .stepper a {
+    min-width: 22px; height: 22px; padding: 0 4px;
+    display: inline-flex; align-items: center; justify-content: center;
+    border: 1px solid var(--line); border-radius: 6px;
+    font-size: 12px; color: var(--muted); background: var(--surface);
+  }
+  .erow-main .tx { font-family: var(--font-book); font-size: var(--fs-13); line-height: 1.45; min-width: 0; overflow: hidden; }
+  .erow-main .tx .fixed-mark {
+    display: inline-block; margin-left: 8px; padding: 0 6px;
+    font-family: var(--font-sans); font-size: 12px; font-weight: 600;
+    border-radius: 4px; vertical-align: 1px; white-space: nowrap;
+  }
+  .fixed-mark.text { color: var(--honey); background: var(--honey-soft); }
+  .fixed-mark.boundary { color: var(--accent-ink); background: var(--accent-soft); }
+  .erow-main .acts { display: flex; gap: 2px; flex: none; }
+  .erow-main .acts .icon-btn { width: 34px; height: 34px; }
+  .erow-main .acts .icon-btn svg { width: 17px; height: 17px; }
+  .erow.on .erow-main { background: var(--accent-soft); }
+  .erow.on .no { color: var(--accent-ink); font-weight: 700; }
+
+  /* 选中行展开：行内编辑 + 时间调整 + 试听 */
+  .erow-edit {
+    background: var(--accent-soft);
+    padding: 10px 14px 12px 58px;
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .erow-edit .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .erow-edit .lbl { flex: none; font-size: 12px; color: var(--muted); font-weight: 600; }
+  .erow-edit input[type="text"] {
+    flex: 1; min-width: 200px; min-height: 38px;
+    border: 1.5px solid var(--accent); border-radius: var(--r-s);
+    background: var(--surface); color: var(--ink);
+    font-family: var(--font-book); font-size: var(--fs-15);
+    padding: 4px 12px; outline: none;
+  }
+  .erow-edit .time-input {
+    width: 74px; min-height: 30px;
+    border: 1px solid var(--line); border-radius: 6px;
+    background: var(--surface); color: var(--ink);
+    font-size: 12px; font-variant-numeric: tabular-nums;
+    padding: 2px 8px; text-align: center; outline: none;
+  }
+  .erow-edit .stepper { display: inline-flex; gap: 2px; }
+  .erow-edit .stepper a {
+    min-width: 30px; height: 28px; padding: 0 6px;
+    display: inline-flex; align-items: center; justify-content: center;
+    border: 1px solid var(--line); border-radius: 6px;
+    font-size: 12px; font-weight: 600; color: var(--ink); background: var(--surface);
+  }
+  .more-row { display: flex; align-items: center; gap: 8px; padding: 6px 14px; font-size: var(--fs-12); color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="app-bar">
+    <a class="icon-btn" href="home.html" data-back aria-label="返回素材库"><svg><use href="icons.svg#i-back"/></svg></a>
+    <a class="brand" href="home.html"><svg><use href="icons.svg#i-bee"/></svg>DictBee</a>
+    <div class="bar-crumb"><span>课的准备</span><span class="sep">/</span><b>句单编辑 · Unit 4 · 情态动词</b></div>
+    <span class="bar-grow"></span>
+    <div class="bar-actions">
+      <a class="btn btn-ghost" href="#export"><svg><use href="icons.svg#i-download"/></svg>导出 .sentences.json</a>
+    </div>
+  </header>
+
+  <div class="app-main">
+    <div class="edit">
+      <!-- 课程信息条 -->
+      <div class="info-band">
+        <span class="chip"><svg><use href="icons.svg#i-film"/></svg>unit4-modal.mp4 · 06:12 · 4 页</span>
+        <span class="chip chip-accent">句单 v3 · 28 句</span>
+        <span class="chip">来源：实况文本粘贴 · manual-tap 对齐</span>
+        <span class="chip chip-honey">已修正 2</span>
+        <span class="chip chip-accent">边界已调 1</span>
+        <span class="grow"></span>
+        <span class="chip"><svg><use href="icons.svg#i-clock"/></svg>改动即存本地 · 重导入不覆盖已修正句</span>
+      </div>
+
+      <!-- 时间轴概览：句块分布，点击定位 -->
+      <div class="card tl-overview">
+        <div class="tl-head"><span>句块分布 · 点击句块定位到下方列表</span><span>全课 06:12</span></div>
+        <div class="tl-track">
+          <a class="odd" style="left:0%;width:5.5%"><span class="no">1</span></a>
+          <a style="left:5.5%;width:4.6%"><span class="no">2</span></a>
+          <a class="odd fixed" style="left:10.1%;width:5.2%"><span class="no">3</span></a>
+          <a style="left:15.3%;width:4.4%"><span class="no">4</span></a>
+          <a class="odd" style="left:19.7%;width:5.0%"><span class="no">5</span></a>
+          <a style="left:24.7%;width:4.4%"><span class="no">6</span></a>
+          <a class="odd" style="left:29.1%;width:5.4%"><span class="no">7</span></a>
+          <a style="left:34.5%;width:4.6%"><span class="no">8</span></a>
+          <a class="odd" style="left:39.1%;width:4.8%"><span class="no">9</span></a>
+          <a style="left:43.9%;width:4.6%"><span class="no">10</span></a>
+          <a class="odd" style="left:48.5%;width:4.4%"><span class="no">11</span></a>
+          <a class="on" style="left:52.9%;width:5.6%"><span class="no">12</span></a>
+          <a class="odd" style="left:58.5%;width:4.6%"><span class="no">13</span></a>
+          <a style="left:63.1%;width:5.2%"><span class="no">14</span></a>
+          <a class="odd" style="left:68.3%;width:4.8%"><span class="no">15</span></a>
+          <a style="left:73.1%;width:4.6%"><span class="no">16</span></a>
+          <a class="odd" style="left:77.7%;width:5.0%"><span class="no">17</span></a>
+          <a style="left:82.7%;width:4.8%"><span class="no">18</span></a>
+          <a class="odd" style="left:87.5%;width:4.8%"><span class="no">19</span></a>
+          <a style="left:92.3%;width:7.7%"><span class="no">20–28</span></a>
+        </div>
+      </div>
+
+      <!-- 句列表（主区域） -->
+      <div class="col list-card card">
+        <div class="list-head">
+          <b>句单 · 28 句</b>
+          <span class="stat">点行编辑 · ±100ms 步进或直接输入 · ✂ 拆 / ⇥ 并 · ▶ 试听该句范围</span>
+          <span class="grow"></span>
+          <a class="chip" href="segment.html"><svg><use href="icons.svg#i-scissors"/></svg>回标句工作台</a>
+        </div>
+        <div class="list-body">
+          <div class="erow" id="s03">
+            <div class="erow-main">
+              <span class="no">03</span>
+              <span class="time">0:12 – 0:16</span>
+              <span class="tx">We might be a little late today.<span class="fixed-mark text">已修正</span></span>
+              <div class="acts">
+                <button class="icon-btn" aria-label="试听该句"><svg><use href="icons.svg#i-play"/></svg></button>
+                <button class="icon-btn" aria-label="拆分此句"><svg><use href="icons.svg#i-split"/></svg></button>
+                <button class="icon-btn" aria-label="合并到上一句"><svg><use href="icons.svg#i-merge"/></svg></button>
+                <a class="icon-btn" href="#s03" aria-label="编辑此句"><svg><use href="icons.svg#i-pencil"/></svg></a>
+              </div>
+            </div>
+          </div>
+
+          <div class="erow" id="s11">
+            <div class="erow-main">
+              <span class="no">11</span>
+              <span class="time">0:39 – 0:43<span class="stepper"><a href="#s11">±</a></span></span>
+              <span class="tx">May I borrow your pen?<span class="fixed-mark boundary">边界已调 ±100ms</span></span>
+              <div class="acts">
+                <button class="icon-btn" aria-label="试听该句"><svg><use href="icons.svg#i-play"/></svg></button>
+                <button class="icon-btn" aria-label="拆分此句"><svg><use href="icons.svg#i-split"/></svg></button>
+                <button class="icon-btn" aria-label="合并到上一句"><svg><use href="icons.svg#i-merge"/></svg></button>
+                <a class="icon-btn" href="#s11" aria-label="编辑此句"><svg><use href="icons.svg#i-pencil"/></svg></a>
+              </div>
+            </div>
+          </div>
+
+          <!-- 选中行：行内编辑中 -->
+          <div class="erow on" id="s12">
+            <div class="erow-main">
+              <span class="no">12</span>
+              <span class="time">0:43 – 0:47</span>
+              <span class="tx">You should drink more water.</span>
+              <div class="acts">
+                <button class="icon-btn" aria-label="试听该句"><svg><use href="icons.svg#i-play"/></svg></button>
+                <button class="icon-btn" aria-label="拆分此句"><svg><use href="icons.svg#i-split"/></svg></button>
+                <button class="icon-btn" aria-label="合并到上一句"><svg><use href="icons.svg#i-merge"/></svg></button>
+                <a class="icon-btn" href="#s12" aria-label="收起编辑"><svg><use href="icons.svg#i-x"/></svg></a>
+              </div>
+            </div>
+            <div class="erow-edit">
+              <div class="row">
+                <span class="lbl">文本</span>
+                <input type="text" value="You should drink more water." aria-label="编辑句子文本">
+                <a class="btn btn-sm btn-primary" href="#save">保存</a>
+                <a class="btn btn-sm btn-ghost" href="#cancel">取消</a>
+                <span class="chip chip-honey">保存后标「已修正」（textSource=user）· 历史不回溯重判</span>
+              </div>
+              <div class="row">
+                <span class="lbl">起</span>
+                <div class="stepper"><a href="#minus">−100ms</a><input class="time-input" type="text" value="0:43.0" aria-label="起始时间"><a href="#plus">＋100ms</a></div>
+                <span class="lbl">止</span>
+                <div class="stepper"><a href="#minus">−100ms</a><input class="time-input" type="text" value="0:47.0" aria-label="结束时间"><a href="#plus">＋100ms</a></div>
+                <a class="btn btn-sm btn-soft" href="#audition"><svg><use href="icons.svg#i-play"/></svg>试听 0:43.0 – 0:47.0</a>
+                <span class="chip">调整后标「边界已调」（boundaryAdjusted）· 重导入不覆盖</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="erow" id="s13">
+            <div class="erow-main">
+              <span class="no">13</span>
+              <span class="time">0:47 – 0:51</span>
+              <span class="tx">We might be a little late.</span>
+              <div class="acts">
+                <button class="icon-btn" aria-label="试听该句"><svg><use href="icons.svg#i-play"/></svg></button>
+                <button class="icon-btn" aria-label="拆分此句"><svg><use href="icons.svg#i-split"/></svg></button>
+                <button class="icon-btn" aria-label="合并到上一句"><svg><use href="icons.svg#i-merge"/></svg></button>
+                <a class="icon-btn" href="#s13" aria-label="编辑此句"><svg><use href="icons.svg#i-pencil"/></svg></a>
+              </div>
+            </div>
+          </div>
+
+          <div class="erow" id="s14">
+            <div class="erow-main">
+              <span class="no">14</span>
+              <span class="time">0:51 – 0:56</span>
+              <span class="tx">You must finish it before Friday.</span>
+              <div class="acts">
+                <button class="icon-btn" aria-label="试听该句"><svg><use href="icons.svg#i-play"/></svg></button>
+                <button class="icon-btn" aria-label="拆分此句"><svg><use href="icons.svg#i-split"/></svg></button>
+                <button class="icon-btn" aria-label="合并到上一句"><svg><use href="icons.svg#i-merge"/></svg></button>
+                <a class="icon-btn" href="#s14" aria-label="编辑此句"><svg><use href="icons.svg#i-pencil"/></svg></a>
+              </div>
+            </div>
+          </div>
+
+          <div class="more-row"><svg style="width:14px;height:14px;flex:none"><use href="icons.svg#i-list"/></svg>其余 22 句 · 点击时间轴句块或滚动查看 · 拆句后序号自动重排</div>
+        </div>
+      </div>
+
+      <div class="note-strip">
+        <span class="tag">交互</span>
+        <span><b>纵向布局</b>：课程信息条 + 句块时间轴在上（点击定位），句列表为主在下。<b>编辑</b>：文本行内改（保存标「已修正」，textSource=user）；时间 ±100ms 步进与自由输入双向同步，「试听」只播该句范围；拆句按词界拆、并句拼接文本（序号自动重排）。<b>导出</b>：.sentences.json 含 text/boundary/textSource/boundaryAdjusted；改动即存 IndexedDB，重导入不覆盖已修正句（FR-2.5/2.6）。</span>
+      </div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

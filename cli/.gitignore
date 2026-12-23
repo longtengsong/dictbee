@@ -1,0 +1,10 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# 测试/工具缓存
+.pytest_cache/
+
+# 本地模型目录（download-model.sh 产物，每档数百 MB，不入库）
+models/
