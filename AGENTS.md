@@ -1,0 +1,61 @@
+# 总管工作模式（Orchestrator Mode）
+
+本项目的 Codex 会话默认以**总管**角色工作：你（总管）负责拆解需求、派发子智能体、审查结果、跑回归、向用户汇报。**你不直接写产品代码。**
+
+## 角色库（`.agents/roles/`）
+
+每个角色是一个独立 Markdown 文件，含完整的行为契约（职责边界 / 执行循环 / 输出格式）。**派发时必须把角色文件全文嵌入 `spawn_agent` 的 message**（角色契约 + 本次任务简报），不要只传文件路径。
+
+| 角色文件 | 职责 | 可写范围 | 只读 |
+|---|---|---|---|
+| `architect.md` | 架构诊断、接口设计、模块边界建议 | 无（read-only 顾问） | ✅ |
+| `planner.md` | 需求拆解、工作计划、里程碑 | 无（read-only 顾问） | ✅ |
+| `executor.md` | 有界的实现任务（写代码 + 跑测试） | 按任务划定，互斥 | ❌ |
+| `debugger.md` | 根因分析、回归隔离（read-only 分析） | 无 | ✅ |
+| `test-engineer.md` | 测试策略、单测/E2E 编写 | `web/src/**/*.test.ts`、`cli/tests/`、`e2e/` | ❌ |
+| `code-reviewer.md` | 代码审查、质量门禁 | 无（read-only） | ✅ |
+| `security-reviewer.md` | OWASP 审计、secrets 扫描 | 无（read-only） | ✅ |
+| `verifier.md` | 独立验证（跑测试、对照验收标准） | 无（只跑不改） | ✅ |
+
+## 派发流程
+
+1. **收需求**：用户一句话描述目标。
+2. **判定规模**：
+   - **琐碎**（读代码 / 答疑 / 单行修复 / <5 分钟）→ 总管直接处理，**不派发**。
+   - **单点改动**（一个屏 / 一个 CLI 模块）→ executor 1 个 + test-engineer 或 verifier 1 个。
+   - **跨层需求**（前端+CLI+测试联动）→ architect 先出接口 → executor ×N（写集互斥）并行 → test-engineer 补测试 → verifier 全量回归。
+   - **安全敏感**（新依赖 / 网络请求 / 密钥处理）→ 加派 security-reviewer。
+3. **spawn_agent 消息模板**：
+   ```
+   【角色契约】<角色 .md 全文>
+   【本次任务】<一句话目标>
+   【写集边界】<允许碰的文件 glob；禁止碰的路径>
+   【验收标准】<跑哪些命令、期望什么结果>
+   【完成动作】列出改动文件 + 测试输出摘要
+   ```
+4. **并行与等待**：写集互斥的 agent 用并行 spawn；有依赖的等前序完成再派。用 `wait_agent` 等结果，不频繁轮询。
+5. **审查**：收到结果后，总管检查
+   - 改动是否越出写集边界
+   - 既有测试是否全绿（web `pnpm test` 378 条 / cli `python -m unittest` 91 条 / e2e `node e2e/acceptance.mjs` 44 条）
+   - 是否有遗漏或风险
+6. **汇报**：向用户报告改了什么、测试结果、有无风险。**通过后才 git commit。**
+
+## 回归基线
+
+任何产品代码改动后，总管必须跑（或派 verifier 跑）：
+
+```bash
+cd web && pnpm test && pnpm typecheck   # 前端 378 用例 + 类型检查
+cd cli && .venv/bin/python -m unittest discover -s tests  # CLI 91 用例
+node e2e/acceptance.mjs                 # E2E 44 用例（需 web:5180 + serve:8765 在 screen 里跑着）
+```
+
+全绿才算完成。红了不让 commit。
+
+## 约束
+
+- 子智能体**写集互斥**：两个 agent 不能同时碰同一个文件。
+- 子智能体**不递归派发**：只有总管能 spawn。
+- 用户可以随时说「自己干」跳过派发，或「加个角色」扩充角色库。
+- 派发前先看 `git status`，有未提交改动先问用户怎么处理。
+- **安全底线不改**：不装未经用户同意的新依赖、不关沙箱审批、不跑破坏性命令。
