@@ -25,6 +25,7 @@ import {
   resetSegment,
   saveAttempt,
   saveMediaDraft,
+  setMediaMaskRect,
   setSetting,
   setSettings,
   splitSegment,
@@ -148,6 +149,72 @@ describe('saveMediaDraft 同 media 去重（重导不新建课、blob 不重复�
     const f = await saveMediaDraft(makeFile('z.mp4'), { durationMs: 40_000 }) // 补读到时长 → 命中并回填
     expect(f).toBe(e)
     expect((await rows<MediaRow>(STORE.media)).find((m) => m.id === e)!.durationMs).toBe(40_000)
+  })
+})
+
+// ---------- 听写遮挡区（media.maskRect 唯一写入口 setMediaMaskRect） ----------
+
+describe('setMediaMaskRect（media.maskRect 唯一写入口）', () => {
+  const RECT = { x: 0.1, y: 0.8, w: 0.8, h: 0.15 }
+
+  async function draftId(name = 'mask.mp4'): Promise<string> {
+    return saveMediaDraft(makeFile(name), { durationMs: MEDIA_MS, fileHash: `sha256:${name}` })
+  }
+
+  it('写入 → getCourse 整行带出 rect；非法域被归一化钳回', async () => {
+    const id = await draftId()
+    await setMediaMaskRect(id, RECT)
+    expect((await getCourse(id))!.media.maskRect).toEqual(RECT)
+
+    // 归一化：浮点毛刺级越界钳回合法域（不写半截坐标）
+    await setMediaMaskRect(id, { x: 0.6, y: 0, w: 0.4000000001, h: 0.2 })
+    const stored = (await getCourse(id))!.media.maskRect!
+    expect(stored.x + stored.w).toBeLessThanOrEqual(1 + 1e-12)
+    expect(stored.w).toBeGreaterThanOrEqual(0.02)
+  })
+
+  it('null 清除 → delete 字段（读回 undefined，老课程字段缺省口径）', async () => {
+    const id = await draftId('clear.mp4')
+    await setMediaMaskRect(id, RECT)
+    await setMediaMaskRect(id, null)
+    const media = (await getCourse(id))!.media
+    expect(media.maskRect).toBeUndefined()
+    expect('maskRect' in media).toBe(false) // delete 而非写 null
+  })
+
+  it('非法坐标（NaN/零边/越界/过小）→ RepoError 且原值不变（不落半写）', async () => {
+    const id = await draftId('bad.mp4')
+    await setMediaMaskRect(id, RECT)
+    for (const bad of [
+      { x: Number.NaN, y: 0, w: 0.2, h: 0.2 },
+      { x: 0, y: 0, w: 0, h: 0.2 },
+      { x: 0.5, y: 0, w: 0.6, h: 0.2 }, // x+w>1
+      { x: 0, y: 0.5, w: 0.2, h: 0.6 }, // y+h>1
+      { x: 0, y: 0, w: 0.01, h: 0.01 }, // 过小
+    ]) {
+      await expect(setMediaMaskRect(id, bad)).rejects.toBeInstanceOf(RepoError)
+    }
+    expect((await getCourse(id))!.media.maskRect).toEqual(RECT)
+  })
+
+  it('素材不存在 → RepoError', async () => {
+    await expect(setMediaMaskRect('ghost', RECT)).rejects.toBeInstanceOf(RepoError)
+  })
+
+  it('saveMediaDraft 去重分支保留既有 maskRect（同素材重导沿用）', async () => {
+    const id = await draftId('keep.mp4')
+    await setMediaMaskRect(id, RECT)
+    const again = await saveMediaDraft(makeFile('keep.mp4'), { durationMs: MEDIA_MS, fileHash: 'sha256:keep.mp4' })
+    expect(again).toBe(id)
+    expect((await getCourse(id))!.media.maskRect).toEqual(RECT)
+  })
+
+  it('老行无 maskRect：saveMediaDraft 新行读回 undefined，getCourse 不报错', async () => {
+    const id = await draftId('legacy.mp4')
+    const course = await getCourse(id)
+    expect(course).not.toBeNull()
+    expect(course!.media.maskRect).toBeUndefined()
+    expect(course!.set).toBeNull() // 草稿行（句单未建）同样可读
   })
 })
 

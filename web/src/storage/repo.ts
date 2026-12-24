@@ -8,8 +8,9 @@
  * （首次提交 unstarted→attempting、判定通过→passed、看答案/看一眼→given-up、用户跳过→skipped）。
  */
 import { computeFirstTryPass } from '../core/judge'
+import { normalizeMaskRect } from '../core/mask-rect'
 import type { SentenceJson } from '../core/sentences'
-import type { WordAttempt } from '../core/types'
+import type { MaskRect, WordAttempt } from '../core/types'
 import { STORE, allByIndex, allRows, delRow, getRow, putRow, withTransaction } from './db'
 import type { AttemptMode, AttemptRow, MediaRow, SegmentRow, SegmentStatus, SetRow } from './db'
 import { RepoError, assertValidSentenceJson, createSetAndSegments, deleteSegmentInTx, getMediaRow, getSegmentsOfSet, getSetByMediaId, pairingWarnings } from './common'
@@ -79,6 +80,7 @@ export async function saveMediaDraft(file: File, meta: MediaDraftMeta = {}): Pro
       await putRow(tx, STORE.media, row)
       return row.id
     }
+    // maskRect 不在 patch 范围：同素材重导沿用既有遮挡区（唯一写入口 setMediaMaskRect）
     const patched: MediaRow = { ...dup }
     if (patched.durationMs === 0 && (meta.durationMs ?? 0) > 0) patched.durationMs = meta.durationMs ?? 0
     if (patched.fileHash === undefined && meta.fileHash !== undefined) patched.fileHash = meta.fileHash
@@ -86,6 +88,26 @@ export async function saveMediaDraft(file: File, meta: MediaDraftMeta = {}): Pro
       await putRow(tx, STORE.media, patched)
     }
     return dup.id
+  })
+}
+
+/**
+ * 设置/清除听写遮挡区（media.maskRect 的唯一写入口）。
+ * null = 清除（delete 字段，听写回退全屏遮罩）；非法坐标整体拒绝、不落半写状态。
+ */
+export async function setMediaMaskRect(mediaId: string, maskRect: MaskRect | null): Promise<void> {
+  await withTransaction([STORE.media], 'readwrite', async (tx) => {
+    const row = await getRow<MediaRow>(tx, STORE.media, mediaId)
+    if (!row) throw new RepoError([`找不到素材 ${mediaId}，无法保存遮挡区`])
+    const next: MediaRow = { ...row }
+    if (maskRect === null) {
+      delete next.maskRect
+    } else {
+      const norm = normalizeMaskRect(maskRect)
+      if (!norm) throw new RepoError(['遮挡区坐标非法：需为 0..1 内的正矩形，且不小于画面的 2%'])
+      next.maskRect = norm
+    }
+    await putRow(tx, STORE.media, next)
   })
 }
 

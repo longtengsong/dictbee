@@ -17,6 +17,11 @@ export const fmtClock = (ms: number): string => {
 }
 export const fmtSize = (bytes: number): string => `${(bytes / 1048576).toFixed(1)} MB`
 
+/** 是否可设置遮挡区：音频无画面，不出入口（视频 / mime 未知均可） */
+export function supportsMaskEdit(file: { type: string } | null): boolean {
+  return !!file && !file.type.startsWith('audio/')
+}
+
 export function median(xs: number[]): number {
   if (xs.length === 0) return 0
   const a = [...xs].sort((x, y) => x - y)
@@ -90,6 +95,18 @@ function parsingHtml(state: State): string {
   </div>`
 }
 
+/** ready 态遮挡区行：状态 chip + 设置/调整 + 清除（仅已设置时出现）；音频不渲染 */
+function maskRowHtml(state: State): string {
+  if (!supportsMaskEdit(state.file)) return ''
+  const set = state.maskRect !== null
+  const editing = state.maskEditing
+  return `<div class="mask-row">
+    <span class="chip">${set ? '遮挡区 · 已设置（只遮字幕）' : '遮挡区 · 未设置（听写时全屏遮罩）'}</span>
+    <button class="btn btn-sm btn-ghost" type="button" data-act="mask-edit" data-nofocus ${editing ? 'disabled' : ''}>${editing ? '正在调整…' : set ? '调整遮挡区' : '设置遮挡区'}</button>
+    ${set && !editing ? '<button class="btn btn-sm btn-ghost" type="button" data-act="mask-clear" data-nofocus>清除</button>' : ''}
+  </div>`
+}
+
 /** done 态：摘要 chips + 双出口（核对句单 = 推荐；直接听写；两者都保持 confirmed=false 待核对） */
 function doneHtml(state: State): string {
   const s = state.summary!
@@ -133,6 +150,7 @@ function readyHtml(state: State): string {
     <div class="summary">
       <span class="chip"><svg><use href="/icons.svg#i-film"/></svg>${esc(state.fileName)}${state.durationMs ? ` · ${fmtClock(state.durationMs)}` : ''}</span>
     </div>
+    ${maskRowHtml(state)}
     ${cliDown}
     <div><button class="btn btn-primary btn-lg" data-act="parse"><svg><use href="/icons.svg#i-play"/></svg>开始解析</button></div>
   </div>`

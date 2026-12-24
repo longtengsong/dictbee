@@ -23,9 +23,11 @@ import {
   startParse,
 } from '../cli/client'
 import type { JobPhase, PingInfo } from '../cli/client'
+import type { MaskRect } from '../core/types'
 import { validateSentenceJson } from '../core/sentences'
 import type { SentenceJson } from '../core/sentences'
-import { importCourse, saveMediaDraft } from '../storage/repo'
+import { mountMaskEditor, type MaskEditorHandle } from '../media/mask-editor'
+import { getCourse, importCourse, saveMediaDraft, setMediaMaskRect } from '../storage/repo'
 import { cardHtml, median, playerHtml, stepsHtml } from './import.view'
 
 export type Step = 'idle' | 'ready' | 'parsing' | 'done'
@@ -57,12 +59,22 @@ export interface State {
   notice: string | null
   error: string | null
   summary: Summary | null
+  /** 当前草稿媒体的遮挡区；null = 未设置 → 听写回退全屏遮罩 */
+  maskRect: MaskRect | null
+  /** 编辑器挂载中（预览被覆盖，卡片按钮置灰） */
+  maskEditing: boolean
 }
 
 let session = 0 // 路由重入代际：轮询/探针闭包对不上代际即静默退出
 let state: State = freshState()
 let objectUrl = ''
 let playerKey = ''
+/** 遮挡区编辑器句柄：模块级单例。编辑器 save/clear 成功会自毁；换文件/重入/解析启动由本屏主动销毁。 */
+let maskEditor: MaskEditorHandle | null = null
+/** 编辑期间被关掉原生控制条的预览 <video>：退出编辑器（任意路径）恢复 controls。 */
+let maskVideo: HTMLVideoElement | null = null
+/** 进入编辑器前 <video> 是否在播放：保存/取消后恢复播放 */
+let maskWasPlaying = false
 /** 本屏事件监听的寿命句柄：#view 跨路由常驻，委托监听不自清会逐次叠加（重入 N 次后
  * 一次点击触发 N 个委托 → 文件框连弹、选文件/解析动作双发）。新挂载先 abort 上一屏的。 */
 let screenEvents: AbortController | null = null
@@ -71,7 +83,7 @@ function freshState(): State {
   return {
     step: 'idle', file: null, fileName: '', mediaId: null, durationMs: 0, jobId: null,
     phase: 'upload', pct: 0, etaSec: null, cli: null, cliProbed: false,
-    notice: null, error: null, summary: null,
+    notice: null, error: null, summary: null, maskRect: null, maskEditing: false,
   }
 }
 
@@ -97,6 +109,19 @@ export function skipPlayerRender(playerKey: string, key: string, hasFile: boolea
   return key === playerKey || (playerKey === 'mock' && !hasFile)
 }
 
+/** 销毁遮挡区编辑器并复位编辑态（幂等；编辑器自毁后再调也安全）。 */
+function destroyMaskEditor(): void {
+  maskEditor?.destroy()
+  if (maskVideo) {
+    // 原生控制条会吃掉底部 pointerdown（字幕区恰在底部），编辑期间关闭、退出即恢复；
+    // 旧 video 可能已被 renderAll/路由替换，判 isConnected 再动，避免碰脱离文档的节点。
+    if (maskVideo.isConnected) maskVideo.controls = true
+    maskVideo = null
+  }
+  maskEditor = null
+  state.maskEditing = false
+}
+
 function toSummary(json: SentenceJson, r: { setId: string; created: boolean; warnings: string[] }): Summary {
   const words = json.sentences.map((s) => s.text.trim().split(/\s+/).filter(Boolean).length)
   return {
@@ -108,6 +133,7 @@ function toSummary(json: SentenceJson, r: { setId: string; created: boolean; war
 
 export function importScreen(root: HTMLElement): void {
   const my = ++session
+  destroyMaskEditor() // 重入清理：上一屏残留的编辑器 DOM / 监听一并摘掉
   screenEvents?.abort()
   const events = new AbortController()
   screenEvents = events
@@ -171,6 +197,7 @@ export function importScreen(root: HTMLElement): void {
 
   async function beginParse(): Promise<void> {
     if (!state.file || state.step === 'parsing') return
+    if (state.maskEditing) destroyMaskEditor() // 解析启动即收起编辑器（未保存的草稿不带走）
     state.error = null
     state.notice = null
     renderCard()
@@ -332,11 +359,13 @@ export function importScreen(root: HTMLElement): void {
       renderCard()
       return
     }
+    destroyMaskEditor() // 旧 <video> 将被 renderAll 重建：先摘编辑器，避免挂在将销毁的节点上
     if (objectUrl) URL.revokeObjectURL(objectUrl)
     objectUrl = URL.createObjectURL(file)
     state.file = file
     state.fileName = file.name
     state.mediaId = null
+    state.maskRect = null
     state.durationMs = 0
     state.summary = null
     state.error = null
@@ -344,9 +373,62 @@ export function importScreen(root: HTMLElement): void {
     state.step = 'ready'
     renderAll()
     state.durationMs = await readDuration(objectUrl) // 读不到元数据按 0（跳过配对时长校验）
-    state.mediaId = await saveMediaDraft(file, { durationMs: state.durationMs }) // 草稿先落库：home 卡即刻可见
+    const mediaId = await saveMediaDraft(file, { durationMs: state.durationMs }) // 草稿先落库：home 卡即刻可见
     if (session !== my) return
+    state.mediaId = mediaId
+    // 同素材重导：saveMediaDraft 去重分支保留既有 maskRect，这里读回沿用（新素材为 null）
+    const course = await getCourse(mediaId)
+    if (session !== my) return
+    state.maskRect = course?.media.maskRect ?? null
     renderCard()
+  }
+
+  /** 打开遮挡区编辑器：覆盖在预览 <video> 上；保存/清除由本屏落库（编辑器成功后自毁）。 */
+  function openMaskEditor(): void {
+    if (maskEditor || state.maskEditing || !state.mediaId) return
+    const host = el('player')
+    const video = host?.querySelector('video')
+    if (!host || !video) return
+    state.maskEditing = true
+    maskWasPlaying = !video.paused
+    video.pause()
+    maskVideo = video
+    video.controls = false // 原生控制条在底部会吃掉 pointerdown，编辑期间关闭
+    renderCard() // 只重绘卡片（按钮置灰）；maskRect/maskEditing 不进 renderPlayer 键，不重绘 <video>
+    maskEditor = mountMaskEditor({
+      video,
+      host,
+      initial: state.maskRect,
+      onSave: async (rect) => {
+        if (!state.mediaId) throw new Error('草稿尚未落库，请稍后再试')
+        const resume = maskWasPlaying
+        maskWasPlaying = false
+        if (resume) void video.play().catch(() => {}) // 手势内同步恢复：await 后脱离用户手势，iPad/Safari 可能拒绝
+        await setMediaMaskRect(state.mediaId, rect)
+        if (session !== my) return
+        state.maskRect = rect
+        destroyMaskEditor()
+        state.notice = '遮挡区已保存：听写时只遮字幕区，其余画面可见。'
+        renderCard()
+      },
+      onClear: async () => {
+        if (!state.mediaId) throw new Error('草稿尚未落库，请稍后再试')
+        const resume = maskWasPlaying
+        maskWasPlaying = false
+        if (resume) void video.play().catch(() => {}) // 同上：手势内同步恢复
+        await setMediaMaskRect(state.mediaId, null)
+        if (session !== my) return
+        state.maskRect = null
+        destroyMaskEditor()
+        state.notice = '已清除遮挡区：听写时回退全屏遮罩。'
+        renderCard()
+      },
+      onCancel: () => {
+        destroyMaskEditor()
+        renderCard()
+        if (maskWasPlaying) void video.play().catch(() => {})
+      },
+    })
   }
 
   function readDuration(url: string): Promise<number> {
@@ -386,6 +468,20 @@ export function importScreen(root: HTMLElement): void {
     if (act === 'pick') el('file-in')?.click()
     else if (act === 'parse') void beginParse()
     else if (act === 'cancel') void onCancel()
+    else if (act === 'mask-edit') openMaskEditor()
+    else if (act === 'mask-clear') {
+      if (!state.mediaId || state.maskEditing) return
+      void setMediaMaskRect(state.mediaId, null).then(() => {
+        if (session !== my) return
+        state.maskRect = null
+        state.notice = '已清除遮挡区：听写时回退全屏遮罩。'
+        renderCard()
+      }).catch((err) => {
+        if (session !== my) return
+        state.error = err instanceof Error ? err.message : String(err)
+        renderCard()
+      })
+    }
     else if (act === 'json') {
       if (!state.mediaId) {
         state.notice = '先选择视频文件：「手动导入句单 JSON」会与它配对成课程。'

@@ -1,6 +1,6 @@
 /**
  * U8 听写页编排层（node 无 DOM，桩钉口径照 home.test.ts：repo / player / slots 整模块 mock）。
- * 覆盖「循环间停」两条链路（遮罩面板 .loop-meta 内 gap-seg 档位 + gap-label 文案）：
+ * 覆盖「循环间停」两条链路（控制条 .player-controls 内 gap-seg 档位 + gap-label 文案）：
  * 1. 档位渲染：renderGapSeg 按 settings-view.LOOP_GAPS 出 4 档，on 态读 s.settings.loopGapMs；
  * 2. 点击分支：data-gap → setSetting('loopGapMs', v) + player.setLoop({times, gapMs:v}) + 局部重渲染；
  * 3. 设置面板双向同步：SETTINGS_EVENT 广播新记录 → gap-label 文案即时刷新、on 态与面板选中态一致。
@@ -44,7 +44,11 @@ vi.mock('../storage/repo', () => ({
   getCourse: vi.fn(),
   nextSegment: vi.fn(),
   saveAttempt: vi.fn(),
+  setMediaMaskRect: vi.fn(),
   setSetting: vi.fn(),
+}))
+vi.mock('../media/mask-editor', () => ({
+  mountMaskEditor: vi.fn(() => ({ destroy: vi.fn(), setBusy: vi.fn(), setError: vi.fn(), relayout: vi.fn() })),
 }))
 vi.mock('./slots', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./slots')>()
@@ -69,6 +73,7 @@ vi.mock('./slots', async (importOriginal) => {
       goto = vi.fn()
       h2 = vi.fn()
       h3 = vi.fn()
+      focus = vi.fn()
       progress = vi.fn(() => ({ submitted: 0, skipped: 0, wordNo: 1 }))
     },
   }
@@ -227,7 +232,7 @@ type PlayerStub = { setLoop: Mock; load: Mock }
 const lastPlayer = (mod: typeof import('../media/player')): PlayerStub =>
   (mod as unknown as { __instances: PlayerStub[] }).__instances.at(-1) as PlayerStub
 
-describe('听写页 · 遮罩面板循环间停档位（LOOP_GAPS 复用 + 设置双向同步）', () => {
+describe('听写页 · 控制条循环间停档位（LOOP_GAPS 复用 + 设置双向同步）', () => {
   let dictationView: (root: HTMLElement, params: Record<string, string>) => void
   let repo: typeof import('../storage/repo')
   let playerMod: typeof import('../media/player')
@@ -1113,5 +1118,188 @@ describe('B3 · shortcutHintsHtml 四态（纯函数）', () => {
     for (let i = 0; i < 4; i++) m.commitFreeSlot(s, '')
     expect(s.cur).toBe(-1)
     expect(hintPairs(m.shortcutHintsHtml(s))).toEqual([[['⌫'], '回上一词']])
+  })
+})
+
+// ---------------------------------------------------------------------------
+// 播放器控制条 + 区域遮挡编排（patchChrome / applyRegionMask / mask-edit）
+// node 无 DOM：player.attach 桩返回带 videoWidth/videoHeight/getBoundingClientRect 的最小
+// video 桩；mask-editor 整模块 mock（只断言编排层落库参数，不测拖拽 DOM 细节）。
+// ---------------------------------------------------------------------------
+
+describe('听写页 · 播放器控制条与区域遮挡编排', () => {
+  let dictationView: (root: HTMLElement, params: Record<string, string>) => void
+  let repo: typeof import('../storage/repo')
+  let playerMod: typeof import('../media/player')
+  let maskEditorMod: typeof import('../media/mask-editor')
+
+  beforeEach(async () => {
+    vi.clearAllMocks()
+    vi.resetModules()
+    winListeners.clear()
+    stubWindow()
+    ;({ dictationView } = await import('./dictation'))
+    repo = await import('../storage/repo')
+    playerMod = await import('../media/player')
+    maskEditorMod = await import('../media/mask-editor')
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  /** 最小 <video> 桩：applyRegionMask 只读 videoWidth/videoHeight/getBoundingClientRect */
+  function videoStub(over: Record<string, unknown> = {}): HTMLVideoElement & { fire: (type: string) => void } {
+    const el = mkEl() as StubEl & Record<string, unknown>
+    el.videoWidth = 1600
+    el.videoHeight = 900
+    el.getBoundingClientRect = () => ({ left: 0, top: 0, width: 400, height: 300, right: 400, bottom: 300, x: 0, y: 0, toJSON: () => ({}) })
+    Object.assign(el, over)
+    return el as unknown as HTMLVideoElement & { fire: (type: string) => void }
+  }
+
+  const mediaRec = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
+    id: 'media-1',
+    kind: 'video',
+    fileName: 'unit4-modal.mp4',
+    blob: new Blob(),
+    ...over,
+  })
+
+  /** 挂载到稳态；video=null 表示 player.attach 返回 undefined（mock 默认） */
+  async function mountVideo(
+    opts: { settings?: Record<string, unknown>; media?: Record<string, unknown>; video?: Record<string, unknown> | null } = {},
+  ): Promise<{ h: ReturnType<typeof stubHost>; vid: ReturnType<typeof videoStub> | undefined }> {
+    const h = stubHost()
+    ;(repo.getSettings as Mock).mockResolvedValue(settingsRec(opts.settings))
+    ;(repo.getCourse as Mock).mockResolvedValue({ ...courseRec(), media: mediaRec(opts.media) })
+    ;(repo.nextSegment as Mock).mockResolvedValue(courseRec().segments[0])
+    ;(repo.setMediaMaskRect as Mock).mockResolvedValue(undefined)
+    let vid: ReturnType<typeof videoStub> | undefined
+    if (opts.video !== null) {
+      vid = videoStub(opts.video)
+      ;(lastPlayer(playerMod) as unknown as { attach: Mock }).attach.mockReturnValue(vid)
+    }
+    dictationView(h.el, { setId: 'set-1' })
+    for (let i = 0; i < 8; i++) await Promise.resolve()
+    return { h, vid }
+  }
+
+  function clickAct(h: ReturnType<typeof stubHost>, dataset: Record<string, string>): void {
+    const node: Record<string, unknown> = { dataset }
+    node.closest = (sel: string) => (sel === '[data-act],[data-loop],[data-gap],[data-rew]' ? node : null)
+    ;(h.el.onclick as (ev: unknown) => void)({ target: node })
+  }
+
+  /** 换掉 .session.classList 为可断言 spy（applyRegionMask 只用 add/remove） */
+  function spySession(h: ReturnType<typeof stubHost>): { add: Mock; remove: Mock } {
+    const session = h.el.querySelector('.session') as unknown as { classList: { add: Mock; remove: Mock; contains: () => boolean } }
+    const add = vi.fn()
+    const remove = vi.fn()
+    session.classList = { add, remove, contains: () => false }
+    return { add, remove }
+  }
+
+  it('player-status 三态：已暂停 / 播放中 / 播放被拦（s.err）', async () => {
+    const { h } = await mountVideo()
+    expect(h.ref('player-status').textContent).toBe('已暂停')
+    const p = lastPlayer(playerMod) as unknown as { on: Mock }
+    const stateCb = p.on.mock.calls.find((c) => c[0] === 'state')![1] as (payload: { playing: boolean }) => void
+    stateCb({ playing: true })
+    expect(h.ref('player-status').textContent).toBe('播放中')
+    const errCb = p.on.mock.calls.find((c) => c[0] === 'error')![1] as (payload: { message: string }) => void
+    errCb({ message: 'play() 被拒绝' })
+    expect(h.ref('player-status').textContent).toBe('播放被拦 · 点按画面开始')
+    expect(h.ref('mask-title').textContent).toBe('播放被拦 · 点按画面开始')
+  })
+
+  it('pp-use 随 playing 切图标：播放中 → i-pause，暂停 → i-play', async () => {
+    const { h } = await mountVideo()
+    expect(h.ref('pp-use').attrs.href).toBe('/icons.svg#i-play')
+    const p = lastPlayer(playerMod) as unknown as { on: Mock }
+    const stateCb = p.on.mock.calls.find((c) => c[0] === 'state')![1] as (payload: { playing: boolean }) => void
+    stateCb({ playing: true })
+    expect(h.ref('pp-use').attrs.href).toBe('/icons.svg#i-pause')
+    stateCb({ playing: false })
+    expect(h.ref('pp-use').attrs.href).toBe('/icons.svg#i-play')
+  })
+
+  it('mask-edit-btn.hidden：视频且 videoWidth>0 → 显示', async () => {
+    const { h } = await mountVideo()
+    expect(h.ref('mask-edit-btn').hidden).toBe(false)
+  })
+
+  it('mask-edit-btn.hidden：音频 → 隐藏', async () => {
+    const { h } = await mountVideo({ media: { kind: 'audio' } })
+    expect(h.ref('mask-edit-btn').hidden).toBe(true)
+  })
+
+  it('mask-edit-btn.hidden：videoEl 为 null（attach 未返回节点）→ 隐藏，挂载安全', async () => {
+    const { h } = await mountVideo({ video: null })
+    expect(h.ref('mask-edit-btn').hidden).toBe(true)
+    expect(h.ref('mask-region').style.display).toBe('none')
+  })
+
+  it('applyRegionMask：合法 maskRect + videoWidth>0 → has-region + contain 映射 inline 落位', async () => {
+    const { h, vid } = await mountVideo({ media: { maskRect: { x: 0.25, y: 0.25, w: 0.5, h: 0.5 } } })
+    const sp = spySession(h)
+    vid!.fire('resize') // 重触发 applyRegionMask（挂载时已跑过一次）
+    expect(sp.add).toHaveBeenCalledWith('has-region')
+    expect(sp.remove).not.toHaveBeenCalled()
+    const region = h.ref('mask-region')
+    expect(region.style.display).toBe('block')
+    expect(region.style.left).toBe('100px')
+    expect(region.style.top).toBe('93.75px')
+    expect(region.style.width).toBe('200px')
+    expect(region.style.height).toBe('112.5px')
+  })
+
+  it('applyRegionMask：无 maskRect → 移除 has-region + display:none（回退全屏遮罩）', async () => {
+    const { h, vid } = await mountVideo()
+    const sp = spySession(h)
+    vid!.fire('resize')
+    expect(sp.remove).toHaveBeenCalledWith('has-region')
+    expect(h.ref('mask-region').style.display).toBe('none')
+  })
+
+  it('applyRegionMask：videoWidth=0（元数据未就绪）→ 不生效、display:none', async () => {
+    const { h, vid } = await mountVideo({ video: { videoWidth: 0, videoHeight: 0 } })
+    const sp = spySession(h)
+    vid!.fire('resize')
+    expect(sp.remove).toHaveBeenCalledWith('has-region')
+    expect(h.ref('mask-region').style.display).toBe('none')
+  })
+
+  it('点「遮挡区」→ mountMaskEditor；onSave 落库 setMediaMaskRect(mediaId, rect)', async () => {
+    const { h, vid } = await mountVideo()
+    vi.stubGlobal('document', { activeElement: null }) // openMaskEditor 收起软键盘用 document.activeElement（挂载后再桩，避免影响 app-bar）
+    clickAct(h, { act: 'mask-edit' })
+    const mountEditor = maskEditorMod.mountMaskEditor as Mock
+    expect(mountEditor).toHaveBeenCalledTimes(1)
+    const opts = mountEditor.mock.calls[0][0] as {
+      video: unknown
+      host: unknown
+      initial: unknown
+      onSave: (rect: { x: number; y: number; w: number; h: number }) => Promise<void>
+    }
+    expect(opts.video).toBe(vid)
+    expect(opts.host).toBe(h.ref('card'))
+    expect(opts.initial).toBeNull() // 未设置过遮挡区
+    const rect = { x: 0.25, y: 0.25, w: 0.5, h: 0.5 }
+    await opts.onSave(rect)
+    expect(repo.setMediaMaskRect).toHaveBeenCalledWith('media-1', rect)
+    expect(h.ref('mask-region').style.display).toBe('block') // 保存后即时落位
+    expect(h.ref('mask-region').style.left).toBe('100px')
+  })
+
+  it('点「遮挡区」onClear → setMediaMaskRect(mediaId, null)，区域回退全屏', async () => {
+    const { h } = await mountVideo({ media: { maskRect: { x: 0.25, y: 0.25, w: 0.5, h: 0.5 } } })
+    vi.stubGlobal('document', { activeElement: null })
+    expect(h.ref('mask-region').style.display).toBe('block')
+    clickAct(h, { act: 'mask-edit' })
+    const mountEditor = maskEditorMod.mountMaskEditor as Mock
+    const opts = mountEditor.mock.calls[0][0] as { onClear: () => Promise<void> }
+    await opts.onClear()
+    expect(repo.setMediaMaskRect).toHaveBeenCalledWith('media-1', null)
+    expect(h.ref('mask-region').style.display).toBe('none')
   })
 })

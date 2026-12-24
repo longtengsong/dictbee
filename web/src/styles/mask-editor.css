@@ -1,0 +1,67 @@
+/* ============================================================
+   遮挡区编辑器（media/mask-editor.ts 专属）
+   覆盖 <video> 包围盒；矩形外用 box-shadow 压暗，聚焦字幕区域。
+   令牌沿用 tokens.css；不用判定色/琥珀色装饰。
+   ============================================================ */
+
+.mask-editor { position: absolute; z-index: 30; touch-action: none; user-select: none; cursor: crosshair; }
+
+.mask-editor-rect {
+  position: absolute;
+  z-index: 1;
+  background: rgba(0, 0, 0, 0.72);
+  border: 1.5px dashed var(--accent);
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.35);
+}
+
+.mask-editor-handle {
+  position: absolute;
+  width: 22px;
+  height: 22px;
+  background: var(--surface);
+  border: 1.5px solid var(--accent);
+  border-radius: 3px;
+}
+/* 44px 命中区：视觉 22px，触控仍达标 */
+.mask-editor-handle::before { content: ""; position: absolute; inset: -11px; }
+.mask-editor-handle[data-handle="nw"] { left: -11px; top: -11px; cursor: nwse-resize; }
+.mask-editor-handle[data-handle="ne"] { right: -11px; top: -11px; cursor: nesw-resize; }
+.mask-editor-handle[data-handle="sw"] { left: -11px; bottom: -11px; cursor: nesw-resize; }
+.mask-editor-handle[data-handle="se"] { right: -11px; bottom: -11px; cursor: nwse-resize; }
+
+.mask-editor-hint {
+  position: absolute;
+  z-index: 2;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-full);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: var(--fs-12);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.mask-editor-bar {
+  position: absolute;
+  z-index: 3;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 10px 12px;
+  background: linear-gradient(180deg, transparent, rgba(0, 0, 0, 0.55));
+}
+.mask-editor-bar .btn { min-height: var(--tap); }
+
+.mask-editor-error {
+  color: var(--bad);
+  font-size: var(--fs-12);
+  margin-right: auto;
+  align-self: center;
+}

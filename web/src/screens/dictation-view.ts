@@ -66,19 +66,39 @@ export function template(o: TemplateOpts): string {
           <span class="chip" data-ref="chip-loop"></span>
         </div>
         <div class="fold"><button class="chip" type="button" data-act="fold" data-nofocus><svg><use href="/icons.svg#i-fwd"/></svg>折叠视频区，给输入让位</button></div>
-        <div class="mask" data-act="toggle" data-nofocus role="button" aria-label="播放/暂停">
+
+        <!-- 点按视频播放/暂停（纯命中层；.mask 退化为视觉层） -->
+        <div class="video-hit" data-act="toggle" data-nofocus role="button" aria-label="播放/暂停"></div>
+
+        <!-- 全屏遮罩：无 maskRect 时显示；有 maskRect 时隐藏 -->
+        <div class="mask" aria-hidden="true">
           <span class="lock"><svg><use href="/icons.svg#i-eye-off"/></svg></span>
           <h2 data-ref="mask-title">画面已遮罩 · 只出声</h2>
           <p>画面就是教材原文 = 答案。练习时默认遮住，靠耳朵写；需要提示再「看一眼」（会记入提示档位）。遮罩是自律辅助不是防作弊：随时可以暂停偷看，但看会被记录（三档诚实统计）。</p>
           <div class="wave" aria-hidden="true">
             <i style="height:10px"></i><i style="height:22px"></i><i style="height:34px"></i><i style="height:18px"></i><i style="height:28px"></i><i style="height:12px"></i><i style="height:30px"></i><i style="height:20px"></i><i style="height:8px"></i><i style="height:24px"></i><i style="height:14px"></i><i style="height:32px"></i>
           </div>
-          <div class="loop-meta">
-            <span data-ref="gap-label">循环间停 ${o.loopGapMs}ms</span>
-            <div class="seg" data-ref="loop-seg"></div>
-            <div class="seg" data-ref="gap-seg"></div>
+        </div>
+
+        <!-- 区域遮罩：仅遮字幕，黑色矩形由 JS 按 contain 映射定位 -->
+        <div class="mask-region" data-ref="mask-region" aria-hidden="true"></div>
+
+        <!-- 播放控制条：重播/减速/变速上移；循环/间停也从 .loop-meta 迁来 -->
+        <div class="player-controls" data-nofocus>
+          <div class="pc-row">
+            <button class="pc-btn" type="button" data-act="toggle" data-nofocus aria-label="播放/暂停"><svg><use data-ref="pp-use" href="/icons.svg#i-play"/></svg></button>
+            <button class="pc-btn" type="button" data-act="replay" data-nofocus><svg><use href="/icons.svg#i-replay"/></svg><b>重播</b></button>
+            <button class="pc-btn" type="button" data-act="slow" data-nofocus><b>0.75x</b></button>
+            <button class="pc-btn" type="button" data-act="speed" data-nofocus><b data-ref="rate-label">${o.rateLabel}</b></button>
+            <span class="pc-status" data-ref="player-status" role="status" aria-live="polite"></span>
+          </div>
+          <div class="pc-row pc-loop-row">
+            <span class="pc-label">循环</span><div class="seg" data-ref="loop-seg"></div>
+            <span class="pc-label" data-ref="gap-label">循环间停 ${o.loopGapMs}ms</span><div class="seg" data-ref="gap-seg"></div>
+            <button class="pc-btn pc-mask" type="button" data-act="mask-edit" data-nofocus data-ref="mask-edit-btn"><svg><use href="/icons.svg#i-eye-off"/></svg><b>遮挡区</b></button>
           </div>
         </div>
+
         <div class="reveal">
           <div class="banner">
             <svg><use href="/icons.svg#i-eye"/></svg>
@@ -123,9 +143,6 @@ export function template(o: TemplateOpts): string {
       </div>
     </div>
     <div class="thumb-zone">
-      <button class="tbtn" type="button" data-act="replay" data-nofocus><svg><use href="/icons.svg#i-replay"/></svg><b>重播本句</b><small>从头再听</small></button>
-      <button class="tbtn" type="button" data-act="slow" data-nofocus><svg><use href="/icons.svg#i-slow"/></svg><b>减速重听</b><small>临时 0.75x</small></button>
-      <button class="tbtn" type="button" data-act="speed" data-nofocus><svg><use href="/icons.svg#i-loop"/></svg><b data-ref="rate-label">${o.rateLabel}</b><small>0.5 – 2.0x</small></button>
       <span class="grow"></span>
       <button class="tbtn" type="button" data-act="h2" data-nofocus><svg><use href="/icons.svg#i-list"/></svg><b>首字母 H2</b><small>预填当前槽 · 提示后过</small></button>
       <button class="tbtn" type="button" data-act="h3" data-nofocus><svg><use href="/icons.svg#i-eye"/></svg><b>揭示一词 H3</b><small>揭开当前槽 · 可重复</small></button>

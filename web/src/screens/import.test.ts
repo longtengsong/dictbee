@@ -8,6 +8,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { isNakedAnchor, skipPlayerRender } from './import'
+import { supportsMaskEdit } from './import.view'
 
 const tag = (name: string): Element => ({ tagName: name }) as unknown as Element
 
@@ -34,5 +35,18 @@ describe('U6 回归：renderPlayer 键去重不得吞掉重挂载首绘（重入
   it('文件变化必须重绘（含 mock 持有期间来了真实文件）', () => {
     expect(skipPlayerRender(K('blob:a'), K('blob:b'), true)).toBe(false)
     expect(skipPlayerRender('mock', K('blob:b'), true)).toBe(false)
+  })
+})
+
+describe('U6 · 遮挡区入口可见性（supportsMaskEdit）', () => {
+  it('音频无画面 → false；视频 → true', () => {
+    expect(supportsMaskEdit({ type: 'audio/mpeg' })).toBe(false)
+    expect(supportsMaskEdit({ type: 'audio/mp4' })).toBe(false)
+    expect(supportsMaskEdit({ type: 'video/mp4' })).toBe(true)
+  })
+
+  it('mime 未知/空（按视频处理）→ true；无文件 → false', () => {
+    expect(supportsMaskEdit({ type: '' })).toBe(true)
+    expect(supportsMaskEdit(null)).toBe(false)
   })
 })

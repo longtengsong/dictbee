@@ -30,23 +30,59 @@
 .corner-l { position: absolute; top: 10px; left: 10px; z-index: 3; display: flex; gap: 8px; flex-wrap: wrap; }
 .corner-l .chip { background: var(--surface); color: var(--ink); border-color: var(--line); }
 
-/* 遮罩面板：盖住画面、只出声 */
+/* 点按命中层：z1，压在 video 上、.mask 下 */
+.video-hit { position: absolute; inset: 0; z-index: 1; cursor: pointer; }
+
+/* 遮罩面板：无 maskRect 时盖住画面、只出声；退化为纯视觉层（点击穿到 .video-hit） */
 .mask {
   position: absolute; inset: 0;
   background: var(--scrim); color: var(--scrim-ink);
   display: flex; flex-direction: column; align-items: center; justify-content: center;
-  gap: 12px; text-align: center; padding: var(--sp-5); z-index: 1;
+  gap: 12px; text-align: center; padding: var(--sp-5); z-index: 2;
 }
+.mask { pointer-events: none; padding-bottom: 96px; } /* 底部留出控制条高度，避免文案被压 */
 .mask .lock { width: 52px; height: 52px; border-radius: 50%; border: 1.5px solid rgba(255,255,255,0.25); display: flex; align-items: center; justify-content: center; }
 .mask .lock svg { width: 26px; height: 26px; }
 .mask h2 { font-size: var(--fs-17); font-weight: 600; }
 .mask p { font-size: var(--fs-13); opacity: 0.72; max-width: 46ch; line-height: 1.6; }
 .wave { display: flex; align-items: flex-end; gap: 4px; height: 34px; margin-top: 4px; }
 .wave i { width: 5px; border-radius: 3px; background: rgba(255,255,255,0.55); }
-.loop-meta { display: flex; align-items: center; gap: 10px; font-size: var(--fs-12); opacity: 0.75; }
-.loop-meta .seg { background: rgba(255,255,255,0.12); }
-.loop-meta .seg a { color: rgba(255,255,255,0.88); min-height: 30px; }
-.loop-meta .seg .on { background: rgba(255,255,255,0.9); color: #18181B; }
+
+/* 区域遮罩：仅遮字幕，黑色矩形由 JS 按 object-fit:contain 映射定位 */
+.mask-region { position: absolute; z-index: 2; display: none; background: var(--scrim); pointer-events: none; }
+.session.has-region .mask-region { display: block; }
+.session.has-region .mask { display: none; }
+
+/* 播放控制条：重播/减速/变速从拇指区上移；循环/间停也从 .loop-meta 迁来 */
+.player-controls {
+  position: absolute; left: 0; right: 0; bottom: 0; z-index: 3;
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 8px 10px 10px;
+  background: linear-gradient(180deg, rgba(0,0,0,0) 0%, rgba(0,0,0,.45) 100%);
+}
+.pc-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pc-btn {
+  min-height: var(--tap); min-width: var(--tap); padding: 0 10px;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  appearance: none; cursor: pointer; font-family: inherit;
+  border: 1px solid color-mix(in srgb, var(--scrim-ink) 25%, transparent);
+  border-radius: var(--r-s);
+  background: color-mix(in srgb, var(--scrim) 55%, transparent);
+  color: var(--scrim-ink); font-size: var(--fs-12); font-weight: 600;
+}
+.pc-btn svg { width: 18px; height: 18px; }
+.pc-status { font-size: var(--fs-12); color: var(--scrim-ink); opacity: .85; }
+.pc-loop-row { justify-content: flex-end; }
+.pc-label { font-size: var(--fs-12); color: var(--scrim-ink); opacity: .8; }
+.player-controls .seg { display: flex; gap: 4px; padding: 2px; background: color-mix(in srgb, var(--scrim) 55%, transparent); border-radius: var(--r-s); }
+.player-controls .seg button { min-height: 36px; min-width: 36px; padding: 0 8px; border: 0; border-radius: 6px; background: transparent; color: var(--scrim-ink); font-family: inherit; font-size: var(--fs-12); font-weight: 600; cursor: pointer; }
+.player-controls .seg button.on { background: var(--scrim-ink); color: #18181B; }
+
+/* peek 态：答案帧盖住一切，控制条/命中层/区域矩形都不响应 */
+[data-state="peek"] .player-controls,
+[data-state="peek"] .video-hit,
+[data-state="peek"] .mask-region { visibility: hidden; }
+
 .peek-confirm { display: none; margin-top: 6px; gap: 10px; }
 [data-state="peek"] .peek-confirm { display: flex; }
 
@@ -184,19 +220,13 @@
 /* 设计稿 confirm-bar 在 mock 里常显；实现按状态显示（有未改错词且填满/按了交卷），
    由 dictation.ts 直接置 inline display:none/flex，无需额外规则 */
 
-/* 循环次数 seg 在遮罩面板上：用按钮而不是设计稿的 <a href="#…">（不污染 hash 路由） */
-.loop-meta .seg button { color: rgba(255,255,255,0.88); min-height: 30px; padding: 0 12px; }
-.loop-meta .seg button.on { background: rgba(255,255,255,0.9); color: #18181B; }
-
 /* 可点元素指针 + 无 href 交互件的可聚焦态 */
-.slot[data-rew], .mask, .fold .chip { cursor: pointer; }
-.tbtn:focus-visible, .fold .chip:focus-visible, .loop-meta .seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.slot[data-rew], .fold .chip { cursor: pointer; }
+.tbtn:focus-visible, .fold .chip:focus-visible,
+.pc-btn:focus-visible, .player-controls .seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 /* app.css 的 .btn/.chip display 会压过 UA 的 [hidden]，收尾批次 A 起由 app.css 全局
    [hidden]{display:none!important} 统一兜底（顶栏件也在 .dict-host 之外了），屏内不再重复 */
-
-/* 遮罩面板点按播放/暂停的可达性：role=button 的焦点环 */
-.mask:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
 /* 课程不存在 / 全部完成（实现态，设计稿无） */
 .dict-empty {
@@ -213,4 +243,6 @@
 @media (max-width: 900px) {
   .dict-host .session { padding: var(--sp-3) var(--sp-3) 0; grid-template-rows: clamp(180px, 40vh, 460px) minmax(180px, 1fr) auto; }
   .thumb-zone { flex-wrap: wrap; }
+  .player-controls { padding: 6px 8px 8px; gap: 4px; }
+  .pc-label { display: none; }
 }

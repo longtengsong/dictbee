@@ -48,17 +48,67 @@ describe('听写页 · 同语法句段位', () => {
   })
 })
 
-describe('听写页 · 遮罩面板循环间停（gap-label 文案 + gap-seg 档位容器）', () => {
-  it('.loop-meta：间停文案带 data-ref="gap-label"（patchChrome 局部刷新的落点），初始值来自 loopGapMs', () => {
+describe('听写页 · 控制条循环间停（gap-label 文案 + gap-seg 档位容器）', () => {
+  it('.player-controls：间停文案带 data-ref="gap-label"（patchChrome 局部刷新的落点），初始值来自 loopGapMs', () => {
     const html = template(base)
-    expect(html).toContain('<span data-ref="gap-label">循环间停 400ms</span>')
+    expect(html).toContain('<span class="pc-label" data-ref="gap-label">循环间停 400ms</span>')
   })
 
-  it('.loop-meta：loop-seg（循环次数）与 gap-seg（间停档位）两只容器并排，按钮由编排层注入', () => {
+  it('.player-controls：loop-seg（循环次数）与 gap-seg（间停档位）两只容器并排，按钮由编排层注入', () => {
     const html = template(base)
     expect(html).toContain('<div class="seg" data-ref="loop-seg"></div>')
     expect(html).toContain('<div class="seg" data-ref="gap-seg"></div>')
     expect(html).not.toContain('data-gap') // 档位按钮不静态写死，与循环次数同款由 render 注入
+  })
+})
+
+describe('听写页 · 播放器卡与控制条（遮挡区 + 播放控件迁移）', () => {
+  it('.player-card：.video-hit 点按层 + .mask-region 区域遮挡层；.mask 仍在但退化为纯视觉层', () => {
+    const html = template(base)
+    expect(html).toContain('<div class="video-hit" data-act="toggle" data-nofocus role="button" aria-label="播放/暂停"></div>')
+    expect(html).toContain('<div class="mask-region" data-ref="mask-region" aria-hidden="true"></div>')
+    expect(html).toContain('<div class="mask" aria-hidden="true">') // E2E C5：全屏遮罩仍在
+    expect(html).not.toContain('<div class="mask" data-act') // .mask 不再承担点击层
+  })
+
+  it('.player-controls：播放/暂停 + 重播 + 减速 + 变速 + 状态 + 循环/间停 + 遮挡区入口', () => {
+    const html = template(base)
+    expect(html).toContain('<div class="player-controls" data-nofocus>')
+    for (const ref of ['pp-use', 'rate-label', 'player-status', 'loop-seg', 'gap-seg', 'gap-label', 'mask-edit-btn']) {
+      expect(html).toContain(`data-ref="${ref}"`)
+    }
+    expect(html).toContain('data-act="replay"')
+    expect(html).toContain('data-act="slow"')
+    expect(html).toContain('data-act="speed"')
+    expect(html).toContain('data-act="mask-edit"')
+    expect(html).toContain('data-act="mask-edit" data-nofocus data-ref="mask-edit-btn"') // 入口与 ref 同一节点（patchChrome 揭/藏）
+  })
+
+  it('重播/减速/变速在模板中各只出现一次（已从拇指区移走）', () => {
+    const html = template(base)
+    for (const act of ['replay', 'slow', 'speed']) {
+      expect(html.split(`data-act="${act}"`).length - 1).toBe(1)
+    }
+  })
+
+  it('toggle 出现两次：.video-hit 点按层 + 控制条播放钮', () => {
+    const html = template(base)
+    expect(html.split('data-act="toggle"').length - 1).toBe(2)
+  })
+
+  it('拇指区保留 H2/H3/看一眼/交卷 + 整句三钮，不再有播放控件', () => {
+    const html = template(base)
+    const thumb = html.slice(html.indexOf('<div class="thumb-zone">'))
+    expect(thumb).toContain('data-act="h2"')
+    expect(thumb).toContain('data-act="h3"')
+    expect(thumb).toContain('data-act="peek"')
+    expect(thumb).toContain('data-act="submit"')
+    expect(thumb).toContain('data-act="check"')
+    expect(thumb).toContain('data-act="rewrite"')
+    expect(thumb).toContain('data-act="next-seg"')
+    expect(thumb).not.toContain('data-act="replay"')
+    expect(thumb).not.toContain('data-act="slow"')
+    expect(thumb).not.toContain('data-act="speed"')
   })
 })
 

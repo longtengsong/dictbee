@@ -94,3 +94,11 @@ export interface AttemptOutcome {
   /** 该次 attempt 的 missCount 合计（当场改对不影响 firstTryPass，D2） */
   missCount: number
 }
+
+/** 听写遮挡区：相对视频原始画面（videoWidth×videoHeight）的归一化坐标 0..1 */
+export interface MaskRect {
+  x: number
+  y: number
+  w: number
+  h: number
+}

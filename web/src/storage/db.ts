@@ -3,7 +3,7 @@
  * 只负责：打开/版本迁移、事务与请求 promise 化、行类型定义。
  * 业务 API：repo.ts（CRUD/状态/级联/确认）、editing.ts（句单编辑/重导/导出）、settings.ts（KV）。
  */
-import type { WordAttempt } from '../core/types'
+import type { MaskRect, WordAttempt } from '../core/types'
 import type { SentenceGenerator, SentenceOptions } from '../core/sentences'
 
 export const DB_NAME = 'dictbee'
@@ -36,6 +36,8 @@ export interface MediaRow {
   sizeBytes: number
   blob: Blob
   fileHash?: string
+  /** 听写遮挡区；缺省 = 未设置 → 听写回退全屏遮罩（老课程零行为变化） */
+  maskRect?: MaskRect
   createdAt: number
 }
 

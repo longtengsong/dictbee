@@ -36,6 +36,24 @@ export function normalizeRange(startMs: number, endMs: number, durMs = 0): { sta
   return { startMs: s, endMs: e }
 }
 
+/** 播放器阶段：idle=停/未起播，gap=句尾气口计时中，playing=播放中 */
+export type PlayerPhase = 'idle' | 'gap' | 'playing'
+
+/**
+ * 外部 pause 事件是否要同步成「已暂停」态：
+ * 只有「本想播、非循环推进中、非气口、媒体确实停了」才是真暂停；
+ * advance()/finish() 内部主动 pause 时 advancing=true 或 phase 已离开 playing，
+ * 气口期 pause 事件晚到时 phase='gap' —— 都不算用户暂停（否则气口被误判成手动暂停）。
+ */
+export function shouldPauseSync(st: { wantPlay: boolean; advancing: boolean; phase: PlayerPhase; paused: boolean }): boolean {
+  return st.paused && st.wantPlay && !st.advancing && st.phase !== 'gap'
+}
+
+/** 播放头是否落在区间外（越界/已到句尾 → 需要回句头；1ms 容差吃浮点毛刺） */
+export function needsSeek(posMs: number, startMs: number, endMs: number): boolean {
+  return posMs < startMs - 1 || posMs >= endMs - 1
+}
+
 export interface LoopPlan {
   /** 循环次数（含首轮）；Infinity = ∞，可被 stop() 打断 */
   times: number
@@ -66,7 +84,7 @@ export class SegmentPlayer {
   private rate = 1
   private loop: LoopPlan | null = null
   private done = 0
-  private phase: 'idle' | 'gap' | 'playing' = 'idle'
+  private phase: PlayerPhase = 'idle'
   private wantPlay = false
   private advancing = false
   private gapTimer = 0
@@ -137,9 +155,15 @@ export class SegmentPlayer {
 
   /** 重播本句：回到句头再听；循环计划与已完成轮次不变 */
   replay(): void {
-    void this.seekTo(this.startMs).then(() => {
-      if (!this.wantPlay) this.play()
-    })
+    const v = this.video
+    if (!v || !v.src) return
+    this.clearGap()
+    this.advancing = false
+    this.phase = 'idle'
+    this.wantPlay = true
+    // 关键：seekTo 内同步赋 currentTime，beginPlay 内同步 v.play()；都不跨 await，保住用户手势
+    void this.seekTo(this.startMs)
+    void this.beginPlay()
   }
 
   /** 定位播放头（钳在区间内）；播放中调用不打断播放（U10 试听/回退 2s 复用） */
@@ -199,6 +223,7 @@ export class SegmentPlayer {
     v.removeEventListener('timeupdate', this.onTime)
     v.removeEventListener('ended', this.onEnded_)
     v.removeEventListener('play', this.onPlayEvt)
+    v.removeEventListener('pause', this.onPause)
     v.removeEventListener('error', this.onError)
     v.remove()
     this.video = null
@@ -224,25 +249,9 @@ export class SegmentPlayer {
     const v = this.video
     if (!v || !v.src) return
     this.wantPlay = true
-    if (this.phase === 'gap') {
-      this.clearGap()
-      await this.startIteration()
-      return
-    }
-    const pos = v.currentTime * 1000
-    if (pos < this.startMs - 1 || pos >= this.endMs - 1) await this.seekTo(this.startMs)
-    if (!this.wantPlay) return
-    try {
-      await v.play()
-    } catch {
-      this.emit('error', { message: 'play() 被拒绝（缺少用户手势或媒体不可用）' })
-      return
-    }
-    if (!this.wantPlay) return
-    this.phase = 'playing'
-    this.emit('state', { playing: true })
-    this.startTicker()
-    this.check()
+    if (this.phase === 'gap') { this.clearGap(); return this.startIteration() }
+    if (needsSeek(v.currentTime * 1000, this.startMs, this.endMs)) void this.seekTo(this.startMs)
+    return this.beginPlay()
   }
 
   private async startIteration(): Promise<void> {
@@ -250,19 +259,35 @@ export class SegmentPlayer {
     if (!v) return
     this.advancing = false
     this.phase = 'idle'
-    await this.seekTo(this.startMs)
-    if (!this.wantPlay) return
-    try {
-      await v.play()
-    } catch {
-      this.emit('error', { message: 'play() 被拒绝（缺少用户手势或媒体不可用）' })
-      return
-    }
-    if (!this.wantPlay) return
-    this.phase = 'playing'
-    this.emit('state', { playing: true })
-    this.startTicker()
-    this.check()
+    void this.seekTo(this.startMs)
+    await this.beginPlay()
+  }
+
+  /** 起播：play() 成功才进 playing；失败（无手势/媒体不可用）统一收口到 failPlay */
+  private beginPlay(): Promise<void> {
+    return this.playNow().then(() => {
+      if (!this.wantPlay) return
+      this.phase = 'playing'
+      this.emit('state', { playing: true })
+      this.startTicker()
+      this.check()
+    }).catch(() => this.failPlay())
+  }
+
+  /** 同步调 v.play()（不跨 await，保住用户手势）；同步抛错也转 Promise reject */
+  private playNow(): Promise<void> {
+    const v = this.video
+    if (!v) return Promise.reject(new Error('no video'))
+    try { return v.play() } catch (err) { return Promise.reject(err) }
+  }
+
+  /** play() 被拒：回到空闲并明确报错（不再留下 wantPlay=true 的假播放态） */
+  private failPlay(): void {
+    this.wantPlay = false
+    this.phase = 'idle'
+    this.stopTicker()
+    this.emit('error', { message: 'play() 被拒绝（缺少用户手势或媒体不可用）' })
+    this.emit('state', { playing: false })
   }
 
   /** rAF 逐帧：发 tick + 出界校准（timeupdate 兜底同一入口） */
@@ -362,6 +387,7 @@ export class SegmentPlayer {
     v.addEventListener('timeupdate', this.onTime)
     v.addEventListener('ended', this.onEnded_)
     v.addEventListener('play', this.onPlayEvt)
+    v.addEventListener('pause', this.onPause)
     v.addEventListener('error', this.onError)
   }
 
@@ -381,8 +407,23 @@ export class SegmentPlayer {
     if (this.phase === 'playing') this.advance()
   }
   private onPlayEvt = (): void => this.applyRate()
+  /** 外部 pause（系统/耳机/别的控件）→ 同步状态，别让 UI 停留在「播放中」 */
+  private onPause = (): void => {
+    const v = this.video
+    if (!v) return
+    if (v.ended) return // 自然播完 Chrome 会先发 pause 再发 ended：交给 ended 推进循环，不算手动暂停
+    if (!shouldPauseSync({ wantPlay: this.wantPlay, advancing: this.advancing, phase: this.phase, paused: v.paused })) return
+    this.wantPlay = false
+    this.phase = 'idle'
+    this.stopTicker()
+    this.emit('state', { playing: false })
+  }
   private onError = (): void => {
     const code = this.video?.error?.code ?? 0
+    this.wantPlay = false
+    this.phase = 'idle'
+    this.stopTicker()
+    this.emit('state', { playing: false })
     this.emit('error', { message: `媒体加载失败（MediaError code=${code}）` })
   }
 

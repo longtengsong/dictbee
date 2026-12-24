@@ -32,8 +32,10 @@ import { judgeFreeTextAttempt, type FreeTextJudge } from '../core/free-text'
 import { buildSlots, judgeAttempt } from '../core/judge'
 import { normalize, resolveRules, tokenize } from '../core/normalize'
 import type { NormRules, Slot, SlotFinal } from '../core/types'
+import { maskRectToPx, normalizeMaskRect, regionMaskActive } from '../core/mask-rect'
 import { SegmentPlayer } from '../media/player'
-import { getCourse, getSettings, nextSegment, saveAttempt, setSetting } from '../storage/repo'
+import { mountMaskEditor, type MaskEditorHandle } from '../media/mask-editor'
+import { getCourse, getSettings, nextSegment, saveAttempt, setMediaMaskRect, setSetting } from '../storage/repo'
 import type { Course, SettingsRecord } from '../storage/repo'
 import type { AttemptMode, SegmentRow } from '../storage/db'
 import { ClozeInput, firstUnresolved, unresolvedCount, visitedUnresolved } from './slots'
@@ -71,6 +73,14 @@ let cloze: ClozeInput | null = null
 /** B3 · 整句评分模式输入组件（槽位输入+整句检查；与 cloze 互斥占用同一 slots-host） */
 let ftx: FreeTextSlotsInput | null = null
 const player = new SegmentPlayer()
+/** 挂载后的 <video>（player.attach 返回值；mock/测试环境可能为空） */
+let videoEl: HTMLVideoElement | null = null
+/** 区域遮挡编辑器句柄（同一时刻最多一个；save/clear/cancel 后置空） */
+let maskEditor: MaskEditorHandle | null = null
+/** 打开遮挡区编辑器前正在播放 → 关闭后恢复播放 */
+let resumeAfterMaskEdit = false
+/** 视频卡片尺寸观察器：横竖屏/键盘/折叠后重排区域矩形 */
+let maskRO: ResizeObserver | null = null
 /** 设置面板广播（SETTINGS_EVENT）的解绑器：卸载/重入时摘掉，不跨屏触发 */
 let offSettings: (() => void) | null = null
 /**
@@ -571,6 +581,92 @@ function renderGapSeg(): void {
     `<button type="button" data-gap="${n}" class="${gap === n ? 'on' : ''}" data-nofocus>${n}</button>`).join('')
 }
 
+/**
+ * 区域遮挡落位：有归一化 maskRect 且视频画面尺寸已知时，按 object-fit:contain 映射成
+ * 卡片内 px 矩形；否则回退全屏遮罩（老课程 / 音频 / 元数据未就绪 → 零行为变化）。
+ * `.session` 的 has-region 只用 add/remove（测试桩 classList 无 toggle）。
+ */
+function applyRegionMask(): void {
+  if (dead || !host?.isConnected || !s.course) return
+  const region = $ref<HTMLElement>('mask-region')
+  const session = host.querySelector<HTMLElement>('.session')
+  if (!region || !session) return
+  const rect = normalizeMaskRect(s.course.media.maskRect)
+  const active = regionMaskActive(rect, videoEl?.videoWidth ?? 0)
+  if (active) session.classList.add('has-region')
+  else session.classList.remove('has-region') // 测试桩 classList 无 toggle，只用 add/remove
+  if (!active || !rect || !videoEl) { region.style.display = 'none'; return }
+  const vr = videoEl.getBoundingClientRect()
+  if (vr.width <= 0 || vr.height <= 0) { region.style.display = 'none'; return }
+  const px = maskRectToPx(rect, { width: vr.width, height: vr.height }, { width: videoEl.videoWidth, height: videoEl.videoHeight })
+  region.style.display = 'block'
+  region.style.left = `${px.left}px`
+  region.style.top = `${px.top}px`
+  region.style.width = `${px.width}px`
+  region.style.height = `${px.height}px`
+}
+
+function destroyMaskEditor(): void { maskEditor?.destroy(); maskEditor = null }
+
+function refocusInput(): void { if (mode() === 'free-text') ftx?.focus(); else cloze?.focus() }
+
+/** 「遮挡区」入口：暂停 → 挂编辑器；保存/清除在手势内先恢复播放再落库重排，取消只恢复播放 */
+function openMaskEditor(): void {
+  if (maskEditor || !videoEl || !s.course) return
+  resumeAfterMaskEdit = player.playing
+  if (resumeAfterMaskEdit) player.pause()
+  ;(document.activeElement as HTMLElement | null)?.blur?.() // 收起 iPad 软键盘
+  maskEditor = mountMaskEditor({
+    video: videoEl,
+    host: $ref<HTMLElement>('card')!,
+    initial: normalizeMaskRect(s.course.media.maskRect),
+    onSave: async (rect) => {
+      if (!s.course) return
+      const resume = resumeAfterMaskEdit
+      resumeAfterMaskEdit = false
+      if (resume) player.play() // 手势内同步恢复；落库失败也不影响用户已表达的播放意图
+      await setMediaMaskRect(s.course.media.id, rect)
+      if (dead || !s.course) return
+      s.course.media.maskRect = rect
+      destroyMaskEditor()
+      applyRegionMask()
+      patchChrome()
+      refocusInput()
+    },
+    onClear: async () => {
+      if (!s.course) return
+      const resume = resumeAfterMaskEdit
+      resumeAfterMaskEdit = false
+      if (resume) player.play()
+      await setMediaMaskRect(s.course.media.id, null)
+      if (dead || !s.course) return
+      s.course.media.maskRect = undefined
+      destroyMaskEditor()
+      applyRegionMask()
+      patchChrome()
+      refocusInput()
+    },
+    onCancel: () => {
+      destroyMaskEditor()
+      refocusInput()
+      if (resumeAfterMaskEdit) { resumeAfterMaskEdit = false; player.play() }
+    },
+  })
+}
+
+/** 卸载/重入清理：摘编辑器、观察器与 video 级监听（幂等） */
+function cleanupMask(): void {
+  destroyMaskEditor()
+  maskRO?.disconnect(); maskRO = null
+  if (videoEl) {
+    videoEl.removeEventListener('loadedmetadata', onVideoMeta)
+    videoEl.removeEventListener('resize', applyRegionMask)
+  }
+  videoEl = null
+}
+
+const onVideoMeta = (): void => { applyRegionMask(); patchChrome() }
+
 function patchChrome(): void {
   if (dead || !host?.isConnected || !s.course || !s.seg || !s.settings) return
   const ft = mode() === 'free-text'
@@ -654,6 +750,13 @@ function patchChrome(): void {
   }
   $ref<HTMLElement>('rate-label').textContent = `变速 ${rate().toFixed(1)}x`
   $ref<HTMLElement>('mask-title').textContent = s.err ? '播放被拦 · 点按画面开始' : s.playing ? '画面已遮罩 · 只出声' : '已暂停 · 点按继续听'
+  const statusEl = $ref<HTMLElement>('player-status')
+  const statusText = s.err ? '播放被拦 · 点按画面开始' : s.playing ? '播放中' : '已暂停'
+  if (statusEl && statusEl.textContent !== statusText) statusEl.textContent = statusText
+  const maskBtn = $ref<HTMLButtonElement>('mask-edit-btn')
+  if (maskBtn) maskBtn.hidden = s.course.media.kind !== 'video' || !videoEl || videoEl.videoWidth <= 0
+  const ppUse = $ref<HTMLElement>('pp-use') as unknown as SVGUseElement | null
+  if (ppUse) ppUse.setAttribute('href', s.playing ? '/icons.svg#i-pause' : '/icons.svg#i-play')
   $ref<HTMLElement>('chip-seg').textContent = `第 ${s.seg.index + 1} 句${partTag(s.seg)} · 听写中`
   $ref<HTMLElement>('unfold-btn').hidden = !host!.querySelector('.session')!.classList.contains('folded')
 }
@@ -834,6 +937,7 @@ function loadSeg(seg: SegmentRow): void {
   host!.dataset.state = 'default'
   renderAll()
   player.play()
+  applyRegionMask()
 }
 
 // ---------- 事件（onclick 属性赋值：路由重入不叠加监听器） ----------
@@ -865,8 +969,11 @@ function onClick(ev: MouseEvent): void {
   const idx = t.dataset.rew !== undefined ? Number(t.dataset.rew) : -1
   if (idx >= 0) return cloze?.goto(idx) // 槽位点击仅 cloze 模式存在（free-text 无 data-rew 元素）
   switch (t.dataset.act) {
+    case 'mask-edit': return openMaskEditor()
     case 'fold': {
       host!.querySelector('.session')!.classList.toggle('folded')
+      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(applyRegionMask)
+      else applyRegionMask()
       patchChrome()
       return
     }
@@ -927,7 +1034,7 @@ function onClick(ev: MouseEvent): void {
  *  点中红槽（goto→focus）才能恢复（U8 可点选性回归修复）。只保焦点，不改任何行为。 */
 function onPointerDown(ev: PointerEvent): void {
   const t = ev.target as HTMLElement | null
-  if (t?.closest('[data-nofocus], .input-card, .mask')) ev.preventDefault()
+  if (t?.closest('[data-nofocus], .input-card, .mask, .mask-editor')) ev.preventDefault()
 }
 
 // ---------- 入口 ----------
@@ -939,9 +1046,11 @@ export const dictationView: View = (root, params) => {
     dead = true // 先判死再 destroy：destroy→halt→emit→patchChrome 不再打已卸载的 chrome（U8 回归修复）
     for (const off of offPlayer.splice(0)) off()
     if (offSettings) offSettings() // 设置面板广播解绑（同 offPlayer 口径）
+    cleanupMask()
     player.destroy()
   }, { once: true })
   dead = false
+  cleanupMask() // 重入兜底：dictation→dictation 直跳时旧 once 监听不杀伤新屏，残留监听在此摘掉
   for (const off of offPlayer.splice(0)) off() // 重入兜底：清掉上一挂载可能残留的事件监听
   if (offSettings) offSettings()
   s.course = null
@@ -1031,7 +1140,15 @@ export const dictationView: View = (root, params) => {
     mountInput(s.settings.normRules) // B3：按 settings.defaultMode 分派 cloze/free-text 到同一宿主
     root.onclick = onClick
     root.onpointerdown = onPointerDown
-    player.attach($ref<HTMLElement>('card')) // <video> 挂进 .player-card（压在遮罩层下，css 实现补充）
+    videoEl = player.attach($ref<HTMLElement>('card')) // <video> 挂进 .player-card（压在遮罩层下，css 实现补充）
+    if (videoEl) {
+      videoEl.addEventListener('loadedmetadata', onVideoMeta)
+      videoEl.addEventListener('resize', applyRegionMask)
+    }
+    if (typeof ResizeObserver !== 'undefined' && $ref<HTMLElement>('card')) {
+      maskRO = new ResizeObserver(() => applyRegionMask())
+      maskRO.observe($ref<HTMLElement>('card')!)
+    }
     loadSeg(seg)
   })()
 }

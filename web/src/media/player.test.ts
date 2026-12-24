@@ -4,7 +4,7 @@
  * 这里只测从 player.ts 导出的纯判定：变速合法域、时钟文案、区间规整。
  */
 import { describe, expect, it } from 'vitest'
-import { MIN_RANGE_MS, clampRate, fmtClock, normalizeRange } from './player'
+import { MIN_RANGE_MS, clampRate, fmtClock, needsSeek, normalizeRange, shouldPauseSync } from './player'
 
 describe('clampRate（变速合法域 0.5–2.0）', () => {
   it('界内原样返回', () => {
@@ -65,5 +65,55 @@ describe('normalizeRange（区间规整）', () => {
 
   it('毫秒值取整', () => {
     expect(normalizeRange(1000.6, 2500.4)).toEqual({ startMs: 1001, endMs: 2500 })
+  })
+})
+
+describe('shouldPauseSync（外部 pause 是否同步成「已暂停」态）', () => {
+  const base = { wantPlay: true, advancing: false, phase: 'playing' as const, paused: true }
+
+  it('用户/系统外部暂停（本想播、非推进、非气口、媒体确实停了）→ true', () => {
+    expect(shouldPauseSync(base)).toBe(true)
+  })
+
+  it('内部 advance 主动 pause（advancing=true）→ false（不算用户暂停）', () => {
+    expect(shouldPauseSync({ ...base, advancing: true })).toBe(false)
+  })
+
+  it('句尾气口期（phase=gap）pause 晚到 → false（否则气口被误判成手动暂停）', () => {
+    expect(shouldPauseSync({ ...base, phase: 'gap' })).toBe(false)
+  })
+
+  it('本就不想播（wantPlay=false）→ false', () => {
+    expect(shouldPauseSync({ ...base, wantPlay: false })).toBe(false)
+  })
+
+  it('过期 pause 事件（媒体其实没停 paused=false）→ false', () => {
+    expect(shouldPauseSync({ ...base, paused: false })).toBe(false)
+  })
+})
+
+describe('needsSeek（播放头是否落在区间外）', () => {
+  const start = 1000
+  const end = 4000
+
+  it('pos=start → false（句头不用回）', () => {
+    expect(needsSeek(start, start, end)).toBe(false)
+  })
+
+  it('pos=start-2 → true（越过 1ms 容差，需回句头）', () => {
+    expect(needsSeek(start - 2, start, end)).toBe(true)
+  })
+
+  it('pos=end-1 → true（已到句尾，需回句头）', () => {
+    expect(needsSeek(end - 1, start, end)).toBe(true)
+  })
+
+  it('pos=区间中段 → false', () => {
+    expect(needsSeek(2500, start, end)).toBe(false)
+  })
+
+  it('endMs=Infinity：pos>=Infinity 恒 false（不因到尾回跳）；句头之前仍 true', () => {
+    expect(needsSeek(10_000, start, Number.POSITIVE_INFINITY)).toBe(false)
+    expect(needsSeek(start - 2, start, Number.POSITIVE_INFINITY)).toBe(true)
   })
 })

@@ -77,6 +77,9 @@
 .summary { display: flex; gap: 8px; flex-wrap: wrap; }
 .summary .chip { min-height: 32px; }
 
+/* 遮挡区行（ready 态）：状态 chip + 设置/调整/清除按钮 */
+.mask-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
 .out-row { display: flex; gap: var(--sp-3); align-items: stretch; flex-wrap: wrap; }
 .out {
   flex: 1; min-width: 280px;
@@ -118,8 +121,9 @@
 /* #view 是块级容器：包一层纵向 flex 让 .flow 的 flex:1/grid 生效（设计稿直接在 body flex 里） */
 .flow-host { display: flex; flex-direction: column; min-height: 100%; }
 
-/* 真实 <video> 预览（设计稿此区位是页面 mock 画面） */
-.player .screen video { display: block; width: 100%; max-height: 240px; border-radius: var(--r-s); background: #000; }
+/* 真实 <video> 预览（设计稿此区位是页面 mock 画面）。
+   object-fit:contain 是遮挡区编辑器 contain 内容区坐标映射的前提，勿改。 */
+.player .screen video { display: block; width: 100%; max-height: 240px; border-radius: var(--r-s); background: #000; object-fit: contain; }
 .player .screen .pick-row { display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap; margin-top: 10px; }
 
 /* 未选文件/已选待命态（设计稿只有 parsing/done 两态） */
