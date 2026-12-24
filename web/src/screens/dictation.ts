@@ -12,16 +12,17 @@
  * B3 · 双模式分派（D9，口径按用户澄清修订）：settings.defaultMode（'cloze' | 'free-text'，
  * 默认整句）决定输入宿主（slots-host）里实例化 ClozeInput（既有逐词即时判分，零改动）还是
  * FreeTextSlotsInput（本文件内实现）：**槽位输入 + 整句一次性评分** ——
- *  ① 填空复用逐词槽位交互（空格/回车显式交词前进、空词跳过、退格回改；输入只镜像缓冲，
+ *  ① 填空复用逐词槽位交互（空格显式交词前进/空词跳过、回车直接判分、退格回改；输入只镜像缓冲，
  *     绝不自动跳词），但不判对错、不锁槽、不变红绿（无 hintLevel 参与，H2/H3/看一眼入口隐藏 →
  *     hintsUsed 恒 0）；
  *  ② 全部槽填完自动检查，或随时点「检查」（data-act="check"）：各槽已填文本 join 后复用
  *     core/free-text.judgeFreeTextAttempt（DP 对齐答案）整句评分一次 + free-text-view 的
  *     alignOpsHtml 标色（错词显示正确拼写）；
- *  ③ 检查后「下一句」（data-act="next-seg"）→ 既有 saveAttempt 落库（mode='free-text'、
+ *  ③ 检查后「下一句」（data-act="next-seg"，或检查态下空格/回车）→ 既有 saveAttempt 落库（mode='free-text'、
  *     wordAttempts=检查结果契约、hintLevel=0 → statusAfterAttempt/firstTryPass 口径不变），
  *     前进下一句；末句（其后无非终态句）走既有 verdict 跳转（整课复盘口径不变）；
- *  ④「重写」（data-act="rewrite"）= 回到可编辑状态重填本句（定位首个未过槽，可只改错词）。
+ *  ④「重写」（data-act="rewrite"，或检查态下退格）= 回到可编辑状态重填本句（定位首个未过槽，可只改错词）。
+ *     当前键位随会话态显示在 .shortcut-bar（shortcutHintsHtml 四态文案；cloze 模式隐藏）。
  * 模式只经设置面板切换（SETTINGS_EVENT 即时重建，当前句 index 不丢）。B2 的 FreeTextInput
  * 单文本框组件本批不接入（文件保留；其口径 = 单输入框整句文本，与本批槽位口径不同）。
  */
@@ -102,9 +103,10 @@ const allFilled = (): boolean => cloze !== null && cloze.state.cur < 0
 const $ref = <T extends HTMLElement>(name: string): T => barQuery(name, host) as T
 
 // ---------- B3 · 整句评分模式（free-text = 槽位输入 + 整句一次性评分） ----------
-// 口径（用户澄清）：保留逐词填空的槽位交互（空格/回车显式交词前进、空词跳过、退格回改；
-// 输入过程只镜像缓冲、绝不自动跳词），但填空过程不判对错、不锁槽、不变红绿；全部槽填完或点
-// 「检查」后才整句评分一次（judgeFreeTextAttempt DP 对齐 + alignOpsHtml 标色）。
+// 口径（用户澄清）：保留逐词填空的槽位交互（空格显式交词前进/空词跳过、回车直接判分、退格回改；
+// 输入过程只镜像缓冲、绝不自动跳词），但填空过程不判对错、不锁槽、不变红绿；空格 = 交当前词
+// 前进（末词/剩余槽全跳过 → 自动整句检查），回车 = 直接「检查」（judgeFreeTextAttempt DP 对齐
+// + alignOpsHtml 标色）；检查后空格/回车 = 下一句、退格 = 重写。
 // cloze 逐词即时判分流程不受影响。
 
 /** 整句评分模式的槽位会话态（load 重置；检查锁定；重写解锁回改，texts 保留可只改错词） */
@@ -237,12 +239,42 @@ export interface FreeSlotsCallbacks {
   onChange(): void
   /** 检查完成 → 屏层亮「下一句」（落库载荷 = result，B3 doNext 直接取用） */
   onChecked(result: FreeTextJudge): void
+  /**
+   * 检查完成后空格/回车 → 屏层前进下一句（mountInput 接 doNext：其 submitted 守卫防连按重复落库）。
+   * 可选只为类型兼容既有直接构造组件的宿主/测试（不接 = 检查态空格/回车 no-op）；屏层必接。
+   */
+  onNext?(): void
+}
+
+/** 输入框 aria-label 文案（随键位同步：初始/重写后 vs 检查后） */
+const FTX_ARIA_EDITING = '逐词填空（整句评分）：空格下一词，回车判分，退格回上一词'
+const FTX_ARIA_CHECKED = '已检查 · 空格/回车下一句，退格重写'
+
+/**
+ * 快捷键提示条 HTML（纯函数，按会话态四态换文案；patchChrome 仅在 innerHTML 变化时写入）：
+ * - 已检查：空格/回车 → 下一句，⌫ → 重写；
+ * - 填空中且当前槽之后没有其它未填未跳过的槽（这次空格会触发整句判分）：空格/回车 → 判分，⌫ → 回上一词；
+ * - 填空中且后面还有槽：空格 → 下一词，回车 → 判分，⌫ → 回上一词；
+ * - 全跳过锁输入（cur<0 未检查）：仅 ⌫ → 回上一词。
+ * 每组 `<span class="sc-item">` 包裹（键帽 + 动作名排版见 dictation.css .shortcut-bar）。
+ */
+export function shortcutHintsHtml(s: FreeSlotsState): string {
+  const item = (...inner: string[]): string => `<span class="sc-item">${inner.join('')}</span>`
+  const kbd = (k: string): string => `<kbd>${k}</kbd>`
+  const act = (label: string): string => `<b>${label}</b>`
+  if (s.checked) return item(kbd('空格'), kbd('回车'), act('下一句')) + item(kbd('⌫'), act('重写'))
+  if (s.cur < 0) return item(kbd('⌫'), act('回上一词'))
+  const lastOpen = !s.slots.some((_, j) => j > s.cur && s.texts[j] === '' && !s.skipped[j])
+  return lastOpen
+    ? item(kbd('空格'), kbd('回车'), act('判分')) + item(kbd('⌫'), act('回上一词'))
+    : item(kbd('空格'), act('下一词')) + item(kbd('回车'), act('判分')) + item(kbd('⌫'), act('回上一词'))
 }
 
 /**
  * 整句评分模式的槽位输入壳：DOM 结构与键位照 ClozeInput（隐藏输入框 + 槽区自绘，监听全挂
  * 自持节点，宿主覆盖即消亡），判分时机不同 —— 交词只前进（freeAutoAdvanceCount 仅用于显式
- * 交词的跨槽判据），检查才整句评分。composition 门禁照 ClozeInput :231-235 / RK17。
+ * 交词的跨槽判据），检查才整句评分；检查后键位切换为 空格/回车=下一句、退格=重写。
+ * composition 门禁照 ClozeInput :231-235 / RK17。
  */
 export class FreeTextSlotsInput {
   private s: FreeSlotsState = emptyFreeSlots()
@@ -266,9 +298,25 @@ export class FreeTextSlotsInput {
 
   private readonly onKey = (ev: KeyboardEvent): void => {
     if (this.composing || ev.isComposing) return
-    if (ev.key === ' ' || ev.code === 'Space' || ev.keyCode === 32 || ev.key === 'Spacebar' || ev.key === 'Enter') {
-      ev.preventDefault() // 空格/回车 = 交当前槽（只前进不判分）；全部槽填完 → 自动整句检查
+    const space = ev.key === ' ' || ev.code === 'Space' || ev.keyCode === 32 || ev.key === 'Spacebar'
+    const enter = ev.key === 'Enter'
+    if (this.s.checked) {
+      // 判分完成：输入已 readOnly，键位只做导航 —— 空格/回车 = 下一句（屏层 doNext），退格 = 重写；其它键忽略
+      if (space || enter) {
+        ev.preventDefault()
+        this.cb.onNext?.()
+      } else if (ev.key === 'Backspace') {
+        ev.preventDefault()
+        this.rewrite()
+      }
+      return
+    }
+    if (space) {
+      ev.preventDefault() // 交当前词 / 空词跳过并前进（只前进不判分）；末词或剩余槽全跳过 → cur<0 自动整句检查
       this.submit()
+    } else if (enter) {
+      ev.preventDefault() // 直接判分：半截缓冲一并提交；无任何内容时 check 早退（no-op）
+      this.check()
     } else if (ev.key === 'Backspace' && this.inputEl.value === '') {
       ev.preventDefault()
       if (retreatFreeSlot(this.s)) {
@@ -335,7 +383,7 @@ export class FreeTextSlotsInput {
     this.rules = rules
     this.cb = cb
     host.innerHTML = `
-      <input class="slot-input" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-label="逐词填空（整句评分）：空格或回车跳下一词，填完自动检查">
+      <input class="slot-input" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-label="${FTX_ARIA_EDITING}">
       <div data-ref="slots"></div>
       <div class="ftx-diff" data-ref="ftx-diff" aria-live="polite"></div>`
     this.inputEl = host.querySelector('.slot-input') as HTMLInputElement
@@ -414,7 +462,7 @@ export class FreeTextSlotsInput {
     this.s.typing = ''
     this.inputEl.value = ''
     this.inputEl.readOnly = true // 锁定：readOnly 保焦点保复制（同 ClozeInput syncInput 口径）
-    this.inputEl.setAttribute('aria-label', '已检查 · 点「重写」回改或「下一句」前进')
+    this.inputEl.setAttribute('aria-label', FTX_ARIA_CHECKED)
     this.render()
     this.cb.onChange()
     this.cb.onChecked(result)
@@ -433,7 +481,7 @@ export class FreeTextSlotsInput {
     if (target >= 0) gotoFreeSlot(this.s, target)
     this.inputEl.value = this.s.typing
     this.inputEl.readOnly = false
-    this.inputEl.setAttribute('aria-label', '逐词填空（整句评分）：空格或回车跳下一词，填完自动检查')
+    this.inputEl.setAttribute('aria-label', FTX_ARIA_EDITING)
     this.render()
     this.focus()
     this.cb.onChange()
@@ -495,6 +543,7 @@ function mountInput(rules: NormRules): void {
     ftx = new FreeTextSlotsInput($ref<HTMLElement>('slots-host'), rules, {
       onChange: onFreeChange,
       onChecked: onFreeChecked,
+      onNext: () => void doNext(), // 检查态空格/回车 = 下一句（doNext 自带 submitted 守卫，连按不重复落库）
     })
   } else {
     ftx = null
@@ -541,6 +590,7 @@ function patchChrome(): void {
   const legend = $ref<HTMLElement>('cloze-legend')
   const bar = $ref<HTMLElement>('confirm-bar')
   const nextBtn = $ref<HTMLButtonElement>('next-btn')
+  const shortcutBar = $ref<HTMLElement>('shortcut-bar')
   const tbtn = (act: string): HTMLButtonElement | null =>
     host!.querySelector<HTMLButtonElement>(`[data-act="${act}"]`)
   if (ft) {
@@ -553,6 +603,11 @@ function patchChrome(): void {
     bar.style.display = 'none'
     for (const b of [tbtn('submit'), tbtn('h2'), tbtn('h3'), tbtn('peek')]) if (b) b.hidden = true
     const st = ftx!.state
+    // 快捷键提示条：按会话态换文案；仅 innerHTML 变化才写 DOM（播放器 state 事件高频重绘，
+    // 原样重写会触发 aria-live 重复播报）
+    const hintsHtml = shortcutHintsHtml(st)
+    if (shortcutBar.innerHTML !== hintsHtml) shortcutBar.innerHTML = hintsHtml
+    shortcutBar.hidden = false
     const checkBtn = $ref<HTMLButtonElement>('check-btn')
     checkBtn.hidden = false
     checkBtn.disabled = st.checked || !freeSlotsHasContent(st)
@@ -564,6 +619,7 @@ function patchChrome(): void {
       : `已填 ${filledCount}/${st.slots.length} 词 · 空格跳词 · 填完自动检查`
   } else {
     nextBtn.hidden = true
+    shortcutBar.hidden = true // cloze 逐词模式键位不变，提示条不展示
     $ref<HTMLButtonElement>('check-btn').hidden = true
     $ref<HTMLButtonElement>('rewrite-btn').hidden = true
     for (const b of [tbtn('submit'), tbtn('h2'), tbtn('h3'), tbtn('peek')]) if (b) b.hidden = false

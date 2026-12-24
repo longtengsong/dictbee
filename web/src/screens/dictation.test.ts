@@ -9,7 +9,9 @@
  *
  * B3 · 双模式分派与整句流程（free-text = 槽位输入 + 整句一次性评分，口径按用户澄清）：
  * - defaultMode 分派 ClozeInput（逐词即时判分，零改动）| FreeTextSlotsInput（本文件内组件）；
- * - 填空不判分（空格/回车交词，输入不自动跳词），全部槽填完自动检查或点「检查」整句评分；
+ * - 填空不判分（空格交词/跳过、回车直接判分，输入不自动跳词），全部槽填完自动检查或点「检查」整句评分；
+ * - 检查态空格/回车 = 下一句（屏层 doNext 落库前进）、退格 = 重写（回改首个未过槽）；
+ * - shortcutHintsHtml 四态提示条随会话态换文案（cloze 模式隐藏）；
  * - 「下一句」走既有 saveAttempt（mode='free-text'、hintLevel 恒 0）前进，末句 verdict；
  * - onSettings 切模式即时重建输入组件，当前句 index 不丢；
  * - FreeTextSlotsInput 纯模型（commit/retreat/goto/judge/finals）与组件桩单测另节覆盖。
@@ -196,6 +198,13 @@ function stubHost(): { el: HTMLElement; ref: (name: string) => StubEl } {
   return { el, ref }
 }
 
+/** 解析快捷键提示条 HTML 为「键帽组 → 动作名」（行为级断言，不钉 span/class 排版细节） */
+const hintPairs = (html: string): Array<[string[], string]> =>
+  [...html.matchAll(/<span class="sc-item">(.*?)<\/span>/g)].map((item) => [
+    [...item[1].matchAll(/<kbd>(.*?)<\/kbd>/g)].map((k) => k[1]),
+    /<b>(.*?)<\/b>/.exec(item[1])?.[1] ?? '',
+  ])
+
 /** window 桩：dictation 用 window.addEventListener 挂 SETTINGS_EVENT，捕获以便测试内广播；
  *  另补 hashchange 的裸全局 addEventListener（node 环境无此全局，挂载路径会调用，吞掉即可） */
 const winListeners = new Map<string, Array<(ev: unknown) => void>>()
@@ -354,12 +363,12 @@ describe('听写页 · B3 双模式分派与整句流程（free-text = 槽位输
     ;(h.el.onclick as (ev: unknown) => void)({ target: node })
   }
 
-  /** 驱动整句模式输入：写一个词 → input 只镜像缓冲，再显式回车交词前进（不判分） */
+  /** 驱动整句模式输入：写一个词 → input 只镜像缓冲，再显式空格交词前进（不判分；末词 → 自动检查） */
   function typeWord(h: ReturnType<typeof stubHost>, word: string): void {
     const input = h.ref('ftx-input')
     input.value = word
     input.fire('input')
-    input.fire('keydown', { key: 'Enter' })
+    input.fire('keydown', { key: ' ' })
   }
   /** 空格交当前缓冲（含空 = 跳过） */
   function pressSpace(h: ReturnType<typeof stubHost>): void {
@@ -378,6 +387,7 @@ describe('听写页 · B3 双模式分派与整句流程（free-text = 槽位输
     expect(h.ref('check-btn').disabled).toBe(true) // 无内容禁用
     expect(h.ref('rewrite-btn').hidden).toBe(true) // 未检查无「重写」
     expect(h.ref('next-btn').hidden).toBe(true) // 未检查无「下一句」（收口门：无死口）
+    expect(h.ref('shortcut-bar').hidden).toBe(false) // 整句模式提示条展示（四态文案见专测）
   })
 
   it('模式分派：defaultMode=cloze → ClozeInput 入驻宿主、整句三钮恒 hidden（逐词流程零改动）', async () => {
@@ -389,11 +399,12 @@ describe('听写页 · B3 双模式分派与整句流程（free-text = 槽位输
     expect(h.ref('act:submit').hidden).toBe(false) // 「交卷判定」保持
     expect(h.ref('act:h2').hidden).toBe(false)
     expect(h.ref('cloze-legend').style.display).toBe('') // 逐词图例保持
+    expect(h.ref('shortcut-bar').hidden).toBe(true) // cloze 逐词模式键位不变，提示条隐藏
   })
 
   it('填空不判分：逐词输入后槽区中性展示（无红绿无锁定），全部槽填完自动整句检查', async () => {
     const h = await mountN({ defaultMode: 'free-text' })
-    typeWord(h, 'Where') // 显式回车交词
+    typeWord(h, 'Where') // 显式空格交词
     typeWord(h, 'is')
     typeWord(h, 'the')
     expect(h.ref('ftx-slots').innerHTML).toContain('data-rew="0" role="button">where</span>') // 已填词中性展示（显式交词存归一化 token，与 cloze 展示口径一致）
@@ -412,7 +423,7 @@ describe('听写页 · B3 双模式分派与整句流程（free-text = 槽位输
     expect(h.ref('status-chip').textContent).toBe('未通过 · 1 处（错 1 · 漏 0 · 多 0）')
   })
 
-  it('整句模式输入达槽宽也不自动跳词：只显式回车才交词前进', async () => {
+  it('整句模式输入达槽宽也不自动跳词：只显式空格才交词前进', async () => {
     const h = await mountN({ defaultMode: 'free-text' })
     const input = h.ref('ftx-input')
     input.value = 'Where'
@@ -420,17 +431,17 @@ describe('听写页 · B3 双模式分派与整句流程（free-text = 槽位输
     expect(h.ref('ftx-slots').innerHTML).toContain('slot-cur" data-cur="0"')
     expect(h.ref('ftx-slots').innerHTML).toContain('typing">Where</span>')
     expect(input.value).toBe('Where')
-    input.fire('keydown', { key: 'Enter' }) // 显式交词 → 前进到下一槽并清空输入框
+    input.fire('keydown', { key: ' ' }) // 显式交词 → 前进到下一槽并清空输入框
     expect(h.ref('ftx-slots').innerHTML).toContain('slot-cur" data-cur="1"')
     expect(input.value).toBe('')
   })
 
-  it('整句模式短词/错词回车也按 1 槽提交前进（freeAutoAdvanceCount=0 强制 1）', async () => {
+  it('整句模式短词/错词空格也按 1 槽提交前进（freeAutoAdvanceCount=0 强制 1）', async () => {
     const h = await mountN({ defaultMode: 'free-text' })
     const input = h.ref('ftx-input')
     input.value = 'g' // 第 0 槽宽 5，未达槽宽 → n=0
     input.fire('input')
-    input.fire('keydown', { key: 'Enter' })
+    input.fire('keydown', { key: ' ' })
     expect(h.ref('ftx-slots').innerHTML).toContain('data-rew="0" role="button">g</span>')
     expect(h.ref('ftx-slots').innerHTML).toContain('slot-cur" data-cur="1"')
     expect(input.value).toBe('')
@@ -479,7 +490,7 @@ describe('听写页 · B3 双模式分派与整句流程（free-text = 槽位输
 
   it('「检查」按钮可随时整句评分：含未填/跳过槽（记 missed）也可检查；未检查时 next-seg 不落库不前进', async () => {
     const h = await mountN({ defaultMode: 'free-text' })
-    typeWord(h, 'Where') // 显式回车交词
+    typeWord(h, 'Where') // 显式空格交词
     pressSpace(h) // 第一次空格 = 明确跳过当前槽（D4 语义，检查时 missed）
     expect(h.ref('ftx-slots').innerHTML).toContain('跳过')
     expect(h.ref('ftx-slots').innerHTML).toContain('slot-cur" data-cur="2"')
@@ -621,6 +632,97 @@ describe('听写页 · B3 双模式分派与整句流程（free-text = 槽位输
     expect(h.ref('next-btn').hidden).toBe(false) // 检查后出现
     expect(h.ref('status-chip').textContent).toBe('通过 · 逐词全对')
   })
+
+  it('回车中途直接判分：半句回车 → 检查锁定、下一句/重写揭示、半截缓冲入槽', async () => {
+    const h = await mountN({ defaultMode: 'free-text' })
+    typeWord(h, 'Where')
+    typeWord(h, 'is')
+    const input = h.ref('ftx-input')
+    input.value = 'the'
+    input.fire('input') // 半截缓冲只镜像，不交词
+    input.fire('keydown', { key: 'Enter' }) // 中途回车 = 直接判分
+    expect(h.ref('next-btn').hidden).toBe(false)
+    expect(h.ref('rewrite-btn').hidden).toBe(false)
+    expect(h.ref('check-btn').disabled).toBe(true)
+    expect(h.ref('ftx-input').readOnly).toBe(true)
+    expect(h.ref('status-chip').textContent).toBe('未通过 · 1 处（错 0 · 漏 1 · 多 0）')
+    expect(h.ref('ftx-slots').innerHTML).toContain('slot-ok">the</span>') // 半截缓冲 'the' 已入第 3 槽（未丢）
+    expect(input.value).toBe('')
+    clickAct(h, { act: 'next-seg' })
+    await flush()
+    const expected = judgeFreeTextAttempt('Where is the', 'Where is the bee?')
+    expect(repo.saveAttempt).toHaveBeenCalledWith(
+      expect.objectContaining({ mode: 'free-text', passed: false, wordAttempts: expected.wordAttempts }),
+    )
+  })
+
+  it('空内容回车 = no-op：不检查、不锁输入、下一句仍收起', async () => {
+    const h = await mountN({ defaultMode: 'free-text' })
+    h.ref('ftx-input').fire('keydown', { key: 'Enter' })
+    expect(h.ref('next-btn').hidden).toBe(true)
+    expect(h.ref('rewrite-btn').hidden).toBe(true)
+    expect(h.ref('check-btn').disabled).toBe(true)
+    expect(h.ref('ftx-input').readOnly).toBe(false)
+  })
+
+  it('检查态空格 = 下一句：走 doNext 落库（mode=free-text、hintLevel 恒 0）并前进下一句', async () => {
+    const h = await mountN({ defaultMode: 'free-text' })
+    for (const w of ['Where', 'is', 'the', 'bee']) typeWord(h, w) // 末槽空格 → 自动检查
+    expect(h.ref('next-btn').hidden).toBe(false)
+    h.ref('ftx-input').fire('keydown', { key: ' ' }) // 检查态空格 = 下一句
+    await flush()
+    expect(repo.saveAttempt).toHaveBeenCalledTimes(1)
+    expect(repo.saveAttempt).toHaveBeenCalledWith(
+      expect.objectContaining({ segmentId: 'set-1-s0', mode: 'free-text', passed: true, hintLevel: 0 }),
+    )
+    expect(lastPlayer(playerMod).load).toHaveBeenLastCalledWith(expect.anything(), 4000, 8000) // 前进第 2 句
+  })
+
+  it('检查态回车 = 下一句：末句走既有 verdict 跳转', async () => {
+    const loc = { hash: '' }
+    vi.stubGlobal('location', loc)
+    const segs = segs2()
+    segs[0] = { ...segs[0], status: 'passed' } // 第 1 句已终态 → 第 2 句为末句
+    const h = await mountN({ defaultMode: 'free-text' }, segs, segs[1])
+    for (const w of ['The', 'bee', 'is', 'here']) typeWord(h, w) // 末槽空格 → 自动检查
+    h.ref('ftx-input').fire('keydown', { key: 'Enter' }) // 检查态回车 = 下一句
+    await flush()
+    expect(repo.saveAttempt).toHaveBeenCalledWith(
+      expect.objectContaining({ segmentId: 'set-1-s1', mode: 'free-text', passed: true, hintLevel: 0 }),
+    )
+    expect(loc.hash).toMatch(/^#\/verdict\/set-1\/set-1-s1%231$/)
+  })
+
+  it('检查态退格 = 重写：解锁回改、下一句/重写收起、首个未过槽词退回缓冲', async () => {
+    const h = await mountN({ defaultMode: 'free-text' })
+    for (const w of ['Where', 'zz', 'the', 'bex']) typeWord(h, w) // 末槽空格 → 自动检查（2 错）
+    expect(h.ref('next-btn').hidden).toBe(false)
+    h.ref('ftx-input').fire('keydown', { key: 'Backspace' }) // 检查态退格 = 重写
+    expect(h.ref('ftx-input').readOnly).toBe(false)
+    expect(h.ref('ftx-input').value).toBe('zz') // 首个未过槽（第 1 槽 wrong）词退回缓冲
+    expect(h.ref('next-btn').hidden).toBe(true)
+    expect(h.ref('rewrite-btn').hidden).toBe(true)
+    expect(h.ref('check-btn').disabled).toBe(false)
+    expect(h.ref('status-chip').textContent).toBe('已填 3/4 词 · 空格跳词 · 填完自动检查') // 回到填空态
+  })
+
+  it('屏层快捷键提示条：随会话态换四态文案；cloze 模式恒 hidden', async () => {
+    const h = await mountN({ defaultMode: 'free-text' })
+    const bar = h.ref('shortcut-bar')
+    expect(bar.hidden).toBe(false)
+    expect(hintPairs(bar.innerHTML)).toEqual([[['空格'], '下一词'], [['回车'], '判分'], [['⌫'], '回上一词']])
+    for (const w of ['Where', 'is', 'the']) typeWord(h, w)
+    expect(hintPairs(bar.innerHTML)).toEqual([[['空格', '回车'], '判分'], [['⌫'], '回上一词']]) // 末槽：这次空格会判分
+    typeWord(h, 'bee') // 末槽空格 → 自动检查
+    expect(hintPairs(bar.innerHTML)).toEqual([[['空格', '回车'], '下一句'], [['⌫'], '重写']])
+    h.ref('ftx-input').fire('keydown', { key: 'Backspace' }) // 检查态退格 → 重写
+    expect(hintPairs(bar.innerHTML)).toEqual([[['空格', '回车'], '判分'], [['⌫'], '回上一词']]) // 回编辑态（其余槽已填）
+    // cloze 模式：提示条整体隐藏
+    for (const fn of winListeners.get(settingsView.SETTINGS_EVENT) ?? []) {
+      fn({ detail: settingsRec({ defaultMode: 'cloze' }) })
+    }
+    expect(h.ref('shortcut-bar').hidden).toBe(true)
+  })
 })
 
 // ---------------------------------------------------------------------------
@@ -750,7 +852,7 @@ describe('B3 · FreeTextSlotsInput 会话模型（填空不判分，检查整句
     for (const w of ['Where', 'is', 'the', 'bex']) {
       input.value = w
       input.fire('input') // 输入只镜像，不交词
-      input.fire('keydown', { key: 'Enter' }) // 显式交词；末槽填完自动检查
+      input.fire('keydown', { key: ' ' }) // 显式空格交词；末槽填完自动检查
     }
     expect(checked).toHaveLength(1)
     expect(input.readOnly).toBe(true) // 检查后锁定
@@ -761,7 +863,7 @@ describe('B3 · FreeTextSlotsInput 会话模型（填空不判分，检查整句
     expect(input.attrs['aria-label']).not.toContain('已检查')
     input.value = 'bee'
     input.fire('input') // 输入只镜像
-    input.fire('keydown', { key: 'Enter' }) // 改对 → 末槽交词后自动再检查
+    input.fire('keydown', { key: ' ' }) // 改对 → 末槽空格交词后自动再检查
     expect(checked).toHaveLength(2)
     expect((checked[1] as { passed: boolean }).passed).toBe(true)
     c.destroy()
@@ -785,7 +887,7 @@ describe('B3 · FreeTextSlotsInput 会话模型（填空不判分，检查整句
     c.load('Where is the bee?')
     input.value = 'Where xyz'
     input.fire('input')
-    input.fire('keydown', { key: 'Enter' })
+    input.fire('keydown', { key: ' ' }) // 显式空格交词（跨槽判据）
     expect(c.state.texts[0]).toBe('Where')
     expect(c.state.typing).toBe('xyz')
     expect(input.value).toBe('xyz')
@@ -810,13 +912,13 @@ describe('B3 · FreeTextSlotsInput 会话模型（填空不判分，检查整句
     c.load("Don't stop.")
     input.value = "don't"
     input.fire('input') // 输入只镜像，不交词
-    input.fire('keydown', { key: 'Enter' }) // A：归一化 tokens [do, not] 与答案前缀逐槽吻合 → 一次跨两槽
+    input.fire('keydown', { key: ' ' }) // A：归一化 tokens [do, not] 与答案前缀逐槽吻合 → 一次跨两槽
     expect(slots.innerHTML).toContain('>do</span>')
     expect(slots.innerHTML).toContain('>not</span>')
     expect(slots.innerHTML).toContain('slot-cur" data-cur="2') // 光标到第 3 槽
     input.value = 'stop'
     input.fire('input') // 输入只镜像
-    input.fire('keydown', { key: 'Enter' }) // 填完 → 自动整句检查
+    input.fire('keydown', { key: ' ' }) // 填完 → 自动整句检查
     expect(checked).toHaveLength(1)
     expect(checked[0].passed).toBe(true) // join 'do not stop' 与答案同管道对齐全对
     c.destroy()
@@ -853,5 +955,163 @@ describe('B3 · FreeTextSlotsInput 会话模型（填空不判分，检查整句
     expect(checked[0].passed).toBe(false)
     expect(diff.innerHTML).toContain('w-miss') // 3 个跳过槽按 missed 计入
     c.destroy()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// B3 · 整句模式键位契约（空格交词/跳过前进、回车直接判分、检查态空格/回车=下一句、退格=重写）
+// 组件级用真实 FreeTextSlotsInput + 桩输入框事件驱动；onNext 桩钉检查态导航分派。
+// ---------------------------------------------------------------------------
+
+describe('B3 · 整句模式键位（空格交词 / 回车判分 / 检查态导航）', () => {
+  type FtxKit = {
+    c: import('./dictation').FreeTextSlotsInput
+    input: StubEl
+    diff: StubEl
+    events: { checked: Array<{ passed: boolean }>; changes: number; next: number }
+  }
+
+  const mkFtx = async (): Promise<FtxKit> => {
+    const { FreeTextSlotsInput } = await import('./dictation')
+    const host = mkEl()
+    const input = mkEl()
+    const slots = mkEl()
+    const diff = mkEl()
+    host.querySelector = (sel: string): unknown =>
+      sel === '.slot-input' ? input : sel === '[data-ref="slots"]' ? slots : sel === '[data-ref="ftx-diff"]' ? diff : null
+    const events = { checked: [] as Array<{ passed: boolean }>, changes: 0, next: 0 }
+    const c = new FreeTextSlotsInput(host as unknown as HTMLElement, resolveRules(), {
+      onChange: () => {
+        events.changes++
+      },
+      onChecked: (r) => events.checked.push(r as { passed: boolean }),
+      onNext: () => {
+        events.next++
+      },
+    })
+    c.load('Where is the bee?')
+    return { c, input, diff, events }
+  }
+
+  /** 空格 = 交当前词/跳过前进（末词或剩余槽全跳过 → 自动整句检查） */
+  const space = (t: FtxKit, word: string): void => {
+    t.input.value = word
+    t.input.fire('input') // 输入只镜像缓冲
+    t.input.fire('keydown', { key: ' ' })
+  }
+  /** 回车 = 直接判分（半截缓冲一并提交） */
+  const enter = (t: FtxKit, word: string): void => {
+    t.input.value = word
+    t.input.fire('input')
+    t.input.fire('keydown', { key: 'Enter' })
+  }
+
+  it('回车 = 直接判分：半句缓冲一并入槽、检查锁定、onChecked 恰好一次', async () => {
+    const t = await mkFtx()
+    space(t, 'Where')
+    enter(t, 'is') // 中途回车 → 半句直接判分
+    expect(t.c.state.checked).toBe(true)
+    expect(t.c.state.texts.slice(0, 2)).toEqual(['where', 'is']) // 半截缓冲已入槽（归一化 token）
+    expect(t.c.state.result?.missedCount).toBe(2) // the/bee 未填 → missed
+    expect(t.events.checked).toHaveLength(1)
+    expect(t.input.readOnly).toBe(true)
+    expect(t.input.attrs['aria-label']).toBe('已检查 · 空格/回车下一句，退格重写')
+    expect(t.diff.innerHTML).toContain('w-miss')
+    t.c.destroy()
+  })
+
+  it('空内容回车 = no-op：不检查、不 onChecked、不锁输入（全跳过 cur<0 同样早退）', async () => {
+    const t = await mkFtx()
+    t.input.fire('keydown', { key: 'Enter' })
+    expect(t.c.state.checked).toBe(false)
+    expect(t.events.checked).toHaveLength(0)
+    expect(t.input.readOnly).toBe(false)
+    for (let i = 0; i < 4; i++) t.input.fire('keydown', { key: ' ' }) // 连续空格跳过 → cur=-1 锁输入
+    expect(t.c.state.cur).toBe(-1)
+    t.input.fire('keydown', { key: 'Enter' }) // 无任何内容 → check 早退
+    expect(t.events.checked).toHaveLength(0)
+    expect(t.c.state.checked).toBe(false)
+    t.c.destroy()
+  })
+
+  it('检查态空格/回车 = 下一句（onNext 各一次），不重复评分', async () => {
+    const t = await mkFtx()
+    for (const w of ['Where', 'is', 'the', 'bee']) space(t, w) // 末槽空格 → 自动检查
+    expect(t.c.state.checked).toBe(true)
+    expect(t.events.checked).toHaveLength(1)
+    t.input.fire('keydown', { key: ' ' })
+    t.input.fire('keydown', { key: 'Enter' })
+    expect(t.events.next).toBe(2) // 检查态导航键全走 onNext（屏层接 doNext）
+    expect(t.events.checked).toHaveLength(1) // 检查态不重复评分
+    expect(t.c.state.checked).toBe(true) // 组件不自行解锁（下一句/重写由屏层/退格驱动）
+    t.c.destroy()
+  })
+
+  it('检查态退格 = 重写：checked/result 清空、解锁、首个未过槽词退回缓冲', async () => {
+    const t = await mkFtx()
+    for (const w of ['Where', 'zz', 'the', 'bex']) space(t, w) // 自动检查（2 错）
+    expect(t.c.state.checked).toBe(true)
+    t.input.fire('keydown', { key: 'Backspace' })
+    expect(t.c.state.checked).toBe(false)
+    expect(t.c.state.result).toBe(null)
+    expect(t.c.state.cur).toBe(1) // 定位首个未过槽（第 1 槽 wrong）
+    expect(t.input.readOnly).toBe(false)
+    expect(t.input.value).toBe('zz') // 错词退回输入缓冲可改
+    expect(t.input.attrs['aria-label']).toBe('逐词填空（整句评分）：空格下一词，回车判分，退格回上一词')
+    expect(t.events.checked).toHaveLength(1) // 退格重写不触发评分
+    t.c.destroy()
+  })
+
+  it('检查态其它键忽略：不前进、不重写、不重复评分', async () => {
+    const t = await mkFtx()
+    for (const w of ['Where', 'is', 'the', 'bee']) space(t, w)
+    t.input.fire('keydown', { key: 'a' })
+    t.input.fire('keydown', { key: 'Tab' })
+    expect(t.events.next).toBe(0)
+    expect(t.c.state.checked).toBe(true)
+    expect(t.c.state.result?.passed).toBe(true)
+    t.c.destroy()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// B3 · shortcutHintsHtml 四态（纯函数：随会话态换键位文案）
+// ---------------------------------------------------------------------------
+
+describe('B3 · shortcutHintsHtml 四态（纯函数）', () => {
+  let m: typeof import('./dictation')
+  beforeAll(async () => {
+    m = await import('./dictation')
+  })
+
+  const session = (): import('./dictation').FreeSlotsState => m.newFreeSlotsSession('Where is the bee?')
+
+  it('已检查 → 空格/回车 = 下一句，⌫ = 重写', () => {
+    const s = session()
+    for (const w of ['Where', 'is', 'the', 'bee']) m.commitFreeSlot(s, w)
+    s.checked = true
+    expect(hintPairs(m.shortcutHintsHtml(s))).toEqual([[['空格', '回车'], '下一句'], [['⌫'], '重写']])
+  })
+
+  it('填空中且当前槽之后无其它未填未跳过槽（这次空格会判分）→ 空格/回车 = 判分', () => {
+    const s = session()
+    for (const w of ['Where', 'is', 'the']) m.commitFreeSlot(s, w) // cur=3，之后无槽
+    expect(hintPairs(m.shortcutHintsHtml(s))).toEqual([[['空格', '回车'], '判分'], [['⌫'], '回上一词']])
+  })
+
+  it('填空中且后面还有槽 → 空格 = 下一词、回车 = 判分、⌫ = 回上一词', () => {
+    const s = session() // cur=0
+    expect(hintPairs(m.shortcutHintsHtml(s))).toEqual([
+      [['空格'], '下一词'],
+      [['回车'], '判分'],
+      [['⌫'], '回上一词'],
+    ])
+  })
+
+  it('全跳过锁输入（cur<0 未检查）→ 仅 ⌫ = 回上一词', () => {
+    const s = session()
+    for (let i = 0; i < 4; i++) m.commitFreeSlot(s, '')
+    expect(s.cur).toBe(-1)
+    expect(hintPairs(m.shortcutHintsHtml(s))).toEqual([[['⌫'], '回上一词']])
   })
 })

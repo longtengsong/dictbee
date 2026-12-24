@@ -100,6 +100,8 @@ export function template(o: TemplateOpts): string {
         <span class="chip chip-honey" data-ref="hint-chip" hidden></span>
       </div>
       <div class="slots-wrap"><div data-ref="slots-host"></div></div>
+      <!-- B3 · 整句模式快捷键提示条（实现补充，设计稿无）：dictation.ts patchChrome 按会话态写入四态文案；cloze 模式恒 hidden -->
+      <div class="shortcut-bar" data-ref="shortcut-bar" role="status" aria-live="polite" hidden></div>
       <div class="slots-legend" data-ref="cloze-legend">
         <span class="chip"><span class="dot" style="background:var(--good)"></span>已提交 · 对</span>
         <span class="chip"><span class="dot" style="background:var(--bad)"></span>错 · 跳词不阻断 · 点槽重写</span>
