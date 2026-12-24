@@ -40,6 +40,16 @@
    - 是否有遗漏或风险
 6. **汇报**：向用户报告改了什么、测试结果、有无风险。**通过后才 git commit。**
 
+## 记忆库（dictbee-ledger-memory/）
+
+经验教训和关键决策记录在 `dictbee-ledger-memory/`（自有 dsh-ledger-memory 插件维护，格式固定勿改文件头）：
+
+- **派发前必查**：读 `dictbee-ledger-memory/LESSONS.md`，看有没有跟当前任务相关的教训（L<n>）或经验（E<n>）——尤其涉及 Vite 服务、CDP 自动化、IndexedDB 种子、npm 安装时
+- **踩坑必写**：总管遇到新坑 → 按固定格式追加到 LESSONS.md（教训 L<n>·根因·正解 或 经验 E<n>·出处·正解），编号递增不重用
+- **关键决策必写**：架构/接口/技术选型拍板 → 追加到 DECISIONS.md（`日期 | 决策 | 理由 | 备选`）
+- **触发词**：用户说「别再犯」「上次那个 bug」「为什么又错了」→ 先查 LESSONS.md 再回答
+- **不碰**：`_archive/` `_backup/` `_ledger-log/` `.dsh-ledger.json`（插件管理区）
+
 ## 回归基线
 
 任何产品代码改动后，总管必须跑（或派 verifier 跑）：
