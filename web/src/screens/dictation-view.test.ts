@@ -165,12 +165,12 @@ describe('听写页 · 顶栏件收编壳 app-bar（收尾批次 A 单顶栏统�
   })
 })
 
-describe('听写页 · freeSlotsHtml（B3 整句评分模式槽区：填空无红绿 / 检查后按槽标色）', () => {
-  it('填空中：当前槽打字位、已填词中性展示（无色彩类、可点回改 data-rew）', () => {
+describe('听写页 · freeSlotsHtml（B3 整句评分模式槽区：填空无红绿 / 检查后按槽标色；所有槽态带 --n 同一宽度公式）', () => {
+  it('填空中：当前槽打字位、已填词中性展示（无色彩类、可点回改 data-rew；属性顺序 class → data-rew → role → style）', () => {
     const html = freeSlotsHtml(fillView({ texts: ['Where', '', ''], cur: 1, typing: 'i' }) as never) as string
     expect(html).toContain('slot-cur')
     expect(html).toContain('typing">i</span>')
-    expect(html).toContain('<span class="slot" data-rew="0" role="button">Where</span>')
+    expect(html).toContain('<span class="slot" data-rew="0" role="button" style="--n:5">Where</span>') // 中性已填槽带 --n（min-width 同公式 → 交词前后宽度不变）
     expect(html).not.toContain('slot-ok')
     expect(html).not.toContain('slot-bad')
   })
@@ -184,18 +184,28 @@ describe('听写页 · freeSlotsHtml（B3 整句评分模式槽区：填空无�
     expect(html2).toContain('<span class="slot slot-cur" data-cur="2" style="--n:3">')
   })
 
-  it('填空中：跳过槽虚线（slot-miss + 跳过角标）、未到槽按词长占宽（slot--w --n）', () => {
+  it('填空中：跳过槽虚线（slot-miss + 跳过角标，带 --n）、未到槽按词长占宽（slot--w --n）', () => {
     const html = freeSlotsHtml(fillView({ texts: ['Where', '', ''], skipped: [false, true, false], cur: -1 }) as never) as string
-    expect(html).toContain('slot-miss')
-    expect(html).toContain('跳过')
-    expect(html).toContain('slot--w" style="--n:3')
+    expect(html).toContain('<span class="slot slot-miss" data-rew="1" role="button" style="--n:2"><i class="mark">跳过</i></span>')
+    expect(html).toContain('<span class="slot slot--w" style="--n:3"></span>')
   })
 
-  it('检查后：对绿 slot-ok / 错红 slot-bad 带正确拼写角标（slot.answer）/ 漏黄 slot-miss', () => {
+  it('检查后：对绿 slot-ok / 错红 slot-bad 带正确拼写角标（slot.answer）/ 漏黄 slot-miss（都带 --n）', () => {
     const finals: Array<SlotFinal | null> = ['correct', 'wrong', 'missed']
     const html = freeSlotsHtml(fillView({ texts: ['Whre', 'iz', ''], cur: -1, finals }) as never) as string
-    expect(html).toContain('slot-ok">Whre</span>')
-    expect(html).toContain('slot-bad" data-rew="1" role="button">iz<i class="mark">is</i>') // 错词 + 正确拼写
-    expect(html).toContain('slot-miss" data-rew="2" role="button"><i class="mark">漏</i>')
+    expect(html).toContain('<span class="slot slot-ok" style="--n:5">Whre</span>')
+    expect(html).toContain('<span class="slot slot-bad" data-rew="1" role="button" style="--n:2">iz<i class="mark">is</i></span>') // 错词 + 正确拼写
+    expect(html).toContain('<span class="slot slot-miss" data-rew="2" role="button" style="--n:3"><i class="mark">漏</i></span>')
+  })
+
+  it('所有槽态都带 --n（CSS min-width 公式全靠它；缺一个 = 该槽塌回 app.css 的 30px 基类宽）', () => {
+    const fill = freeSlotsHtml(fillView({ texts: ['Where', 'is', ''], skipped: [false, false, true], cur: -1 }) as never) as string
+    const checked = freeSlotsHtml(fillView({ texts: ['Where', 'iz', ''], cur: -1, finals: ['correct', 'wrong', 'missed'] }) as never) as string
+    const typing = freeSlotsHtml(fillView({ texts: ['Where', '', ''], cur: 1, typing: 'i' }) as never) as string
+    for (const html of [fill, checked, typing]) {
+      const tags = [...html.matchAll(/<span class="slot[^"]*"[^>]*>/g)].map((m) => m[0])
+      expect(tags.length).toBeGreaterThanOrEqual(3) // 每句 3 槽
+      for (const tag of tags) expect(tag, `槽缺 --n：${tag}`).toMatch(/ style="--n:\d+">$/)
+    }
   })
 })

@@ -121,29 +121,47 @@ describe('submitWord（空格交词判定：对绿/错红不阻断 D4/空词跳�
   })
 })
 
-describe('D3 回退重写', () => {
-  it('退格空槽回上一词：解锁、保留 missCount、旧词进 bad（重写删除线）；全填时退到最后一个', () => {
+describe('D3 回退重写（回退编辑态：旧词退回输入缓冲，不再删除线）', () => {
+  it('退格空槽回上一词：返回旧词（装进缓冲）、解锁、保留 missCount、bad 清空；全填时退到最后一个', () => {
     const s = S('she has')
     submitWord(s, 'she')
     submitWord(s, 'hase')
     expect(s.cur).toBe(-1)
-    expect(retreat(s)).toBe(true) // 全填也能退格回上一词
+    expect(retreat(s)).toBe('hase') // 全填也能退格回上一词；返回值 = 旧词（组件装进 inputEl.value）
     expect(s.cur).toBe(1)
-    expect(s.entries[1]).toMatchObject({ input: null, missCount: 1, bad: 'hase' })
+    // 旧词在缓冲里可改，不再是「未改对」删除线态：input 解锁、bad 清空、missCount 只进错词统计（D2）
+    expect(s.entries[1]).toMatchObject({ input: null, skipped: false, missCount: 1, bad: '' })
+    expect(visitedUnresolved(s)).toBe(0) // 回退中不算「已尝试未改对」（它就是当前打字位）
     expect(submitWord(s, 'has')).toBe('correct')
     expect(s.entries[1]).toMatchObject({ input: 'has', missCount: 1, bad: '' }) // D2：当场改对，missCount 只进错词统计
     expect(unresolvedCount(s)).toBe(0)
   })
 
-  it('首槽无路可退；rewrite 只对合法 index 生效', () => {
+  it('对词槽退回：返回对词、bad 保持空（旧实现会把对词记成 bad 删除线）；跳过槽退回 → 空缓冲', () => {
+    const s = S('she has gone')
+    submitWord(s, 'she') // 对
+    submitWord(s, '') // 整词交词后的首个空提交被吞（justFull，U8 回归修复）
+    submitWord(s, '') // 跳过 has
+    expect(s.cur).toBe(2)
+    expect(retreat(s)).toBe('') // 退到跳过槽：没有旧词 → 空缓冲（跳过标记撤掉，槽回到打字位）
+    expect(s.cur).toBe(1)
+    expect(s.entries[1]).toMatchObject({ input: null, skipped: false, bad: '' })
+    expect(retreat(s)).toBe('she') // 再退一格：对词整个退回缓冲
+    expect(s.cur).toBe(0)
+    expect(s.entries[0]).toMatchObject({ input: null, skipped: false, bad: '' }) // 对词退回不记 bad
+    expect(retreat(s)).toBeNull() // 到第 0 槽：无路可退
+  })
+
+  it('首槽无路可退 → null；rewrite 只对合法 index 生效（返回旧词 / 非法 index → null）', () => {
     const s = S('she has')
-    expect(retreat(s)).toBe(false)
+    expect(retreat(s)).toBeNull()
     submitWord(s, 'x')
     submitWord(s, 'y')
-    expect(rewrite(s, 0)).toBe(true)
+    expect(rewrite(s, 0)).toBe('x') // 点红槽回改：旧词 'x' 退回缓冲
     expect(s.cur).toBe(0)
-    expect(s.entries[0].input).toBeNull()
-    expect(rewrite(s, 9)).toBe(false)
+    expect(s.entries[0]).toMatchObject({ input: null, skipped: false, missCount: 1, bad: '' }) // missCount 保留、删除线态清掉
+    expect(rewrite(s, 9)).toBeNull()
+    expect(rewrite(s, -1)).toBeNull()
   })
 })
 
@@ -208,17 +226,20 @@ describe('未改错词定位与交卷口径（D2/D5/D6 共用）', () => {
   })
 })
 
-describe('slotsHtml（类名照抄设计稿）', () => {
-  it('当前槽打字+光标、红槽可点、空槽 --n 占宽', () => {
+describe('slotsHtml（类名照抄设计稿；所有槽态带 --n 走同一宽度公式）', () => {
+  it('当前槽打字+光标、对槽/红槽/空槽各带 --n；属性顺序 当前槽 class→data-cur→style，其它 class→data-rew→role→style', () => {
     const s = S('she has said already')
     submitWord(s, 'she')
     submitWord(s, 'hva')
     const html = slotsHtml(s, 'sa')
-    expect(html).toContain('class="slot slot-ok">she')
-    expect(html).toContain('slot slot-bad" data-rew="1" role="button">hva<i class="mark">✗ 未改对</i>')
-    expect(html).toContain('class="slot slot--w" style="--n:7"') // 空槽按词长占位
-    // 打字区 + 光标包在 .tw 内（槽内裁切层：超宽隐藏左侧、不出滚动条）
-    expect(html).toContain('<span class="tw"><span class="typing">sa</span><span class="caret"></span></span><i class="mark">进行中</i>')
+    // 对槽：class → style（--n = 槽宽，已填槽靠 css min-width 兜同一公式）
+    expect(html).toContain('<span class="slot slot-ok" style="--n:3">she</span>')
+    // 红槽：class → data-rew → role → style
+    expect(html).toContain('<span class="slot slot-bad" data-rew="1" role="button" style="--n:3">hva<i class="mark">✗ 未改对</i></span>')
+    // 当前槽：class → data-cur → style；打字区 + 光标包在 .tw 内（槽内裁切层：超宽隐藏左侧、不出滚动条）
+    expect(html).toContain('<span class="slot slot-cur" data-cur="2" style="--n:4"><span class="tw"><span class="typing">sa</span><span class="caret"></span></span><i class="mark">进行中</i></span>')
+    // 空槽：class → style（按词长占位）
+    expect(html).toContain('<span class="slot slot--w" style="--n:7"></span>')
   })
 
   it('当前槽固定宽：class 后紧跟 data-cur 与 style="--n:<槽宽>"（宽度只由词长决定，与 typing 内容无关 → 零重排）', () => {
@@ -231,36 +252,70 @@ describe('slotsHtml（类名照抄设计稿）', () => {
     expect(slotsHtml(s, 'saidxxxxxx')).toContain('<span class="slot slot-cur" data-cur="2" style="--n:4">')
     // 与空槽同一套 --n 占宽口径（当前槽 = 「正在填的空槽」，视觉宽度无跳变）
     expect(slotsHtml(s, '')).toContain('<span class="slot slot-cur" data-cur="2" style="--n:4">')
-    expect(slotsHtml(s, '')).toContain('class="slot slot--w" style="--n:7"')
+    expect(slotsHtml(s, '')).toContain('<span class="slot slot--w" style="--n:7"></span>')
   })
 
-  it('跳过槽 = 虚线 + 跳过标记；全填后无空槽无打字区', () => {
+  it('跳过槽 = 虚线 + 跳过标记（class → data-rew → role → style，带 --n）；全填后无空槽无打字区', () => {
     const s = S('she has')
     submitWord(s, 'she')
     submitWord(s, '') // 槽满交词后的尾随空格被吞（U8 回归修复）
     submitWord(s, '') // 跳过 has
     const html = slotsHtml(s, '')
-    expect(html).toContain('slot slot-miss" data-rew="1" role="button"><i class="mark">跳过</i>')
+    expect(html).toContain('<span class="slot slot-ok" style="--n:3">she</span>')
+    expect(html).toContain('<span class="slot slot-miss" data-rew="1" role="button" style="--n:3"><i class="mark">跳过</i></span>')
     expect(html).not.toContain('slot--w')
     expect(html).not.toContain('typing')
     expect(html).not.toContain('class="tw"') // 无当前槽 → 无裁切层
   })
 
-  it('重写中的红槽：旧词删除线 + 打字区', () => {
+  it('回改中的槽（rewrite / retreat 后）：当前槽恒 slot slot-cur，无 <s> 删除线、无 slot-bad；旧词在 .typing 缓冲里', () => {
     const s = S('she has')
     submitWord(s, 'hva')
-    rewrite(s, 0)
-    const html = slotsHtml(s, 's')
-    expect(html).toContain('slot slot-cur slot-bad')
-    expect(html).toContain('<span class="slot slot-cur slot-bad" data-cur="0" style="--n:3">')
-    // 旧词删除线也在 .tw 内（与打字区同层裁切，槽宽不变）
-    expect(html).toContain('<span class="tw"><s>hva</s><span class="typing">s</span><span class="caret"></span></span>')
+    const prev = rewrite(s, 0) // 点红槽回改：返回旧词（组件把它装进 inputEl.value 再 render）
+    expect(prev).toBe('hva')
+    const html = slotsHtml(s, prev ?? '') // render 以 inputEl.value 为 typing
+    expect(html).toContain('<span class="slot slot-cur" data-cur="0" style="--n:3">')
+    expect(html).not.toContain('<s>') // 旧词删除线取消
+    expect(html).not.toContain('slot-bad') // 当前槽不再叠红
+    expect(html).not.toContain('data-rew="0"') // 回到打字位，不再是可点红槽
+    expect(html).toContain('<span class="tw"><span class="typing">hva</span><span class="caret"></span></span><i class="mark">进行中</i></span>')
+    // 退格回改（retreat）同口径：当前槽只有 .typing 缓冲，无删除线
+    const s2 = S('she has')
+    submitWord(s2, 'she')
+    submitWord(s2, 'hase')
+    const prev2 = retreat(s2)
+    expect(prev2).toBe('hase')
+    const html2 = slotsHtml(s2, prev2 ?? '')
+    expect(html2).toContain('<span class="slot slot-cur" data-cur="1" style="--n:3"><span class="tw"><span class="typing">hase</span><span class="caret"></span></span><i class="mark">进行中</i></span>')
+    expect(html2).not.toContain('<s>')
+    expect(html2).not.toContain('slot-bad')
+  })
+
+  it('所有槽态都带 --n（CSS min-width 公式全靠它；缺一个 = 该槽塌回 app.css 的 30px 基类宽）', () => {
+    const s = S('she has gone') // 槽宽 3 / 3 / 4
+    submitWord(s, 'she') // 对
+    submitWord(s, 'hva') // 错
+    submitWord(s, '') // 整词交词后的首个空提交被吞（justFull）
+    submitWord(s, '') // 跳过
+    const full = slotsHtml(s, '')
+    expect(full).toContain('<span class="slot slot-ok" style="--n:3">')
+    expect(full).toContain('<span class="slot slot-bad" data-rew="1" role="button" style="--n:3">')
+    expect(full).toContain('<span class="slot slot-miss" data-rew="2" role="button" style="--n:4">')
+    const cur = slotsHtml(S('she has gone'), '')
+    expect(cur).toContain('<span class="slot slot-cur" data-cur="0" style="--n:3">')
+    expect(cur).toContain('<span class="slot slot--w" style="--n:3"></span>')
+    expect(cur).toContain('<span class="slot slot--w" style="--n:4"></span>')
+    for (const html of [full, cur]) {
+      const tags = [...html.matchAll(/<span class="slot[^"]*"[^>]*>/g)].map((m) => m[0])
+      expect(tags.length).toBeGreaterThanOrEqual(3)
+      for (const tag of tags) expect(tag, `槽缺 --n：${tag}`).toMatch(/ style="--n:\d+">$/)
+    }
   })
 
   it('H3 揭示的槽：绿锁定带 H3 标记', () => {
     const s = S('one')
     useH3(s)
-    expect(slotsHtml(s, '')).toContain('slot slot-ok">one<i class="mark">H3</i>')
+    expect(slotsHtml(s, '')).toContain('<span class="slot slot-ok" style="--n:3">one<i class="mark">H3</i></span>')
   })
 })
 
@@ -407,5 +462,145 @@ describe('scrollSlotTail（当前槽尾部可见：槽宽固定、超宽隐藏�
     input.fire('input') // 未达槽宽 → 只重绘槽区 → render 末尾 scrollSlotTail
     expect(slots.innerHTML).toContain('<span class="tw"><span class="typing">sh</span><span class="caret"></span></span>')
     expect(tw.scrollLeft).toBe(140)
+  })
+})
+
+/* ---- ClozeInput · 回退编辑态（退格回上一词 / 点槽回改 → 旧词真正进输入缓冲）----
+   桩口径同上：输入框 value 即组件的 typing 缓冲；浏览器侧「退格删一字 / 敲字追加」= value 变化 → input 事件镜像 */
+describe('ClozeInput · 回退编辑态（退格回上一词 / 点槽回改：旧词进 inputEl.value，退格删一字、追加、空格重交）', () => {
+  const mkCloze = (answer: string) => {
+    const input = stubEl()
+    const slots = { ...stubEl(), querySelector: (): unknown => null }
+    const host = {
+      innerHTML: '',
+      querySelector: (sel: string): unknown => (sel === '.slot-input' ? input : sel === '[data-ref="slots"]' ? slots : null),
+    }
+    const c = new ClozeInput(host as unknown as HTMLElement, resolveRules(), { onChange: () => {}, onComplete: () => {} })
+    c.load(answer)
+    /** 浏览器侧编辑落框（删一字 / 追加）：value 变化 → input 事件镜像进槽区 */
+    const edit = (value: string): void => {
+      input.value = value
+      input.fire('input')
+    }
+    const space = (): void => input.fire('keydown', { key: ' ' })
+    const backspace = (): void => input.fire('keydown', { key: 'Backspace' })
+    return { c, input, slots, edit, space, backspace }
+  }
+
+  it('退格回上一词（缓冲空）→ 旧词进 inputEl.value 并在 .typing 显示、无 <s>/slot-bad；退格删一字 / 追加只镜像；空格重交落 entries', () => {
+    const k = mkCloze('she finished') // 槽宽 3 / 8
+    k.edit('she')
+    k.space() // 槽 0 对
+    k.edit('finsh')
+    k.space() // 槽 1 错（5 < 8，显式交词）→ 全填 cur=-1
+    expect(k.c.state.cur).toBe(-1)
+    expect(k.c.state.entries[1]).toMatchObject({ input: 'finsh', bad: 'finsh', missCount: 1 })
+    k.backspace() // 缓冲空 → retreat（全填退到最后一个）
+    expect(k.input.value).toBe('finsh') // 旧词真正进缓冲（旧实现：value 仍空）
+    expect(k.input.readOnly).toBe(false)
+    expect(k.c.state.cur).toBe(1)
+    expect(k.c.state.entries[1]).toMatchObject({ input: null, skipped: false, missCount: 1, bad: '' })
+    expect(k.slots.innerHTML).toContain('<span class="slot slot-cur" data-cur="1" style="--n:8"><span class="tw"><span class="typing">finsh</span><span class="caret"></span></span><i class="mark">进行中</i></span>')
+    expect(k.slots.innerHTML).not.toContain('<s>')
+    expect(k.slots.innerHTML).not.toContain('slot-bad')
+    k.edit('fins') // 浏览器退格删一字 → input：只镜像缓冲（不交词）
+    expect(k.slots.innerHTML).toContain('<span class="typing">fins</span>')
+    expect(k.c.state.entries[1].input).toBeNull()
+    k.edit('finshe') // 敲字追加（6 < 8：不触发槽满自动交词）
+    expect(k.slots.innerHTML).toContain('<span class="typing">finshe</span>')
+    k.space() // 空格重交 → 落 entries[1]（仍错：missCount 再 +1，D2 只进错词统计）
+    expect(k.c.state.entries[1]).toMatchObject({ input: 'finshe', bad: 'finshe', missCount: 2 })
+    expect(k.c.state.cur).toBe(-1)
+    expect(k.input.value).toBe('')
+    expect(k.slots.innerHTML).toContain('<span class="slot slot-bad" data-rew="1" role="button" style="--n:8">finshe<i class="mark">✗ 未改对</i></span>')
+    expect(k.slots.innerHTML).not.toContain('slot-cur') // 全填 → 无打字位
+  })
+
+  it('回退后补到整词 = 槽宽 → 通道③自动交词判对（D2：改对 bad 清、missCount 只进统计）', () => {
+    const k = mkCloze('she finished')
+    k.edit('she')
+    k.space()
+    k.edit('finsh')
+    k.space() // 错
+    k.backspace() // 退回 'finsh'
+    expect(k.input.value).toBe('finsh')
+    k.edit('fins') // 退格删一字
+    k.edit('finished') // 追加到整词 = 槽宽 8 → 自动交词
+    expect(k.c.state.entries[1]).toMatchObject({ input: 'finished', bad: '', missCount: 1 })
+    expect(k.c.state.cur).toBe(-1)
+    expect(k.slots.innerHTML).toContain('<span class="slot slot-ok" style="--n:8">finished</span>')
+  })
+
+  it('点已填槽回改（goto）：旧词进 inputEl.value、槽回当前位无删除线、其它已填槽保留；非法 index no-op', () => {
+    const k = mkCloze('she has gone') // 槽宽 3 / 3 / 4
+    k.edit('she')
+    k.space() // 槽 0 对
+    k.edit('hva')
+    k.space() // 槽 1 错
+    expect(k.c.state.cur).toBe(2)
+    k.c.goto(0) // 点对词槽：对词退回缓冲（旧实现：清空缓冲 + 把对词记成删除线）
+    expect(k.input.value).toBe('she')
+    expect(k.c.state.cur).toBe(0)
+    expect(k.c.state.entries[0]).toMatchObject({ input: null, skipped: false, bad: '' })
+    expect(k.slots.innerHTML).toContain('<span class="slot slot-cur" data-cur="0" style="--n:3"><span class="tw"><span class="typing">she</span><span class="caret"></span></span><i class="mark">进行中</i></span>')
+    expect(k.slots.innerHTML).not.toContain('<s>')
+    expect(k.slots.innerHTML).not.toContain('slot-cur slot-bad')
+    expect(k.slots.innerHTML).toContain('<span class="slot slot-bad" data-rew="1" role="button" style="--n:3">hva<i class="mark">✗ 未改对</i></span>') // 其它已填槽原样
+    expect(k.slots.innerHTML).toContain('<span class="slot slot--w" style="--n:4"></span>')
+    k.edit('sh') // 退格删一字
+    k.edit('she') // 补回整词 = 槽宽 → 自动交词判对 → 跳到首个未填槽（槽 2）
+    expect(k.c.state.entries[0]).toMatchObject({ input: 'she', bad: '' })
+    expect(k.c.state.cur).toBe(2)
+    expect(k.input.value).toBe('')
+    k.c.goto(9) // 非法 index：no-op
+    expect(k.c.state.cur).toBe(2)
+    expect(k.input.value).toBe('')
+    k.c.goto(1) // 点错词槽：错词退回缓冲可改
+    expect(k.input.value).toBe('hva')
+    expect(k.c.state.cur).toBe(1)
+  })
+
+  it('回退装入超宽旧词后先 disarm：删字仍可编辑，缩回槽宽以下才重新自动交词', () => {
+    const k = mkCloze('has gone') // 槽宽 3 / 4
+    k.input.value = 'hassel'
+    k.input.fire('compositionend') // 显式复合结束交词 → 槽 0 错
+    expect(k.c.state.entries[0]).toMatchObject({ input: 'hassel', bad: 'hassel', missCount: 1 })
+    k.backspace() // 旧词 'hassel'（clean 后 6 ≥ 3）进缓冲 → 禁用通道③
+    expect(k.input.value).toBe('hassel')
+    expect(k.c.state.cur).toBe(0)
+    k.edit('hasse') // 删一字仍 ≥ 槽宽，但不得立刻自动交掉
+    expect(k.c.state.entries[0].input).toBeNull()
+    expect(k.c.state.cur).toBe(0)
+    expect(k.c.state.entries[0].missCount).toBe(1)
+    expect(k.slots.innerHTML).toContain('<span class="typing">hasse</span>')
+    k.edit('ha') // 缩回槽宽以下 → 重新武装通道③
+    expect(k.c.state.entries[0].input).toBeNull()
+    k.edit('has') // 增长到槽宽 → 正常自动交对
+    expect(k.c.state.entries[0]).toMatchObject({ input: 'has', bad: '', missCount: 1 })
+    expect(k.c.state.cur).toBe(1)
+    expect(k.input.value).toBe('')
+  })
+
+  it('回退到正确整词后先 disarm：追加超宽不误交，缩回再补满才自动交对', () => {
+    const k = mkCloze('quick has gone') // 槽宽 4 / 3 / 4
+    k.edit('quick') // 正确整词先交对
+    k.edit('has')
+    k.edit('gone') // 全句交对
+    expect(k.c.state.cur).toBe(-1)
+    k.backspace() // 退回 gone
+    k.edit('') // 浏览器逐字删除后缓冲为空，下一次 ⌫ 才继续回退
+    k.backspace() // 退回 has
+    k.edit('')
+    k.backspace() // 正确整词 quick 回缓冲 → 禁用通道③
+    expect(k.input.value).toBe('quick')
+    expect(k.c.state.cur).toBe(0)
+    k.edit('quickx') // 回退缓冲上追加仍 ≥ 槽宽，不得当作新错词自动交
+    expect(k.c.state.entries[0].input).toBeNull()
+    expect(k.c.state.cur).toBe(0)
+    k.edit('quic') // 缩回槽宽以下
+    expect(k.c.state.entries[0].input).toBeNull()
+    k.edit('quick') // 补回整词 → 正常自动交对
+    expect(k.c.state.entries[0]).toMatchObject({ input: 'quick', bad: '', missCount: 0 })
+    expect(k.c.state.cur).toBe(1)
   })
 })

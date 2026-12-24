@@ -411,11 +411,12 @@ describe('听写页 · B3 双模式分派与整句流程（free-text = 槽位输
     expect(h.ref('ftx-input').attrs['aria-label']).toBe('已检查 · 空格/回车下一句，退格重写') // 原「下一句」「重写」钮揭示
     expect(hintPairs(h.ref('shortcut-bar').innerHTML)).toEqual([[['空格', '回车'], '下一句'], [['⌫'], '重写']])
   }
-  /** 编辑态（替代旧「下一句」「重写」钮收起 + 「检查」可用）：输入可写 + 提示条仍是填空键位（无「下一句」）。
-   *  aria-label 不作判据：桩宿主不解析 innerHTML（初始文案只在模板串），且 load() 不重置 aria-label
-   *  （既有缺陷：下一句后 aria 仍停在「已检查」文案，见报告 Coverage Gaps） */
+  /** 编辑态（替代旧「下一句」「重写」钮收起 + 「检查」可用）：输入可写 + aria 回填空文案 + 提示条仍是填空键位（无「下一句」）。
+   *  aria 现在是判据：load() 重置 aria-label（旧实现下一句后 aria 停在「已检查」文案，已修）；
+   *  桩宿主不解析 innerHTML，初始文案只能经 setAttribute 落到 attrs 上 */
   const expectEditing = (h: ReturnType<typeof stubHost>): void => {
     expect(h.ref('ftx-input').readOnly).toBe(false)
+    expect(h.ref('ftx-input').attrs['aria-label']).toBe('逐词填空（整句评分）：空格下一词，回车判分，退格回上一词')
     const acts = hintPairs(h.ref('shortcut-bar').innerHTML).map((p) => p[1])
     expect(acts.length).toBeGreaterThan(0) // 提示条仍展示填空键位
     expect(acts).not.toContain('下一句')
@@ -427,6 +428,23 @@ describe('听写页 · B3 双模式分派与整句流程（free-text = 槽位输
   /** 检查态退格 = 重写（原「重写」钮 data-act=rewrite） */
   const rewriteByKey = (h: ReturnType<typeof stubHost>): void => {
     h.ref('ftx-input').fire('keydown', { key: 'Backspace' })
+  }
+  /** 编辑态缓冲空时退格 = 回上一词（回退编辑态：旧词进缓冲） */
+  const backspaceByKey = (h: ReturnType<typeof stubHost>): void => {
+    h.ref('ftx-input').fire('keydown', { key: 'Backspace' })
+  }
+  /** 浏览器侧编辑落框（退格删一字 / 敲字追加）：输入框 value 变化 → input 事件只镜像缓冲 */
+  const editBuffer = (h: ReturnType<typeof stubHost>, value: string): void => {
+    h.ref('ftx-input').value = value
+    h.ref('ftx-input').fire('input')
+  }
+  /** 点已填槽回改：FreeTextSlotsInput 把 click 委托挂在 slots-host 上（dictation.ts 根 onclick 的 data-rew 分支只认 cloze） */
+  function clickSlot(h: ReturnType<typeof stubHost>, index: number): void {
+    const node: Record<string, unknown> = {
+      getAttribute: (name: string) => (name === 'data-rew' ? String(index) : null),
+      closest: (sel: string) => (sel === '[data-rew]' ? node : null),
+    }
+    h.ref('slots-host').fire('click', { target: node })
   }
   /** 检查态空格 = 下一句（原「下一句」钮 data-act=next-seg → onKey → cb.onNext → doNext，落库+前进） */
   const nextBySpace = (h: ReturnType<typeof stubHost>): void => {
@@ -472,7 +490,7 @@ describe('听写页 · B3 双模式分派与整句流程（free-text = 槽位输
     typeWord(h, 'Where') // 显式空格交词
     typeWord(h, 'is')
     typeWord(h, 'the')
-    expect(h.ref('ftx-slots').innerHTML).toContain('data-rew="0" role="button">where</span>') // 已填词中性展示（显式交词存归一化 token，与 cloze 展示口径一致）
+    expect(h.ref('ftx-slots').innerHTML).toContain('data-rew="0" role="button" style="--n:5">where</span>') // 已填词中性展示（显式交词存归一化 token，与 cloze 展示口径一致；带 --n 走同一宽度公式）
     expect(h.ref('ftx-slots').innerHTML).not.toContain('slot-ok')
     expect(h.ref('ftx-slots').innerHTML).not.toContain('slot-bad')
     expectEditing(h) // 未检查：编辑态（原「下一句」钮不出现）
@@ -505,9 +523,75 @@ describe('听写页 · B3 双模式分派与整句流程（free-text = 槽位输
     input.value = 'g' // 第 0 槽宽 5，未达槽宽 → n=0
     input.fire('input')
     input.fire('keydown', { key: ' ' })
-    expect(h.ref('ftx-slots').innerHTML).toContain('data-rew="0" role="button">g</span>')
+    expect(h.ref('ftx-slots').innerHTML).toContain('data-rew="0" role="button" style="--n:5">g</span>')
     expect(h.ref('ftx-slots').innerHTML).toContain('slot-cur" data-cur="1"')
     expect(input.value).toBe('')
+  })
+
+  it('回退编辑态（整句·退格）：⌫ 回上一词 → 旧词真正进输入缓冲（inputEl.value 同步、.typing 显示）→ ⌫ 删一字 → 敲字追加 → 空格重交落 texts', async () => {
+    const h = await mountN({ defaultMode: 'free-text' })
+    const input = h.ref('ftx-input')
+    typeWord(h, 'Whre') // 第 0 槽错拼 → 显式空格交词
+    expect(h.ref('ftx-slots').innerHTML).toContain('data-rew="0" role="button" style="--n:5">whre</span>') // 槽内存归一化 token
+    expect(h.ref('ftx-slots').innerHTML).toContain('data-cur="1"')
+    expect(input.value).toBe('')
+    backspaceByKey(h) // 缓冲空 + 退格 = 回上一词（编辑态，不是检查态重写）
+    expect(input.value).toBe('whre') // 旧词（槽内 token）真正进缓冲（旧实现：value 仍空，再退格/敲字都作用在空缓冲上）
+    expect(h.ref('ftx-slots').innerHTML).toContain('<span class="slot slot-cur" data-cur="0" style="--n:5"><span class="tw"><span class="typing">whre</span><span class="caret"></span></span><i class="mark">进行中</i></span>')
+    expect(h.ref('ftx-slots').innerHTML).not.toContain('data-rew="0"') // 第 0 槽回到当前打字位，不再是可点已填槽
+    expectEditing(h)
+    editBuffer(h, 'whr') // 浏览器退格删一字 → 落框 input 只镜像
+    expect(h.ref('ftx-slots').innerHTML).toContain('<span class="typing">whr</span>')
+    expect(h.ref('ftx-slots').innerHTML).toContain('data-cur="0"') // 未交词不前进
+    editBuffer(h, 'where') // 敲字追加
+    expect(h.ref('ftx-slots').innerHTML).toContain('<span class="typing">where</span>')
+    pressSpace(h) // 空格重交 → 落 texts[0]（归一化 token），前进到第 1 槽
+    expect(h.ref('ftx-slots').innerHTML).toContain('data-rew="0" role="button" style="--n:5">where</span>')
+    expect(h.ref('ftx-slots').innerHTML).toContain('data-cur="1"')
+    expect(h.ref('ftx-slots').innerHTML).not.toContain('slot-cur" data-cur="0"')
+    expect(input.value).toBe('')
+    expect(h.ref('status-chip').textContent).toBe('已填 1/4 词 · 空格跳词 · 填完自动检查')
+  })
+
+  it('回退编辑态（整句·点槽）：点第 0 槽 → 旧词进缓冲、槽回当前位、其它已填槽保留 → ⌫ 删一字 → 追加 → 空格重交落 texts 并回到首个未填槽', async () => {
+    const h = await mountN({ defaultMode: 'free-text' })
+    const input = h.ref('ftx-input')
+    typeWord(h, 'Where')
+    typeWord(h, 'iz') // 第 1 槽错拼
+    expect(h.ref('ftx-slots').innerHTML).toContain('data-cur="2"')
+    clickSlot(h, 0) // 点已填的第 0 槽
+    expect(input.value).toBe('where') // 已填词（槽内 token）退回缓冲（旧实现：gotoFreeSlot 只改 state.typing，输入框仍空）
+    expect(h.ref('ftx-slots').innerHTML).toContain('<span class="slot slot-cur" data-cur="0" style="--n:5"><span class="tw"><span class="typing">where</span><span class="caret"></span></span><i class="mark">进行中</i></span>')
+    expect(h.ref('ftx-slots').innerHTML).toContain('data-rew="1" role="button" style="--n:2">iz</span>') // 其它已填槽原样
+    expect(h.ref('ftx-slots').innerHTML).toContain('<span class="slot slot--w" style="--n:3"></span>')
+    expect(h.ref('status-chip').textContent).toBe('已填 1/4 词 · 空格跳词 · 填完自动检查')
+    editBuffer(h, 'wher') // 退格删一字
+    editBuffer(h, 'where') // 追加
+    pressSpace(h) // 空格重交 → texts[0]，跳到首个未填槽（第 1 槽已填 → 第 2 槽）
+    expect(h.ref('ftx-slots').innerHTML).toContain('data-rew="0" role="button" style="--n:5">where</span>')
+    expect(h.ref('ftx-slots').innerHTML).toContain('data-cur="2"')
+    expect(input.value).toBe('')
+    expect(h.ref('status-chip').textContent).toBe('已填 2/4 词 · 空格跳词 · 填完自动检查')
+    // 再点另一个已填槽（第 2 槽 'th'）回改：同款旧词进缓冲、槽回当前位
+    editBuffer(h, 'th')
+    pressSpace(h) // 第 2 槽先交 'th'
+    expect(h.ref('ftx-slots').innerHTML).toContain('data-rew="2" role="button" style="--n:3">th</span>')
+    clickSlot(h, 2)
+    expect(input.value).toBe('th')
+    expect(h.ref('ftx-slots').innerHTML).toContain('data-cur="2"')
+  })
+
+  it('检查态 → 下一句 → load() 重置 aria：检查后 aria=「已检查」，新句载入回填空文案（旧实现停在「已检查」）', async () => {
+    const h = await mountN({ defaultMode: 'free-text' })
+    expect(h.ref('ftx-input').attrs['aria-label']).toBe('逐词填空（整句评分）：空格下一词，回车判分，退格回上一词')
+    typeWord(h, 'Where')
+    checkByKey(h) // 中途回车 = 判分 → 检查态
+    expectChecked(h) // aria=「已检查 · 空格/回车下一句，退格重写」
+    nextBySpace(h) // 下一句
+    await flush()
+    expectEditing(h) // 新句：readOnly 解锁 + aria 回填空文案 + 提示条回填空键位
+    expect(h.ref('ftx-input').value).toBe('')
+    expect(h.ref('ftx-slots').innerHTML).toContain('data-cur="0"') // 新句槽区重建、光标在第 0 槽
   })
 
   it('检查态空格→下一句落库参数：mode=free-text、wordAttempts=整句判定契约、hintLevel 恒 0，并前进下一句', async () => {
@@ -712,7 +796,7 @@ describe('听写页 · B3 双模式分派与整句流程（free-text = 槽位输
     input.fire('keydown', { key: 'Enter' }) // 中途回车 = 直接判分
     expectChecked(h) // 检查锁定 + 键位切到 空格/回车=下一句、⌫=重写（原「下一句」「重写」钮揭示 + 「检查」锁定）
     expect(h.ref('status-chip').textContent).toBe('未通过 · 1 处（错 0 · 漏 1 · 多 0）')
-    expect(h.ref('ftx-slots').innerHTML).toContain('slot-ok">the</span>') // 半截缓冲 'the' 已入第 3 槽（未丢）
+    expect(h.ref('ftx-slots').innerHTML).toContain('slot slot-ok" style="--n:3">the</span>') // 半截缓冲 'the' 已入第 3 槽（未丢）
     expect(input.value).toBe('')
     nextBySpace(h)
     await flush()
@@ -1186,6 +1270,20 @@ describe('B3 · 整句模式键位（空格交词 / 回车判分 / 检查态导�
     expect(t.input.value).toBe('zz') // 错词退回输入缓冲可改
     expect(t.input.attrs['aria-label']).toBe('逐词填空（整句评分）：空格下一词，回车判分，退格回上一词')
     expect(t.events.checked).toHaveLength(1) // 退格重写不触发评分
+    t.c.destroy()
+  })
+
+  it('load() 重置 aria：检查后 aria=「已检查」，载入下一句 → aria 回填空文案、readOnly 解锁、缓冲清空（旧实现 aria 停在「已检查」）', async () => {
+    const t = await mkFtx()
+    space(t, 'Where')
+    enter(t, 'is') // 中途回车 → 检查态
+    expect(t.input.readOnly).toBe(true)
+    expect(t.input.attrs['aria-label']).toBe('已检查 · 空格/回车下一句，退格重写')
+    t.c.load('The bee is here.') // 下一句载入
+    expect(t.input.attrs['aria-label']).toBe('逐词填空（整句评分）：空格下一词，回车判分，退格回上一词')
+    expect(t.input.readOnly).toBe(false)
+    expect(t.input.value).toBe('')
+    expect(t.c.state.cur).toBe(0)
     t.c.destroy()
   })
 

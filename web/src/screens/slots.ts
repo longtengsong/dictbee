@@ -14,7 +14,7 @@ import { buildSlots, countUnresolved, judgeSlot } from '../core/judge'
 import { normalize, resolveRules } from '../core/normalize'
 import type { NormRules, Slot, SlotEntry } from '../core/types'
 
-/** 单槽会话内记录：SlotEntry + 重写展示（bad=上次未改对的输入，重写时删除线）+ skipped（D4 跳过）+ revealed（H3 揭示标记） */
+/** 单槽会话内记录：SlotEntry + bad（已交且未改对的输入，红槽展示；回退/重写时清空，旧词退回输入缓冲）+ skipped（D4 跳过）+ revealed（H3 揭示标记） */
 export interface Entry extends SlotEntry {
   bad: string
   skipped: boolean
@@ -113,30 +113,36 @@ export function submitWord(s: SessionState, raw: string | null, rules?: Partial<
   return ok ? 'correct' : 'wrong'
 }
 
-/** 退格空槽回上一词（D3）：解锁上一槽重写（missCount/hintUsed 保留，旧词删除线展示）；全填时退到最后一个 */
-export function retreat(s: SessionState): boolean {
-  if (s.cur === 0) return false
+/**
+ * 退格空槽回上一词（D3）：上一词整个退回输入缓冲可改（missCount/hintUsed 保留；bad 清空，
+ * 不再删除线展示）；全填时退到最后一个。返回装进缓冲的旧词（跳过槽 = ''）供调用方同步
+ * inputEl.value（光标落在词尾：退格删一个字母、追加、空格重新交词）；第 0 槽/无槽 = null。
+ */
+export function retreat(s: SessionState): string | null {
+  if (s.cur === 0) return null
   const i = s.cur === -1 ? s.slots.length - 1 : s.cur - 1
-  if (i < 0) return false
+  if (i < 0) return null
   s.cur = i
   s.justFull = false // 回改后空格恢复「跳过」语义（用户此时是明确跳过）
   const e = s.entries[i]
-  e.bad = e.input ?? ''
+  const prev = e.input ?? ''
+  e.bad = ''
   e.input = null
   e.skipped = false
-  return true
+  return prev
 }
 
-/** 点击红槽/跳过槽重写（D3）：清空该槽等待重新交词 */
-export function rewrite(s: SessionState, index: number): boolean {
-  if (index < 0 || index >= s.slots.length) return false
+/** 点击红槽/跳过槽重写（D3）：该槽旧词退回输入缓冲可改（同 retreat 口径）；返回装进缓冲的旧词，非法 index = null */
+export function rewrite(s: SessionState, index: number): string | null {
+  if (index < 0 || index >= s.slots.length) return null
   const e = s.entries[index]
-  e.bad = e.input ?? ''
+  const prev = e.input ?? ''
+  e.bad = ''
   e.input = null
   e.skipped = false
   s.cur = index
   s.justFull = false
-  return true
+  return prev
 }
 
 /** H2 预填当前槽首字母（计 hintLevel=2）；无当前槽或已揭示 → false 不计次 */
@@ -178,25 +184,28 @@ export const firstUnresolved = (s: SessionState): number =>
   s.entries.findIndex((e) => e.bad !== '' || e.skipped)
 
 /**
- * 槽区 HTML（设计稿 .slots/.slot 类名照抄）：对绿/错红/跳过虚线/当前打字/空槽 --n 占宽。
- * 当前打字槽也带 --n（= 槽宽）并按固定宽渲染（css .dict-host .slot-cur）：槽宽不随 .typing
- * 文本增长，整行 flex 居中不再每敲一字重排；槽内 .tw 为 overflow:hidden 的 nowrap 块，
+ * 槽区 HTML（设计稿 .slots/.slot 类名照抄）：所有槽态（当前打字/空/跳过/错/对）统一带
+ * style="--n:<槽宽>"——宽度公式只在 css（.dict-host .slot / .slot--w / .slot-cur）按 --n 算一份，
+ * 同一个词从空槽 → 打字 → 交词（对/错/跳过）宽度全程不变，整句布局静止（用户决策：
+ * 「每个词的宽度留宽、居中展示，整句长度不来回变」）。
+ * 当前打字槽：class → data-cur → style 顺序固定；槽内 .tw 为 overflow:hidden 的 nowrap 块，
  * 超宽输入由 scrollSlotTail 把视图滚到尾部（隐藏左侧、光标贴右缘），不出滚动条。
+ * 回退/重写后的旧词在输入缓冲里（.typing），不再渲染删除线 <s> / slot-bad。
  */
 export function slotsHtml(s: SessionState, typing: string): string {
   return `<div class="slots">${s.slots
     .map((slot, i) => {
       const e = s.entries[i]
+      const w = ` style="--n:${slot.width}"`
       if (i === s.cur) {
-        const cls = e.bad ? 'slot slot-cur slot-bad' : 'slot slot-cur'
-        return `<span class="${cls}" data-cur="${i}" style="--n:${slot.width}"><span class="tw">${e.bad ? `<s>${esc(e.bad)}</s>` : ''}<span class="typing">${esc(typing)}</span><span class="caret"></span></span><i class="mark">进行中</i></span>`
+        return `<span class="slot slot-cur" data-cur="${i}"${w}><span class="tw"><span class="typing">${esc(typing)}</span><span class="caret"></span></span><i class="mark">进行中</i></span>`
       }
       if (e.input === null) {
-        if (e.skipped) return `<span class="slot slot-miss" data-rew="${i}" role="button"><i class="mark">跳过</i></span>`
-        return `<span class="slot slot--w" style="--n:${slot.width}"></span>`
+        if (e.skipped) return `<span class="slot slot-miss" data-rew="${i}" role="button"${w}><i class="mark">跳过</i></span>`
+        return `<span class="slot slot--w"${w}></span>`
       }
-      if (e.bad) return `<span class="slot slot-bad" data-rew="${i}" role="button">${esc(e.input)}<i class="mark">✗ 未改对</i></span>`
-      return `<span class="slot slot-ok">${esc(e.input)}${e.revealed ? '<i class="mark">H3</i>' : e.hintUsed ? '<i class="mark">H2</i>' : ''}</span>`
+      if (e.bad) return `<span class="slot slot-bad" data-rew="${i}" role="button"${w}>${esc(e.input)}<i class="mark">✗ 未改对</i></span>`
+      return `<span class="slot slot-ok"${w}>${esc(e.input)}${e.revealed ? '<i class="mark">H3</i>' : e.hintUsed ? '<i class="mark">H2</i>' : ''}</span>`
     })
     .join('')}</div>`
 }
@@ -225,6 +234,8 @@ export class ClozeInput {
   private rules: NormRules
   private cb: ClozeCallbacks
   private composing = false
+  /** true = 下一次 input 事件达到槽宽就自动交词；retreat/goto 装入 ≥ 槽宽的旧词时置 false，缓冲缩到 < 槽宽时重新置 true */
+  private autoSubmitArmed = true
   /**
    * 刚交词短窗口起点（performance.now()）：iOS Safari keydown preventDefault 偶发失效时，
    * 同一个空格会双发——keydown 已交词/跳过，随后空格字符落框产生一个 input 事件，
@@ -262,6 +273,7 @@ export class ClozeInput {
     this.s = newSession(answerText, this.rules)
     this.s.entries = this.s.slots.map(entry)
     this.composing = false
+    this.autoSubmitArmed = true
     this.inputEl.value = ''
     this.syncInput()
     this.render()
@@ -288,10 +300,12 @@ export class ClozeInput {
     }
   }
 
-  /** 回头改错（D3/D4）：跳到指定槽重写（点红槽/跳过槽、「回头改错（n）」共用） */
+  /** 回头改错（D3/D4）：跳到指定槽重写（点红槽/跳过槽、「回头改错（n）」共用）；旧词装进输入缓冲（光标在词尾） */
   goto(index: number): void {
-    if (!rewrite(this.s, index)) return
-    this.inputEl.value = ''
+    const prev = rewrite(this.s, index)
+    if (prev === null) return
+    this.inputEl.value = prev
+    this.autoSubmitArmed = !reachedSlotWidth(prev, this.s.slots[this.s.cur].width, this.rules)
     this.syncInput()
     this.render()
     this.cb.onChange()
@@ -339,7 +353,12 @@ export class ClozeInput {
       this.submit(this.inputEl.value)
     } else if (ev.key === 'Backspace' && this.inputEl.value === '') {
       ev.preventDefault()
-      if (retreat(this.s)) this.afterChange()
+      const prev = retreat(this.s)
+      if (prev !== null) {
+        this.inputEl.value = prev // 上一词真正进缓冲：再退格删一个字母、敲字追加、空格重新交词
+        this.autoSubmitArmed = !reachedSlotWidth(prev, this.s.slots[this.s.cur].width, this.rules)
+        this.afterChange()
+      }
     }
   }
 
@@ -362,9 +381,13 @@ export class ClozeInput {
       return
     }
     const i = this.s.cur
-    if (i >= 0 && reachedSlotWidth(v, this.s.slots[i].width, this.rules)) {
-      this.submit(v) // 通道③：槽满自动交词（判据与答案同管道，justFull 在 submitWord 内记账）
-      return
+    if (i >= 0) {
+      if (!this.autoSubmitArmed) {
+        if (!reachedSlotWidth(v, this.s.slots[i].width, this.rules)) this.autoSubmitArmed = true
+        this.render()
+        return
+      }
+      if (reachedSlotWidth(v, this.s.slots[i].width, this.rules)) { this.submit(v); return } // 通道③：槽满自动交词（判据与答案同管道，justFull 在 submitWord 内记账）
     }
     this.render() // 只重绘槽区，保住输入框焦点
   }
@@ -372,6 +395,7 @@ export class ClozeInput {
   private submit(raw: string): void {
     if (this.s.cur < 0) return
     this.lastSubmitAt = performance.now() // 交词窗口起点：交词/跳过/suppressed 都算（同一按键的落框回声要吞）
+    this.autoSubmitArmed = true // submit 清空缓冲；下一次缓冲重新增长到槽宽应正常自动交词
     if (submitWord(this.s, raw, this.rules) === 'suppressed') {
       // 槽满自动交词后的空提交（尾随空格/回车）：吞掉，不跳过下一槽（U8 回归修复）
       this.inputEl.value = ''

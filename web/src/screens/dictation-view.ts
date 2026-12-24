@@ -168,28 +168,32 @@ export interface FreeSlotsView {
 
 /**
  * 整句评分模式槽区（.slots/.slot 类名照抄复用）：
- * 填空中——当前槽打字位（slot-cur，带 --n 固定宽 + .tw 包裹，同 slots.ts slotsHtml 口径）、
+ * 所有槽态（当前打字/中性已填/跳过/空/检查后对绿·错红·漏黄）统一带 style="--n:<槽宽>"，
+ * 宽度公式只在 css 按 --n 算一份（同 slots.ts slotsHtml 口径）→ 同一个词从进入到交卷
+ * 布局全程静止（用户决策：「宽度留宽、居中展示，整句长度不来回变」）。
+ * 填空中——当前槽打字位（slot-cur，class → data-cur → style；.tw 包裹）、
  * 已填词中性展示（无红绿、可点回改）、跳过虚线、空槽按词长占宽；
  * 检查后——对绿（slot-ok）/错红带正确拼写角标（slot-bad + mark=答案词）/漏黄（slot-miss）；
- * 错漏槽带 data-rew 可点回改（重写定位 + 点槽直达共用）。
+ * 错漏槽带 data-rew 可点回改（重写定位 + 点槽直达共用）；其它槽属性顺序 class → data-rew → role → style。
  */
 export function freeSlotsHtml(v: FreeSlotsView): string {
   return `<div class="slots">${v.slots
     .map((slot, i) => {
       const text = v.texts[i] ?? ''
+      const w = ` style="--n:${slot.width}"`
       if (v.finals) {
         const f = v.finals[i] ?? null
-        if (f === 'correct') return `<span class="slot slot-ok">${esc(text)}</span>`
+        if (f === 'correct') return `<span class="slot slot-ok"${w}>${esc(text)}</span>`
         if (f === 'wrong')
-          return `<span class="slot slot-bad" data-rew="${i}" role="button">${esc(text)}<i class="mark">${esc(slot.answer)}</i></span>`
-        return `<span class="slot slot-miss" data-rew="${i}" role="button"><i class="mark">漏</i></span>`
+          return `<span class="slot slot-bad" data-rew="${i}" role="button"${w}>${esc(text)}<i class="mark">${esc(slot.answer)}</i></span>`
+        return `<span class="slot slot-miss" data-rew="${i}" role="button"${w}><i class="mark">漏</i></span>`
       }
       if (i === v.cur) {
-        return `<span class="slot slot-cur" data-cur="${i}" style="--n:${slot.width}"><span class="tw"><span class="typing">${esc(v.typing)}</span><span class="caret"></span></span><i class="mark">进行中</i></span>`
+        return `<span class="slot slot-cur" data-cur="${i}"${w}><span class="tw"><span class="typing">${esc(v.typing)}</span><span class="caret"></span></span><i class="mark">进行中</i></span>`
       }
-      if (text !== '') return `<span class="slot" data-rew="${i}" role="button">${esc(text)}</span>`
-      if (v.skipped[i]) return `<span class="slot slot-miss" data-rew="${i}" role="button"><i class="mark">跳过</i></span>`
-      return `<span class="slot slot--w" style="--n:${slot.width}"></span>`
+      if (text !== '') return `<span class="slot" data-rew="${i}" role="button"${w}>${esc(text)}</span>`
+      if (v.skipped[i]) return `<span class="slot slot-miss" data-rew="${i}" role="button"${w}><i class="mark">跳过</i></span>`
+      return `<span class="slot slot--w"${w}></span>`
     })
     .join('')}</div>`
 }

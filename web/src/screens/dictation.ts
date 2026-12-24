@@ -332,6 +332,7 @@ export class FreeTextSlotsInput {
       ev.preventDefault()
       if (retreatFreeSlot(this.s)) {
         this.inputEl.readOnly = false // F5：退回可填态即解锁（readOnly 只在全填/全跳过态维持）
+        this.inputEl.value = this.s.typing // 上一词真正进缓冲（光标在词尾）：退格删一个字母、敲字追加、空格重新交词
         this.afterChange()
       }
     }
@@ -381,6 +382,7 @@ export class FreeTextSlotsInput {
     if (!el) return
     if (gotoFreeSlot(this.s, Number(el.getAttribute('data-rew')))) {
       this.inputEl.readOnly = false // F5：回改即解锁（同退格口径）
+      this.inputEl.value = this.s.typing // 点槽回改同款：已填词装进缓冲（同退格口径）
       this.afterChange()
     }
   }
@@ -420,6 +422,7 @@ export class FreeTextSlotsInput {
     this.composing = false
     this.inputEl.value = ''
     this.inputEl.readOnly = false
+    this.inputEl.setAttribute('aria-label', FTX_ARIA_EDITING) // 上一句检查态把 aria-label 换成了「已检查」键位 → 新句重置回填空键位
     this.render()
     this.focus()
   }
