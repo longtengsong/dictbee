@@ -3,7 +3,7 @@
  * alignOpsHtml：AlignOp[] → diff 行 html，四类 op 复用 app.css 既有判定色
  * （.w-ok/.w-bad/.w-miss/.w-extra，app.css 词级 diff 段）：
  *  - match  → 原文绿章；
- *  - wrong  → 用户词红章 + 拼写提示「输入 → 正确词」（.w-fix 不吃 .w-bad 的删除线）；
+ *  - wrong  → 用户词红章 + 拼写提示「→ 正确词」（.w-fix 不吃 .w-bad 的删除线）；
  *  - miss   → 缺失词（答案词）高亮 + 「漏」角标；
  *  - extra  → 多余词划线 + 「多余」角标。
  * AlignOp 只带索引，token 文案由调用方回查（OpTokens），故渲染签名带第二参。
@@ -30,7 +30,7 @@ export function alignOpsHtml(ops: readonly AlignOp[], t: OpTokens): string {
         case 'wrong': {
           const bad = t.input[op.inputIdx] ?? ''
           const fix = t.answer[op.answerIdx] ?? ''
-          return `<span class="w w-bad" aria-label="错词 ${esc(bad)}，应为 ${esc(fix)}">${esc(bad)}<i class="w-fix">${esc(bad)} → ${esc(fix)}</i></span>`
+          return `<span class="w w-bad" aria-label="错词 ${esc(bad)}，应为 ${esc(fix)}">${esc(bad)}<i class="w-fix">→ ${esc(fix)}</i></span>`
         }
         case 'miss':
           return `<span class="w w-miss" aria-label="漏词 ${esc(t.answer[op.answerIdx] ?? '')}">${esc(t.answer[op.answerIdx] ?? '')}<i class="mark">漏</i></span>`

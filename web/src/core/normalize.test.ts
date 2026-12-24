@@ -15,6 +15,14 @@ describe('N1 Unicode 归形（常开）', () => {
     expect(normalize('Ｈｅｌｌｏ， ｗｏｒｌｄ！')).toBe('hello world')
     expect(normalize('Ｈｅｌｌｏ， ｗｏｒｌｄ！', { n7: false })).toBe('hello, world!')
   })
+
+  it('剥零宽/格式控制符（不可见且非 \\s）', () => {
+    const off = { n2: false, n6: false, n7: false, n8: false, n9: false }
+    expect(normalize('muse\u200bum', off)).toBe('museum')
+    expect(normalize('mus\u00adeum', off)).toBe('museum')
+    expect(normalize('\uFEFFmuseum\u200B', off)).toBe('museum')
+    expect(tokenize(normalize('museum\u200b go', off))).toEqual(['museum', 'go'])
+  })
 })
 
 describe('N2 弯引号/反引号 → 直引号', () => {

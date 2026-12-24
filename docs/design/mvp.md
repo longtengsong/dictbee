@@ -271,7 +271,7 @@ for 词 w in words:
 
 | 步 | 规则 | 等价 | 默认 | 实现 |
 |---|---|---|---|---|
-| N1 | Unicode 归形 | ﬁ→fi、全角→半角 | 常开 | `s.normalize('NFKC')` |
+| N1 | Unicode 归形 | ﬁ→fi、全角→半角；剥零宽/格式控制符（U+200B–U+200F、U+2060–U+2064、U+FEFF、U+00AD 等，不可见且非 \s，输入法/粘贴带入会让同词判错） | 常开 | `s.normalize('NFKC')` + `replace(FORMAT_CHARS, '')` |
 | N2 | 弯引号/反引号 | ' ' ` → '；" " → " | 开 | 正则 `/[\u2018\u2019\u02BB`]/g → "'"`，`/[\u201C\u201D]/g → '"'` |
 | N3 | 缩写展开·基本 | don't = do not；I'm = I am | 开 | 词边界替换表（`\bdon't\b → do not`），~25 条常量表：n't 系（don't/doesn't/didn't/isn't/aren't/wasn't/weren't/hasn't/haven't/hadn't/can't→cannot/won't/wouldn't/shouldn't/couldn't/mustn't）+ 's/'m/'re/'ve/'ll/'d 系（it's/that's/there's/what's/let's→let us/i'm/i've/i'll/i'd/you're…）。**N3 是字符串级替换，发生在分词前**（do not = 两个 token） |
 | N4 | 缩写展开·口语 | gonna = going to；wanna = want to | 关 | 同上，第二张表 |

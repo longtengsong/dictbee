@@ -87,6 +87,19 @@ describe('judgeFreeTextAttempt（检查一次出齐：ops + tokens + wordAttempt
     expect(r.ops.find((op) => op.kind === 'wrong')).toEqual({ kind: 'wrong', answerIdx: 2, inputIdx: 2 })
   })
 
+  it('零宽/软连字符不粘词：museum 同词判对，仅 go 错', () => {
+    const answer = 'Susu goes straight on to the museum.'
+    for (const input of [
+      'susu go straight on to the museum\u200b',
+      'susu go straight on to the mus\u00adeum',
+    ]) {
+      const r = judgeFreeTextAttempt(input, answer)
+      expect(r.passed).toBe(false)
+      expect(r.wrongCount).toBe(1)
+      expect(r.wordAttempts.at(-1)).toMatchObject({ final: 'correct', input: 'museum' })
+    }
+  })
+
   it('漏词：missed attempt input=空串，wordAttempts 仍覆盖全部答案槽且按 slotIndex 升序', () => {
     const r = judgeFreeTextAttempt('i love cat', 'I love the cat')
     expect(r.missedCount).toBe(1)

@@ -12,8 +12,9 @@
  * B3 · 双模式分派（D9，口径按用户澄清修订）：settings.defaultMode（'cloze' | 'free-text'，
  * 默认整句）决定输入宿主（slots-host）里实例化 ClozeInput（既有逐词即时判分，零改动）还是
  * FreeTextSlotsInput（本文件内实现）：**槽位输入 + 整句一次性评分** ——
- *  ① 填空复用逐词槽位交互（空格/回车交词前进、空词跳过、退格回改、槽满自动前进），但不判对错、
- *     不锁槽、不变红绿（无 hintLevel 参与，H2/H3/看一眼入口隐藏 → hintsUsed 恒 0）；
+ *  ① 填空复用逐词槽位交互（空格/回车显式交词前进、空词跳过、退格回改；输入只镜像缓冲，
+ *     绝不自动跳词），但不判对错、不锁槽、不变红绿（无 hintLevel 参与，H2/H3/看一眼入口隐藏 →
+ *     hintsUsed 恒 0）；
  *  ② 全部槽填完自动检查，或随时点「检查」（data-act="check"）：各槽已填文本 join 后复用
  *     core/free-text.judgeFreeTextAttempt（DP 对齐答案）整句评分一次 + free-text-view 的
  *     alignOpsHtml 标色（错词显示正确拼写）；
@@ -101,9 +102,10 @@ const allFilled = (): boolean => cloze !== null && cloze.state.cur < 0
 const $ref = <T extends HTMLElement>(name: string): T => barQuery(name, host) as T
 
 // ---------- B3 · 整句评分模式（free-text = 槽位输入 + 整句一次性评分） ----------
-// 口径（用户澄清）：保留逐词填空的槽位交互（空格/回车交词前进、空词跳过、退格回改、槽满
-// 自动前进），但填空过程不判对错、不锁槽、不变红绿；全部槽填完或点「检查」后才整句评分一次
-// （judgeFreeTextAttempt DP 对齐 + alignOpsHtml 标色）。cloze 逐词即时判分流程不受影响。
+// 口径（用户澄清）：保留逐词填空的槽位交互（空格/回车显式交词前进、空词跳过、退格回改；
+// 输入过程只镜像缓冲、绝不自动跳词），但填空过程不判对错、不锁槽、不变红绿；全部槽填完或点
+// 「检查」后才整句评分一次（judgeFreeTextAttempt DP 对齐 + alignOpsHtml 标色）。
+// cloze 逐词即时判分流程不受影响。
 
 /** 整句评分模式的槽位会话态（load 重置；检查锁定；重写解锁回改，texts 保留可只改错词） */
 export interface FreeSlotsState {
@@ -117,17 +119,12 @@ export interface FreeSlotsState {
   cur: number
   /** 当前槽输入缓冲（镜像 inputEl.value） */
   typing: string
-  /**
-   * 刚按槽宽交过词（cloze justFull 同口径，U8 回归修复移植）：紧随其后的一个空提交
-   * （尾随空格/回车）不再当作下一槽的跳过，再按一次才是真跳过。
-   */
-  justFull: boolean
   checked: boolean
   result: FreeTextJudge | null
 }
 
 const emptyFreeSlots = (): FreeSlotsState => ({
-  answerText: '', slots: [], texts: [], skipped: [], cur: -1, typing: '', justFull: false, checked: false, result: null,
+  answerText: '', slots: [], texts: [], skipped: [], cur: -1, typing: '', checked: false, result: null,
 })
 
 /** 建整句槽位会话（槽位 = 归一化答案 token，RK7，复用 core/judge.buildSlots） */
@@ -140,32 +137,24 @@ export function newFreeSlotsSession(answerText: string, rules?: Partial<NormRule
     skipped: slots.map(() => false),
     cur: slots.length > 0 ? 0 : -1,
     typing: '',
-    justFull: false,
     checked: false,
     result: null,
   }
 }
 
 /**
- * 交当前槽（free-text 口径）：raw 空 = 跳过（槽留空前进）；有词 → 只记原文前进，不判分不锁槽。
- * F1 移植 cloze justFull（slots.ts submitWord 同口径）：整词交满后的首个空提交吞掉不跳过（返回
- * 'suppressed'），再按一次才是真跳过。justFull 宽度判据走 F4 同管道（全规则归一化长度 vs 槽宽）。
+ * 交当前槽（free-text 口径）：raw 空 = 直接跳过（槽留空前进）；有词 → 只记原文前进，不判分不锁槽。
+ * 组件 submit 用它处理空缓冲；check 用它提交半截缓冲（显式交词的跨槽写入在组件内完成）。
  */
-export function commitFreeSlot(s: FreeSlotsState, raw: string, rules?: Partial<NormRules>): 'ok' | 'suppressed' {
+export function commitFreeSlot(s: FreeSlotsState, raw: string): 'ok' {
   if (s.checked || s.cur < 0) return 'ok'
   const i = s.cur
   const token = raw.trim()
   if (token === '') {
-    if (s.justFull) {
-      s.justFull = false
-      return 'suppressed'
-    }
     s.skipped[i] = true
-    s.justFull = false
   } else {
     s.texts[i] = token
     s.skipped[i] = false
-    s.justFull = normalize(token, resolveRules(rules)).trim().length >= s.slots[i].width
   }
   s.cur = s.texts.findIndex((t, j) => t === '' && !s.skipped[j]) // 首个未填且未跳过（cloze advance 同款）
   s.typing = ''
@@ -173,12 +162,14 @@ export function commitFreeSlot(s: FreeSlotsState, raw: string, rules?: Partial<N
 }
 
 /**
- * F4 · 槽宽自动前进判据（与判定同管道，全规则归一化；cloze 的 reachedSlotWidth 强制 N3/N4/N5
- * 关是为逐词槽模式定的 RK7 口径，整句模式判定走全规则管道，判据分裂会把缩写提前切槽判错漏）：
+ * F4 · 显式交词跨槽判据（空格/回车/compositionend 提交时调用；input 不再自动前进）。
+ * 与判定同管道，全规则归一化；cloze 的 reachedSlotWidth 强制 N3/N4/N5 关是为逐词槽模式定的
+ * RK7 口径，整句模式判定走全规则管道，判据分裂会把缩写提前切槽判错漏：
  *  A. buffer 归一化 tokens 与 slots[cur..] 答案前缀逐槽吻合 → 返回吻合槽数（缩写可一次跨槽，
  *     如 N3 开启输入 don't → [do, not] 吻合两槽）；
  *  B. 无前缀吻合但同管道归一化长度 ≥ 当前槽宽 → 返回 1（错词也前进，不阻断，cloze 槽宽口径
  *     的同管道近似）。
+ * 返回 0（短词/错词）时由 submit 强制按 1 槽提交，判分交给检查阶段。
  */
 export function freeAutoAdvanceCount(s: FreeSlotsState, rules?: Partial<NormRules>): number {
   if (s.checked || s.cur < 0 || s.typing.trim() === '') return 0
@@ -198,7 +189,6 @@ export function retreatFreeSlot(s: FreeSlotsState): boolean {
   if (i < 0) return false
   s.cur = i
   s.skipped[i] = false
-  s.justFull = false // 回改后空格恢复「跳过」语义（cloze retreat 同口径）
   s.typing = s.texts[i]
   s.texts[i] = ''
   return true
@@ -209,7 +199,6 @@ export function gotoFreeSlot(s: FreeSlotsState, index: number): boolean {
   if (s.checked || index < 0 || index >= s.slots.length) return false
   s.cur = index
   s.skipped[index] = false
-  s.justFull = false // cloze rewrite 同口径
   s.typing = s.texts[index]
   s.texts[index] = ''
   return true
@@ -252,8 +241,8 @@ export interface FreeSlotsCallbacks {
 
 /**
  * 整句评分模式的槽位输入壳：DOM 结构与键位照 ClozeInput（隐藏输入框 + 槽区自绘，监听全挂
- * 自持节点，宿主覆盖即消亡），判分时机不同 —— 交词只前进（cleanToken 仅用于槽宽自动前进的
- * 判据），检查才整句评分。composition 门禁照 ClozeInput :231-235 / RK17。
+ * 自持节点，宿主覆盖即消亡），判分时机不同 —— 交词只前进（freeAutoAdvanceCount 仅用于显式
+ * 交词的跨槽判据），检查才整句评分。composition 门禁照 ClozeInput :231-235 / RK17。
  */
 export class FreeTextSlotsInput {
   private s: FreeSlotsState = emptyFreeSlots()
@@ -296,7 +285,7 @@ export class FreeTextSlotsInput {
     }
     const v = this.inputEl.value
     if (/\s/.test(v)) {
-      const w = v.replace(/\s[\s\S]*$/, '')
+      const w = v.trim() // 只截首尾空白，保留词间空格（显式交词残段需要）
       if (w === '' && performance.now() - this.lastSubmitAt < FreeTextSlotsInput.SPACE_ECHO_MS) {
         // F1：刚交词（keydown 主通道已处理）的落框空格回声 → 整体吞掉（cloze SPACE_ECHO 同口径）
         this.inputEl.value = ''
@@ -305,7 +294,7 @@ export class FreeTextSlotsInput {
         return
       }
       // F7（范围外，记注释）：cloze 的「截空白交词/跳过」完整兜底通道②未移植——落框空白只截除
-      // 不产生语义，词段留在缓冲，用户重按空格走 keydown 主通道交词/跳过
+      // 不产生语义，词段/词间空格留在缓冲，用户重按空格走 keydown 主通道交词/跳过
       this.inputEl.value = w
       this.s.typing = w
       this.render()
@@ -318,7 +307,7 @@ export class FreeTextSlotsInput {
       return
     }
     this.s.typing = v
-    this.autoAdvance() // F4：槽宽自动前进（判据与判定同管道）
+    this.render() // 输入只镜像缓冲，不自动交词/跳词（交词只走显式空格/回车/compositionend）
   }
   private readonly onCompositionStart = (): void => {
     this.composing = true
@@ -380,18 +369,25 @@ export class FreeTextSlotsInput {
     this.inputEl.focus({ preventScroll: true })
   }
 
-  /** 交当前槽（缓冲 → 槽，只前进不判分）；全部槽填完 → 整句自动检查（验收②） */
+  /** 显式交词（缓冲前 n 槽入槽，余段留缓冲；只前进不判分）；全部槽填完 → 整句自动检查（验收②） */
   private submit(): void {
     if (this.s.checked) return
-    this.lastSubmitAt = performance.now() // 交词/跳过/吞回声都算窗口起点（cloze submit 同口径）
-    if (commitFreeSlot(this.s, this.s.typing, this.rules) === 'suppressed') {
-      // F1：槽满自动交词后的尾随空格/回车吞掉，不跳过下一槽（U8 回归修复移植）
-      this.inputEl.value = ''
-      this.s.typing = ''
-      this.render()
-      return
+    this.lastSubmitAt = performance.now() // 交词/跳过都算回声窗口起点（cloze submit 同口径）
+    if (this.s.typing.trim() === '') {
+      commitFreeSlot(this.s, '') // D4：空缓冲 = 明确跳过当前槽
+    } else {
+      let n = freeAutoAdvanceCount(this.s, this.rules)
+      if (n === 0) n = 1 // 短词/错词也交 1 槽前进，交给检查阶段判分
+      const tokens = tokenize(normalize(this.s.typing, resolveRules(this.rules)))
+      if (tokens.length === 0) tokens.push(this.s.typing.trim()) // 归一化后无 token（如纯标点）按原文记 1 槽，保证前进
+      for (let k = 0; k < n; k++) {
+        this.s.texts[this.s.cur + k] = tokens[k]
+        this.s.skipped[this.s.cur + k] = false
+      }
+      this.s.typing = tokens.length > n ? tokens.slice(n).join(' ') : ''
+      this.s.cur = this.s.texts.findIndex((t, j) => t === '' && !this.s.skipped[j])
     }
-    this.inputEl.value = ''
+    this.inputEl.value = this.s.typing
     if (this.s.cur < 0) {
       this.check() // 全部槽填完 → 整句自动检查
       if (!this.s.checked) {
@@ -406,41 +402,11 @@ export class FreeTextSlotsInput {
     this.afterChange()
   }
 
-  /**
-   * F4 · 自动前进（input 通道）：freeAutoAdvanceCount 同管道判据——
-   * A 前缀吻合跨槽（缩写一次填多槽）/ B 同管道宽度交 1 槽；无命中只重绘。
-   * 余段（吻合前缀之后的未完词）按归一化残段留在缓冲。
-   */
-  private autoAdvance(): void {
-    const n = freeAutoAdvanceCount(this.s, this.rules)
-    if (n <= 0) return this.render()
-    const tokens = tokenize(normalize(this.s.typing, resolveRules(this.rules)))
-    this.lastSubmitAt = performance.now()
-    for (let k = 0; k < n; k++) {
-      this.s.texts[this.s.cur + k] = tokens[k]
-      this.s.skipped[this.s.cur + k] = false
-    }
-    this.s.typing = tokens.length > n ? tokens.slice(n).join(' ') : ''
-    this.s.justFull = true // 交足后的空提交吞一次（F1 同口径）
-    this.s.cur = this.s.texts.findIndex((t, j) => t === '' && !this.s.skipped[j])
-    this.inputEl.value = this.s.typing
-    if (this.s.cur < 0) {
-      this.check() // 全部槽填完 → 整句自动检查
-      if (!this.s.checked) {
-        this.inputEl.readOnly = true // F5：全跳过态锁输入（同 submit 口径）
-        this.render()
-        this.cb.onChange()
-      }
-      return
-    }
-    this.afterChange()
-  }
-
-  /** 检查（槽满自动 /「检查」按钮共用）：半截缓冲一并计分 → 整句评分一次 → 锁定 + 标色回显 */
+  /** 检查（全部槽填完自动检查 /「检查」按钮共用）：半截缓冲一并计分 → 整句评分一次 → 锁定 + 标色回显 */
   check(): void {
     if (this.composing) return // F8：复合期间点「检查」不触发（composition 门禁，RK17 同 cloze）
     if (this.s.checked || !freeSlotsHasContent(this.s)) return
-    if (this.s.typing.trim() !== '') commitFreeSlot(this.s, this.s.typing, this.rules)
+    if (this.s.typing.trim() !== '') commitFreeSlot(this.s, this.s.typing)
     const result = judgeFreeSlots(this.s, this.rules)
     this.s.result = result
     this.s.checked = true
@@ -889,7 +855,7 @@ function onClick(ev: MouseEvent): void {
       // 交卷/保存失败后的重试（s.submitted 已回滚，可重入）；按当前模式回到各自链路
       return mode() === 'free-text' ? void doNext() : void doSubmit()
     case 'dismiss-submit-err': return hideSubmitError()
-    case 'check': // B3 · 整句模式「检查」：交当前缓冲 + 整句一次性评分（槽满自动检查的同款入口）
+    case 'check': // B3 · 整句模式「检查」：交当前缓冲 + 整句一次性评分（全部槽填完自动检查的同款入口）
       if (ftx && mode() === 'free-text') ftx.check()
       return
     case 'rewrite': // 整句模式「重写」：回到可编辑状态重填本句（定位首个未过槽，可只改错词）

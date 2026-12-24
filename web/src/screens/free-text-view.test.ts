@@ -32,11 +32,10 @@ describe('alignOpsHtml（四态标色，复用 .w-ok/.w-bad/.w-miss/.w-extra）'
     expect(html).toContain('<span class="w w-ok">love</span>')
   })
 
-  it('wrong → 用户词红章 + 「输入 → 正确词」拼写提示（.w-fix 独立元素不吃删除线）', () => {
+  it('wrong → 用户词只显示一次 + 「→ 正确词」拼写提示（.w-fix 独立元素不吃删除线）', () => {
     const html = alignOpsHtml([{ kind: 'wrong', answerIdx: 1, inputIdx: 1 }], T)
     expect(html).toContain('class="w w-bad"')
-    expect(html).toContain('luv')
-    expect(html).toMatch(/<i class="w-fix">luv → love<\/i>/)
+    expect(html).toContain('>luv<i class="w-fix">→ love</i></span>')
     expect(html).toContain('aria-label="错词 luv，应为 love"')
   })
 

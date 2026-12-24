@@ -4,8 +4,8 @@
  * 答案与用户输入走同一管道（PRD FR-4.2 不变量）；纯字符串变换，
  * 零 DOM、零 storage import、零副作用、不改写入参。
  * 管道顺序固定 N1→N9（N10 折叠空白并分词在 tokenize），每条规则可开关
- * （N1/N10 常开），开关存 settings.normRules；N3/N4/N5 词表为模块常量，
- * 实现时按教材实际增补条目、不改接口。
+ * （N1/N10 常开；N1 同时剥零宽/格式字符），开关存 settings.normRules；N3/N4/N5 词表为
+ * 模块常量，实现时按教材实际增补条目、不改接口。
  */
 import type { NormRules } from './types'
 
@@ -25,6 +25,11 @@ export const DEFAULT_NORM_RULES: Readonly<NormRules> = Object.freeze({
 export function resolveRules(partial?: Partial<NormRules>): NormRules {
   return { ...DEFAULT_NORM_RULES, ...partial }
 }
+
+/* ---- N1 附带（常开）：零宽/格式控制符剥离（U+00AD 软连字符、U+034F、U+061C、U+180E、
+ * U+200B–U+200F 零宽空格/ZWNJ/ZWJ/LRM/RLM、U+202A–U+202E 与 U+2060–U+2064 双向/连接控制、
+ * U+FEFF）——这些字符不可见且不属于 \s，输入法上屏/粘贴带入时会粘在词内让同词判错 ---- */
+const FORMAT_CHARS = /[\u00AD\u034F\u061C\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF]/g
 
 /* ---- N2：弯引号/反引号 → 直引号（含 ʻ U+02BB 与 ` U+0060） ---- */
 const CURLY_SINGLE = /[\u2018\u2019\u02BB`]/g
@@ -142,11 +147,12 @@ function expandWords(text: string, table: Readonly<Record<string, string>>): str
   })
 }
 
-/** N1 常开 → N2…N9 按开关 → N10 在 tokenize。非字符串输入防御性返回 ''（不抛异常）。 */
+/** N1 常开（NFKC + 剥零宽/格式字符）→ N2…N9 按开关 → N10 在 tokenize。非字符串输入防御性返回 ''（不抛异常）。 */
 export function normalize(text: string, rules?: Partial<NormRules>): string {
   const r = resolveRules(rules)
   if (typeof text !== 'string') return ''
   let s = text.normalize('NFKC') // N1 Unicode 归形：ﬁ→fi、全角→半角（常开）
+  s = s.replace(FORMAT_CHARS, '') // N1 附带：剥零宽/格式控制符（不可见且非 \s，防粘词判错）
   if (r.n2) s = s.replace(CURLY_SINGLE, "'").replace(CURLY_DOUBLE, '"')
   if (r.n3) s = expandWords(s, CONTRACTIONS) // 默认关：缩写一体一槽，不展开
   if (r.n4) s = expandWords(s, COLLOQUIAL)

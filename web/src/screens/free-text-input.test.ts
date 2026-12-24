@@ -172,12 +172,12 @@ describe('Enter 提交 / Shift+Enter 无行为（单行语义）', () => {
   it('含错句检查：错词 wrong(input=用户词)+正确拼写提示、漏词 missed 标黄、状态 chip 给结论', () => {
     const { c, h, checked } = mount()
     c.load(ANSWER)
-    type(h, 'i love teh bees') // teh → the：同位替换判 wrong（DP 对角优先）
+    type(h, 'i love teh bees') // teh 判 wrong，diff 行显示 teh → the 提示（DP 对角优先）
     h.input.fire('keydown', { key: 'Enter' })
     const r = checked[0]
     expect(r.passed).toBe(false)
     expect(h.diff.innerHTML).toContain('w-bad')
-    expect(h.diff.innerHTML).toContain('teh → the')
+    expect(h.diff.innerHTML).toContain('>teh<i class="w-fix">→ the</i>')
     expect(h.status.textContent).toContain('未通过')
     const wrong = r.wordAttempts.find((w) => w.final === 'wrong')!
     expect(wrong.input).toBe('teh') // wordAttempts 语义：wrong 词 input=用户词

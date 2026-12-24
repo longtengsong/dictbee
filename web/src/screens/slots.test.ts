@@ -66,6 +66,7 @@ describe('cleanToken（答案与输入同管道；N3/N4/N5 关闭防跨槽展开
     expect(cleanToken('ＨＥＬＯ')).toBe('helo')
     expect(cleanToken("don't")).toBe("don't") // 一体一槽：不展开为 do not（RK7：槽内不跨词）
     expect(cleanToken('co-operate')).toBe('cooperate')
+    expect(cleanToken('muse\u200bum')).toBe('museum')
     expect(cleanToken(' a  b ')).toBe('a b')
   })
 

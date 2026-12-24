@@ -375,8 +375,9 @@
 /* B3 · 整句评分模式检查回显容器（dictation 槽位壳内）：diff 行 + 图例的上间距（既有令牌） */
 .ftx-diff { margin-top: var(--sp-2); }
 .ftx-diff:empty { margin-top: 0; }
-/* wrong 词的「输入 → 正确词」提示：.w-bad 的删除线只给用户词本身，提示不划线 */
-.w .w-fix { text-decoration: none; font-style: normal; font-weight: 700; margin-left: 2px; }
+/* wrong 词的「→ 正确词」提示：.w-bad 的删除线只给用户词本身；inline-block 隔离父级
+   text-decoration（内联子元素无法用 text-decoration:none 取消），提示不划线 */
+.w .w-fix { display: inline-block; text-decoration: none; font-style: normal; font-weight: 700; margin-left: 2px; }
 /* diff 行角标（漏 / 多余）：.slot .mark 的轻量版（.diff-line 流式排布，不用绝对定位） */
 .w .mark {
   margin-left: 4px;

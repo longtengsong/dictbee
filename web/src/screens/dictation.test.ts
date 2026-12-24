@@ -9,7 +9,7 @@
  *
  * B3 · 双模式分派与整句流程（free-text = 槽位输入 + 整句一次性评分，口径按用户澄清）：
  * - defaultMode 分派 ClozeInput（逐词即时判分，零改动）| FreeTextSlotsInput（本文件内组件）；
- * - 填空不判分（空格跳词/槽满自动前进），全部槽填完自动检查或点「检查」整句评分；
+ * - 填空不判分（空格/回车交词，输入不自动跳词），全部槽填完自动检查或点「检查」整句评分；
  * - 「下一句」走既有 saveAttempt（mode='free-text'、hintLevel 恒 0）前进，末句 verdict；
  * - onSettings 切模式即时重建输入组件，当前句 index 不丢；
  * - FreeTextSlotsInput 纯模型（commit/retreat/goto/judge/finals）与组件桩单测另节覆盖。
@@ -48,7 +48,7 @@ vi.mock('./slots', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./slots')>()
   const instances: Array<Record<string, unknown>> = []
   return {
-    ...actual, // 纯模型函数走真实现（reachedSlotWidth 槽宽自动前进判据供 FreeTextSlotsInput 使用）
+    ...actual, // 纯模型函数走真实现（ClozeInput 依赖的判定/槽位模型保持真实）
     firstUnresolved: vi.fn(() => -1),
     unresolvedCount: vi.fn(() => 0),
     visitedUnresolved: vi.fn(() => 0),
@@ -354,11 +354,12 @@ describe('听写页 · B3 双模式分派与整句流程（free-text = 槽位输
     ;(h.el.onclick as (ev: unknown) => void)({ target: node })
   }
 
-  /** 驱动整句模式输入：往桩输入框写一个词并触发 input（达槽宽即自动交词前进，不判分） */
+  /** 驱动整句模式输入：写一个词 → input 只镜像缓冲，再显式回车交词前进（不判分） */
   function typeWord(h: ReturnType<typeof stubHost>, word: string): void {
     const input = h.ref('ftx-input')
     input.value = word
     input.fire('input')
+    input.fire('keydown', { key: 'Enter' })
   }
   /** 空格交当前缓冲（含空 = 跳过） */
   function pressSpace(h: ReturnType<typeof stubHost>): void {
@@ -392,23 +393,47 @@ describe('听写页 · B3 双模式分派与整句流程（free-text = 槽位输
 
   it('填空不判分：逐词输入后槽区中性展示（无红绿无锁定），全部槽填完自动整句检查', async () => {
     const h = await mountN({ defaultMode: 'free-text' })
-    typeWord(h, 'Where') // 达槽宽（5）自动前进
+    typeWord(h, 'Where') // 显式回车交词
     typeWord(h, 'is')
     typeWord(h, 'the')
-    expect(h.ref('ftx-slots').innerHTML).toContain('data-rew="0" role="button">where</span>') // 已填词中性展示（A 路径存归一化 token，与 cloze 展示口径一致）
+    expect(h.ref('ftx-slots').innerHTML).toContain('data-rew="0" role="button">where</span>') // 已填词中性展示（显式交词存归一化 token，与 cloze 展示口径一致）
     expect(h.ref('ftx-slots').innerHTML).not.toContain('slot-ok')
     expect(h.ref('ftx-slots').innerHTML).not.toContain('slot-bad')
     expect(h.ref('next-btn').hidden).toBe(true) // 未检查：下一句不出现
     expect(h.ref('check-btn').disabled).toBe(false) // 有内容 → 检查放开
     expect(h.ref('status-chip').textContent).toBe('已填 3/4 词 · 空格跳词 · 填完自动检查')
-    typeWord(h, 'bex') // 第 4 词（错拼）→ 槽满自动整句检查
+    typeWord(h, 'bex') // 第 4 词（错拼）→ 末槽显式交词后自动整句检查
     expect(h.ref('next-btn').hidden).toBe(false) // 检查后出现
     expect(h.ref('rewrite-btn').hidden).toBe(false)
     expect(h.ref('check-btn').disabled).toBe(true) // 检查后锁定
     expect(h.ref('ftx-slots').innerHTML).toContain('slot-bad') // 错词标红
     expect(h.ref('ftx-slots').innerHTML).toContain('bee') // 正确拼写角标（slot.answer）
-    expect(h.ref('ftx-diff').innerHTML).toContain('w-bad') // diff 行「输入 → 正确词」标色
+    expect(h.ref('ftx-diff').innerHTML).toContain('w-bad') // diff 行「→ 正确词」标色
     expect(h.ref('status-chip').textContent).toBe('未通过 · 1 处（错 1 · 漏 0 · 多 0）')
+  })
+
+  it('整句模式输入达槽宽也不自动跳词：只显式回车才交词前进', async () => {
+    const h = await mountN({ defaultMode: 'free-text' })
+    const input = h.ref('ftx-input')
+    input.value = 'Where'
+    input.fire('input') // 达槽宽（5）但未显式交词 → 只镜像缓冲
+    expect(h.ref('ftx-slots').innerHTML).toContain('slot-cur" data-cur="0"')
+    expect(h.ref('ftx-slots').innerHTML).toContain('typing">Where</span>')
+    expect(input.value).toBe('Where')
+    input.fire('keydown', { key: 'Enter' }) // 显式交词 → 前进到下一槽并清空输入框
+    expect(h.ref('ftx-slots').innerHTML).toContain('slot-cur" data-cur="1"')
+    expect(input.value).toBe('')
+  })
+
+  it('整句模式短词/错词回车也按 1 槽提交前进（freeAutoAdvanceCount=0 强制 1）', async () => {
+    const h = await mountN({ defaultMode: 'free-text' })
+    const input = h.ref('ftx-input')
+    input.value = 'g' // 第 0 槽宽 5，未达槽宽 → n=0
+    input.fire('input')
+    input.fire('keydown', { key: 'Enter' })
+    expect(h.ref('ftx-slots').innerHTML).toContain('data-rew="0" role="button">g</span>')
+    expect(h.ref('ftx-slots').innerHTML).toContain('slot-cur" data-cur="1"')
+    expect(input.value).toBe('')
   })
 
   it('检查→下一句落库参数：mode=free-text、wordAttempts=整句判定契约、hintLevel 恒 0，并前进下一句', async () => {
@@ -416,7 +441,7 @@ describe('听写页 · B3 双模式分派与整句流程（free-text = 槽位输
     typeWord(h, 'Where')
     typeWord(h, 'is')
     typeWord(h, 'the')
-    typeWord(h, 'bex') // 槽满自动检查
+    typeWord(h, 'bex') // 末槽显式交词后自动检查
     clickAct(h, { act: 'next-seg' })
     await flush()
     const expected = judgeFreeTextAttempt('Where is the bex', 'Where is the bee?')
@@ -454,11 +479,10 @@ describe('听写页 · B3 双模式分派与整句流程（free-text = 槽位输
 
   it('「检查」按钮可随时整句评分：含未填/跳过槽（记 missed）也可检查；未检查时 next-seg 不落库不前进', async () => {
     const h = await mountN({ defaultMode: 'free-text' })
-    typeWord(h, 'Where') // 达槽宽自动交词（justFull 置位）
-    pressSpace(h) // F1：整词交满后的尾随空格吞一次，不跳过下一槽
-    expect(h.ref('ftx-slots').innerHTML).not.toContain('跳过')
-    expect(h.ref('ftx-slots').innerHTML).toContain('slot-cur" data-cur="1') // 仍在第 2 槽
-    pressSpace(h) // 再按一次 = 明确跳过当前槽（D4 语义，检查时 missed）
+    typeWord(h, 'Where') // 显式回车交词
+    pressSpace(h) // 第一次空格 = 明确跳过当前槽（D4 语义，检查时 missed）
+    expect(h.ref('ftx-slots').innerHTML).toContain('跳过')
+    expect(h.ref('ftx-slots').innerHTML).toContain('slot-cur" data-cur="2"')
     typeWord(h, 'is')
     clickAct(h, { act: 'check' }) // 半截句子主动检查
     expect(h.ref('ftx-slots').innerHTML).toContain('slot-miss')
@@ -486,13 +510,13 @@ describe('听写页 · B3 双模式分派与整句流程（free-text = 槽位输
     typeWord(h, 'Where')
     typeWord(h, 'is')
     typeWord(h, 'the')
-    typeWord(h, 'bex') // 自动检查：末词错
+    typeWord(h, 'bex') // 末槽显式交词后自动检查：末词错
     clickAct(h, { act: 'rewrite' })
     expect(h.ref('next-btn').hidden).toBe(true) // 回到编辑态：下一句收起
     expect(h.ref('check-btn').disabled).toBe(false)
     expect(h.ref('ftx-input').readOnly).toBe(false)
     expect(h.ref('ftx-input').value).toBe('bex') // 错词退回输入缓冲可改（只改错词）
-    typeWord(h, 'bee') // 改对 → 槽满自动再检查
+    typeWord(h, 'bee') // 改对 → 末槽显式交词后自动再检查
     expect(h.ref('ftx-slots').innerHTML).toContain('slot-ok')
     expect(h.ref('status-chip').textContent).toBe('通过 · 逐词全对')
     clickAct(h, { act: 'next-seg' })
@@ -509,7 +533,7 @@ describe('听写页 · B3 双模式分派与整句流程（free-text = 槽位输
     const segs = segs2()
     segs[0] = { ...segs[0], status: 'passed' } // 第 1 句已终态
     const h = await mountN({ defaultMode: 'free-text' }, segs, segs[1])
-    for (const w of ['The', 'bee', 'is', 'here']) typeWord(h, w) // 全对 → 自动检查
+    for (const w of ['The', 'bee', 'is', 'here']) typeWord(h, w) // 全对 → 末槽交词后自动检查
     clickAct(h, { act: 'next-seg' })
     await flush()
     expect(repo.saveAttempt).toHaveBeenCalledWith(
@@ -593,7 +617,7 @@ describe('听写页 · B3 双模式分派与整句流程（free-text = 槽位输
     expect(h.ref('fix-btn').hidden).toBe(true) // 回头改错
     expect(h.ref('confirm-bar').style.display).toBe('none') // 确认条
     expect(h.ref('cloze-legend').style.display).toBe('none') // 逐词图例（跳过/退格文案）
-    for (const w of ['Where', 'is', 'the', 'bee']) typeWord(h, w) // 全对自动检查
+    for (const w of ['Where', 'is', 'the', 'bee']) typeWord(h, w) // 全对 → 末槽交词后自动检查
     expect(h.ref('next-btn').hidden).toBe(false) // 检查后出现
     expect(h.ref('status-chip').textContent).toBe('通过 · 逐词全对')
   })
@@ -619,16 +643,12 @@ describe('B3 · FreeTextSlotsInput 会话模型（填空不判分，检查整句
     expect(s.checked).toBe(false)
   })
 
-  it('commitFreeSlot：只记原文前进不判分；整词交满后尾随空提交吞一次（F1），再按才跳过；填完 cur=-1', () => {
+  it('commitFreeSlot：只记原文前进不判分；空词直接跳过；填完 cur=-1', () => {
     const s = session()
     expect(m.commitFreeSlot(s, 'Where')).toBe('ok')
     expect(s.texts[0]).toBe('Where')
     expect(s.cur).toBe(1)
-    expect(s.justFull).toBe(true) // 词长=槽宽 → 交满置位（cloze justFull 同口径）
-    expect(m.commitFreeSlot(s, '  ')).toBe('suppressed') // F1：尾随空格吞一次，不跳过下一槽
-    expect(s.skipped[1]).toBe(false)
-    expect(s.cur).toBe(1)
-    expect(m.commitFreeSlot(s, '')).toBe('ok') // 再按一次 = 明确跳过
+    expect(m.commitFreeSlot(s, '  ')).toBe('ok') // 空缓冲 = 直接跳过（无 justFull 吞提交）
     expect(s.skipped[1]).toBe(true)
     expect(s.cur).toBe(2)
     m.commitFreeSlot(s, 'the')
@@ -637,7 +657,7 @@ describe('B3 · FreeTextSlotsInput 会话模型（填空不判分，检查整句
     expect(s.checked).toBe(false) // 模型层不自动检查（自动检查是组件 submit 的职责）
   })
 
-  it('F4 · freeAutoAdvanceCount：判据与判定同管道（全规则）——前缀吻合跨槽 / 宽度交 1 槽', () => {
+  it('F4 · freeAutoAdvanceCount：显式交词跨槽判据与判定同管道（全规则）——前缀吻合跨槽 / 宽度交 1 槽', () => {
     // N3 开启：don't → do not（2 槽吻合，一次跨槽）
     const s3 = m.newFreeSlotsSession("Don't stop.", { n3: true })
     expect(s3.slots.map((x) => x.answer)).toEqual(['do', 'not', 'stop'])
@@ -729,7 +749,8 @@ describe('B3 · FreeTextSlotsInput 会话模型（填空不判分，检查整句
     expect(slots.innerHTML).toContain('slot-cur') // 回到打字位
     for (const w of ['Where', 'is', 'the', 'bex']) {
       input.value = w
-      input.fire('input') // 达槽宽自动前进，末槽自动检查
+      input.fire('input') // 输入只镜像，不交词
+      input.fire('keydown', { key: 'Enter' }) // 显式交词；末槽填完自动检查
     }
     expect(checked).toHaveLength(1)
     expect(input.readOnly).toBe(true) // 检查后锁定
@@ -739,7 +760,8 @@ describe('B3 · FreeTextSlotsInput 会话模型（填空不判分，检查整句
     expect(input.value).toBe('bex') // 首个错槽词退回缓冲
     expect(input.attrs['aria-label']).not.toContain('已检查')
     input.value = 'bee'
-    input.fire('input') // 改对 → 自动再检查
+    input.fire('input') // 输入只镜像
+    input.fire('keydown', { key: 'Enter' }) // 改对 → 末槽交词后自动再检查
     expect(checked).toHaveLength(2)
     expect((checked[1] as { passed: boolean }).passed).toBe(true)
     c.destroy()
@@ -747,7 +769,31 @@ describe('B3 · FreeTextSlotsInput 会话模型（填空不判分，检查整句
     expect(input.listeners.get('keydown')).toHaveLength(0) // 监听已解绑
   })
 
-  it('F4：N3 开启时槽宽判据与判定同管道——缩写 don\'t 一次跨 do+n\'t 两槽吻合前进', async () => {
+  it('组件：显式交词保留超出跨槽数的残段，不静默丢词', async () => {
+    const { FreeTextSlotsInput } = await import('./dictation')
+    const host = mkEl()
+    const input = mkEl()
+    const slots = mkEl()
+    const diff = mkEl()
+    host.querySelector = (sel: string): unknown =>
+      sel === '.slot-input' ? input : sel === '[data-ref="slots"]' ? slots : sel === '[data-ref="ftx-diff"]' ? diff : null
+    // 关闭 N6 保留大小写，直接断言原样 token 入槽（残段保留与大小写规则无关）
+    const c = new FreeTextSlotsInput(host as unknown as HTMLElement, resolveRules({ n6: false }), {
+      onChange: () => {},
+      onChecked: () => {},
+    })
+    c.load('Where is the bee?')
+    input.value = 'Where xyz'
+    input.fire('input')
+    input.fire('keydown', { key: 'Enter' })
+    expect(c.state.texts[0]).toBe('Where')
+    expect(c.state.typing).toBe('xyz')
+    expect(input.value).toBe('xyz')
+    expect(slots.innerHTML).toContain('data-cur="1"')
+    c.destroy()
+  })
+
+  it('F4：N3 开启时显式交词跨槽判据与判定同管道——缩写 don\'t 一次跨 do+not 两槽吻合前进', async () => {
     const { FreeTextSlotsInput } = await import('./dictation')
     const rules = resolveRules({ n3: true }) // don't → do not（2 token 2 槽）
     const host = mkEl()
@@ -763,12 +809,14 @@ describe('B3 · FreeTextSlotsInput 会话模型（填空不判分，检查整句
     })
     c.load("Don't stop.")
     input.value = "don't"
-    input.fire('input') // A：归一化 tokens [do, not] 与答案前缀逐槽吻合 → 一次跨两槽（旧 N3 关判据会把缩写提前切槽判错漏）
+    input.fire('input') // 输入只镜像，不交词
+    input.fire('keydown', { key: 'Enter' }) // A：归一化 tokens [do, not] 与答案前缀逐槽吻合 → 一次跨两槽
     expect(slots.innerHTML).toContain('>do</span>')
     expect(slots.innerHTML).toContain('>not</span>')
     expect(slots.innerHTML).toContain('slot-cur" data-cur="2') // 光标到第 3 槽
     input.value = 'stop'
-    input.fire('input') // 填完 → 自动整句检查
+    input.fire('input') // 输入只镜像
+    input.fire('keydown', { key: 'Enter' }) // 填完 → 自动整句检查
     expect(checked).toHaveLength(1)
     expect(checked[0].passed).toBe(true) // join 'do not stop' 与答案同管道对齐全对
     c.destroy()
