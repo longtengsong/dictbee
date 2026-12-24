@@ -17,6 +17,24 @@
 | `security-reviewer.md` | OWASP 审计、secrets 扫描 | 无（read-only） | ✅ |
 | `verifier.md` | 独立验证（跑测试、对照验收标准） | 无（只跑不改） | ✅ |
 
+
+## 模型路由（用户拍板 2026-12-24）
+
+原则：**glm-5.4 做判断，glm-5.3-flash 做执行。** 派发时经 spawn_agent 的 `model` 参数指定；主线程（总管）不动，保持用户全局默认。
+
+| 角色 | 模型 | 对应原则 |
+|---|---|---|
+| architect | glm-5.4 | 判断：取舍比较、定接口、定验收 |
+| planner | glm-5.4 | 判断：拆解、里程碑 |
+| debugger | glm-5.4 | 判断：根因定位（复现/跑测试环节可临时降 flash） |
+| code-reviewer | glm-5.4 | 判断：兼容性/一致性/遗漏检查 |
+| security-reviewer | glm-5.4 | 判断：漏洞判定 |
+| executor | glm-5.3-flash | 执行：按已定接口实现 |
+| test-engineer | glm-5.3-flash | 执行：按规格补用例 |
+| verifier | glm-5.3-flash | 执行：跑测试、复现、按审查意见修正 |
+
+新增角色时按同一原则归类；拿不准归哪档 → 问用户。
+
 ## 派发流程
 
 1. **收需求 → 转译确认（派发前门禁）**：
