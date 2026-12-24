@@ -179,7 +179,7 @@ describe('maskRectToPx / pxToMaskRect（归一化 ↔ 内容区 px 互逆）', (
 })
 
 describe('regionMaskActive（区域遮挡生效条件）', () => {
-  it('rect 为 null → false（回退全屏遮罩）', () => {
+  it('rect 为 null → false（未设置遮挡区 → 听写时不遮挡）', () => {
     expect(regionMaskActive(null, 1600)).toBe(false)
   })
 

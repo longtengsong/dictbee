@@ -177,14 +177,19 @@ export const visitedUnresolved = (s: SessionState): number =>
 export const firstUnresolved = (s: SessionState): number =>
   s.entries.findIndex((e) => e.bad !== '' || e.skipped)
 
-/** 槽区 HTML（设计稿 .slots/.slot 类名照抄）：对绿/错红/跳过虚线/当前打字/空槽 --n 占宽 */
+/**
+ * 槽区 HTML（设计稿 .slots/.slot 类名照抄）：对绿/错红/跳过虚线/当前打字/空槽 --n 占宽。
+ * 当前打字槽也带 --n（= 槽宽）并按固定宽渲染（css .dict-host .slot-cur）：槽宽不随 .typing
+ * 文本增长，整行 flex 居中不再每敲一字重排；槽内 .tw 为 overflow:hidden 的 nowrap 块，
+ * 超宽输入由 scrollSlotTail 把视图滚到尾部（隐藏左侧、光标贴右缘），不出滚动条。
+ */
 export function slotsHtml(s: SessionState, typing: string): string {
   return `<div class="slots">${s.slots
     .map((slot, i) => {
       const e = s.entries[i]
       if (i === s.cur) {
         const cls = e.bad ? 'slot slot-cur slot-bad' : 'slot slot-cur'
-        return `<span class="${cls}" data-cur="${i}">${e.bad ? `<s>${esc(e.bad)}</s>` : ''}<span class="typing">${esc(typing)}</span><span class="caret"></span><i class="mark">进行中</i></span>`
+        return `<span class="${cls}" data-cur="${i}" style="--n:${slot.width}"><span class="tw">${e.bad ? `<s>${esc(e.bad)}</s>` : ''}<span class="typing">${esc(typing)}</span><span class="caret"></span></span><i class="mark">进行中</i></span>`
       }
       if (e.input === null) {
         if (e.skipped) return `<span class="slot slot-miss" data-rew="${i}" role="button"><i class="mark">跳过</i></span>`
@@ -194,6 +199,17 @@ export function slotsHtml(s: SessionState, typing: string): string {
       return `<span class="slot slot-ok">${esc(e.input)}${e.revealed ? '<i class="mark">H3</i>' : e.hintUsed ? '<i class="mark">H2</i>' : ''}</span>`
     })
     .join('')}</div>`
+}
+
+/**
+ * 当前打字槽滚到尾部：取 root 内 `.slot-cur .tw`，同步置 scrollLeft = scrollWidth。
+ * 槽宽固定（.slot-cur 按词长占宽）后，输入超出槽宽时 .tw 左侧被裁，这一步保证
+ * 光标始终贴右缘可见。同步执行（不用 rAF）：render 刚写完 innerHTML 立刻落位，
+ * 与光标渲染同一帧，不闪。无当前槽（cur=-1）/ 桩环境查不到节点 → 什么都不做。
+ */
+export function scrollSlotTail(root: HTMLElement): void {
+  const tw = root.querySelector<HTMLElement>('.slot-cur .tw')
+  if (tw) tw.scrollLeft = tw.scrollWidth
 }
 
 export interface ClozeCallbacks {
@@ -308,6 +324,7 @@ export class ClozeInput {
 
   render(): void {
     this.host.querySelector('[data-ref="slots"]')!.innerHTML = slotsHtml(this.s, this.inputEl.value)
+    scrollSlotTail(this.host)
   }
 
   // ---------- 键盘（RK17 探针通道） ----------

@@ -160,7 +160,7 @@ export function screenHtml(m: ReviewModel, st: StorageInfo): string {
         </div>
         <div class="self-box">
           <b>说明</b><br>
-          「看一眼」画面即原文，揭一次 = 放弃一句 —— 留痕但不强制（自律辅助）。数据全在本地浏览器，随时导出备份迁移。
+          「看一眼」= 看原文，揭一次 = 放弃一句 —— 留痕但不强制（自律辅助）。数据全在本地浏览器，随时导出备份迁移。
         </div>
       </section>
       <section class="card storage-sec">

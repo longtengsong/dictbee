@@ -90,6 +90,109 @@ T('B3 home 卡片显示「待核对」', /待核对/.test(cardText));
 await shot('B-home');
 
 // ═══════════════════════════════════════════════════
+await section('C0 · 听写 · 槽位零重排（整句模式 · iPad 竖屏 768×1024 视口）');
+// 用户口径：「每个词的 input 框固定，但不能出现滚动条，如果输入超出宽度，隐藏左侧即可」→ 打字期间整行槽位零重排。
+// 整句（free-text）模式输入不自动交词、缓冲可远超槽宽，最贴近用户实际漂移场景（旧实现本用例实测：
+// 首槽左缘 330.5→301.4 漂移 29px、槽宽 30→88px 随打字撑宽；总管另测 55→31→67 + 第 7 字行换行）。
+// 视口用设备度量覆盖模拟 iPad 竖屏，用例结束即清除；
+// 本组不交卷不落 attempts，不动 C 组（cloze）的前置状态。
+await send('Emulation.setDeviceMetricsOverride',{width:768,height:1024,deviceScaleFactor:2,mobile:true});
+const putSetting=(key,value)=>evl(`(async()=>{
+      const open=()=>new Promise((res,rej)=>{const r=indexedDB.open('dictbee',1);r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});
+      const db=await open();
+      await new Promise((res,rej)=>{const t=db.transaction(['settings'],'readwrite');t.objectStore('settings').put({key:${JSON.stringify(key)},value:${JSON.stringify(value)}});t.oncomplete=res;t.onerror=()=>rej(t.error)});
+      db.close();return 'ok';
+    })()`);
+T('C0-1 切整句模式（settings.defaultMode=free-text 直写 IDB）', (await putSetting('defaultMode','free-text'))==='ok');
+await nav('#/dictation/e2e-media-1/e2e-media-1:0',2000); // 直达首句（The quick brown fox jumps.）
+const rect=async sel=>evl(`(()=>{const r=document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect();return {left:r.left,width:r.width}})()`);
+const twInfo=()=>evl(`(()=>{const tw=document.querySelector('.slot-cur .tw');if(!tw)return null;const cs=getComputedStyle(tw);
+      const c=document.querySelector('.slot-cur .caret')?.getBoundingClientRect();const t=tw.getBoundingClientRect();
+      return {sw:tw.scrollWidth,cw:tw.clientWidth,sl:tw.scrollLeft,ox:cs.overflowX,ws:cs.whiteSpace,text:tw.textContent,
+        caretRight:c?.right??null,caretLeft:c?.left??null,twLeft:t.left,twRight:t.right}})()`);
+T('C0-2 整句模式就位：首句第 1 槽为当前槽（The，--n:3），打字区在 .tw 裁切层内且初始为空',
+  (await evl(`document.querySelector('.slot-cur')?.getAttribute('data-cur')`))==='0' &&
+  (await evl(`document.querySelector('.slot-cur')?.style.getPropertyValue('--n')`))==='3' &&
+  (await twInfo())?.text==='');
+const formulaWidth=await evl(`(()=>{const s=document.createElement('span');s.className='slot slot--w';s.style.setProperty('--n','3');
+      document.querySelector('.slots').appendChild(s);const w=s.getBoundingClientRect().width;s.remove();return w})()`);
+const r0=await rect('.slots > :first-child');
+T('C0-3 当前槽宽 = 同词长空槽公式宽（--n:3，±0.5px）：固定宽不随打字内容变', Math.abs(r0.width-formulaWidth)<=0.5, `cur=${r0.width.toFixed(1)} ref=${formulaWidth.toFixed(1)}`);
+await evl(`document.querySelector('.slot-input').focus()`);
+await sleep(200);
+const word='quicker'; // 7 字母打进 3 字符槽 The
+const lefts=[],widths=[];
+for(const ch of word){
+  await send('Input.insertText',{text:ch}); // 逐字真实输入通道（每次只插 1 字，逐字量首槽位置）
+  await sleep(60);
+  const r=await rect('.slots > :first-child');
+  lefts.push(r.left);widths.push(r.width);
+}
+const drift=Math.max(...lefts)-Math.min(...lefts);
+T(`C0-4 逐字输入「${word}」：首槽左缘全程恒定（漂移 ≤0.5px；旧实现实测漂移 29px）`, drift<=0.5, lefts.map(x=>x.toFixed(1)).join('→'));
+T('C0-5 首槽宽度全程恒定 = 公式宽（±0.5px）', Math.max(...widths)-Math.min(...widths)<=0.5 && Math.abs(widths.at(-1)-formulaWidth)<=0.5, widths.map(x=>x.toFixed(1)).join('→'));
+const tail=await twInfo();
+T('C0-6 超宽输入已滚到尾部：scrollLeft+clientWidth ≈ scrollWidth（±1px），末字母可见', !!tail && tail.sw>tail.cw && Math.abs(tail.sl+tail.cw-tail.sw)<=1, JSON.stringify(tail));
+T('C0-7 无滚动条：.tw overflow-x=hidden + nowrap，槽区无横向溢出', !!tail && tail.ox==='hidden' && tail.ws==='nowrap' &&
+  (await evl(`(()=>{const w=document.querySelector('.slots-wrap');return w.scrollWidth<=w.clientWidth+1})()`)), tail?`${tail.ox}/${tail.ws}`:'no .tw');
+T('C0-8 光标在 .tw 可视区内（贴右缘可见，不被裁掉）', !!tail && tail.caretRight!==null && tail.caretRight<=tail.twRight+1 && tail.caretLeft>=tail.twLeft-1, JSON.stringify(tail&&{caretRight:tail.caretRight,caretLeft:tail.caretLeft,twLeft:tail.twLeft,twRight:tail.twRight}));
+await shot('C0-slots');
+await send('Emulation.clearDeviceMetricsOverride');
+T('C0-9 设备度量覆盖已清除（视口回到 1180 宽，不影响后续用例）', (await evl('window.innerWidth'))!==768, await evl('window.innerWidth'));
+T('C0-10 恢复 cloze 模式（C 组前置：settings.defaultMode=cloze）', (await putSetting('defaultMode','cloze'))==='ok');
+
+// ═══════════════════════════════════════════════════
+await section('C1 · 听写 · 整句模式无拇指区（三钮已删，操作全走键盘）');
+// 用户口径：整句模式拇指区不再有 检查/重写/下一句 三钮，拇指条整个隐藏、作答卡吃掉这块高度；
+// 逐词（cloze）模式不受影响。本组两种模式各进一次听写页量 .session 网格行高（真实布局守卫），
+// 键盘用例只走 判分→重写（不落 attempts、不前进，不动 C/D 组前置状态）；结束恢复 cloze。
+// 模式切换走 IDB 直写 + 整页重载：与 C0 同一 URL 再 navigate 只换 hash 不重载（LESSONS L8），
+// 必须先 about:blank 再进，否则旧页的输入缓冲/模式状态会带进本组（首跑实测 'quicker' 残留）。
+const reloadNav=async(hash,ms=2000)=>{await send('Page.navigate',{url:'about:blank'});await sleep(200);await nav(hash,ms)};
+const gridRows=()=>evl(`(()=>{const s=document.querySelector('.session');if(!s)return null;
+      return getComputedStyle(s).gridTemplateRows.split(' ').map(v=>parseFloat(v))})()`);
+const thumbInfo=()=>evl(`(()=>{const tz=document.querySelector('.thumb-zone');const s=document.querySelector('.session');if(!tz||!s)return null;
+      const vis=getComputedStyle(tz).display!=='none'&&tz.getBoundingClientRect().height>0;
+      const acts=[...tz.querySelectorAll('[data-act]')].map(b=>b.dataset.act);
+      return {vis,noThumb:s.classList.contains('no-thumb'),acts,
+        threeBtn:!!document.querySelector('[data-act=check],[data-act=rewrite],[data-act=next-seg],[data-ref=check-btn],[data-ref=rewrite-btn],[data-ref=next-btn]'),
+        barShown:!document.querySelector('[data-ref=shortcut-bar]')?.hidden}})()`);
+T('C1-1 切整句模式（settings.defaultMode=free-text 直写 IDB）', (await putSetting('defaultMode','free-text'))==='ok');
+await reloadNav('#/dictation/e2e-media-1/e2e-media-1:0');
+const ftInfo=await thumbInfo();
+const ftRows=await gridRows();
+T('C1-2 整句模式：.session 挂 no-thumb、.thumb-zone 不可见、无 检查/重写/下一句 三钮、键位提示条展示',
+  !!ftInfo && ftInfo.noThumb && !ftInfo.vis && !ftInfo.threeBtn && ftInfo.barShown, JSON.stringify(ftInfo));
+T('C1-3 整句模式：.session 两行网格（无拇指区第三行 auto）', Array.isArray(ftRows)&&ftRows.length===2, JSON.stringify(ftRows));
+// 键盘入口（三钮已删）：输入首词 + 回车 = 判分 → 检查态；退格 = 重写 → 回编辑态（真实 CDP 键盘通道）
+await evl(`document.querySelector('.slot-input').focus()`);
+await sleep(200);
+await typeText('The');
+await sleep(150);
+await ENTER();
+await sleep(300);
+const chk=await evl(`(()=>{const i=document.querySelector('.slot-input');return {ro:i.readOnly,label:i.getAttribute('aria-label'),hint:document.querySelector('[data-ref=shortcut-bar]')?.textContent??''}})()`);
+T('C1-4 回车 = 判分：输入框锁定、aria 切到「已检查 · 空格/回车下一句，退格重写」、提示条同口径',
+  chk.ro && /已检查/.test(chk.label) && /下一句/.test(chk.hint) && /重写/.test(chk.hint), JSON.stringify(chk));
+await BACKSPACE();
+await sleep(300);
+const rw=await evl(`(()=>{const i=document.querySelector('.slot-input');return {ro:i.readOnly,label:i.getAttribute('aria-label'),value:i.value}})()`);
+const rwCur=await evl(`document.querySelector('.slot-cur')?.getAttribute('data-cur')`);
+T('C1-5 退格 = 重写：解锁回编辑态、aria 回填空文案、定位首个未过槽（第 2 槽 → data-cur=1）',
+  !rw.ro && !/已检查/.test(rw.label) && rwCur==='1', JSON.stringify({...rw,cur:rwCur}));
+await shot('C1-freetext');
+// 同视口切回逐词模式量行高：整句模式作答带应多吃到原拇指条那一行
+T('C1-6 切回逐词模式量对照（settings.defaultMode=cloze）', (await putSetting('defaultMode','cloze'))==='ok');
+await reloadNav('#/dictation/e2e-media-1/e2e-media-1:0');
+const czInfo=await thumbInfo();
+const czRows=await gridRows();
+const bandFt=ftRows?.[1], bandCz=czRows?.[1], thumbRow=czRows?.[2];
+T('C1-7 作答卡带高度：整句模式 ≥ 逐词模式（吃掉拇指条那一行，±3px）',
+  bandFt>bandCz && Math.abs(bandFt-bandCz-thumbRow)<=3, `整句 ${bandFt?.toFixed(1)} / 逐词 ${bandCz?.toFixed(1)} / 拇指行 ${thumbRow?.toFixed(1)}`);
+T('C1-8 逐词模式对照：.thumb-zone 可见、submit/h2/h3/peek 四钮在、.session 无 no-thumb',
+  !!czInfo && czInfo.vis && !czInfo.noThumb && ['submit','h2','h3','peek'].every(a=>czInfo.acts.includes(a)) && !czInfo.threeBtn, JSON.stringify(czInfo));
+
+// ═══════════════════════════════════════════════════
 await section('C · 听写 · 逐词填空（cloze 强制模式）');
 await nav('#/dictation/e2e-media-1',2000);
 T('C1 听写页 title', /听写/.test(await evl('document.title')), await evl('document.title'));
@@ -103,9 +206,14 @@ T('C4 拇指区 H2/H3/H4/交卷/变速/重播 全存在',
   !!(await evl('document.querySelector("[data-act=submit]")')) &&
   !!(await evl('document.querySelector("[data-act=speed]")')) &&
   !!(await evl('document.querySelector("[data-act=replay]")')));
-T('C5 遮罩面板存在（只出声）', !!(await evl('document.querySelector(".mask, [class*=mask] ")')));
+T('C5 区域遮挡层存在、全屏遮罩面板已删（无 maskRect = 不遮挡）',
+  !!(await evl('document.querySelector(".mask-region")')) && !(await evl('document.querySelector(".player-card > .mask")')));
+T('C5b 未设置遮挡区 → .mask-region 不显示（display:none，画面不被遮挡）', (await evl(`getComputedStyle(document.querySelector('.mask-region')).display`))==='none');
 const inputEl='.slot-input';
 T('C6 slot-input 存在且非 readOnly', !!(await evl(`document.querySelector("${inputEl}")`)) && !(await evl(`document.querySelector("${inputEl}").readOnly`)));
+const cThumb=await thumbInfo();
+T('C6b 逐词模式拇指区保留：.thumb-zone 可见、四钮在、.session 无 no-thumb（整句改动不波及逐词）',
+  !!cThumb && cThumb.vis && !cThumb.noThumb && ['submit','h2','h3','peek'].every(a=>cThumb.acts.includes(a)), JSON.stringify(cThumb));
 
 // C7: 输入 The + 空格 → slot-ok
 await evl(`document.querySelector("${inputEl}").focus()`);
@@ -177,7 +285,7 @@ const vSlots=await evl('document.querySelectorAll(".slot").length');
 T('D3 槽位回顾渲染 ≥5', vSlots>=5, vSlots);
 T('D4 判定横幅（通过/带错/放弃）', /通过|带错|放弃/.test(vText));
 T('D5 「答案有错」入口', !!(await evl('document.querySelector("[data-act=toggle-edit]")')));
-T('D6 重播/继续按钮存在', !!(await evl("!!document.querySelector('[data-act=replay],[data-act=next-seg],a[href*=dictation]')")));
+T('D6 重播/继续按钮存在', !!(await evl("!!document.querySelector('[data-act=replay],a[href*=dictation]')"))); // 听写页 next-seg 钮已删（整句改键盘），判定页只认 replay/继续链接
 await shot('D-verdict');
 // D7 下一句
 const nextLink=await evl(`document.querySelector('a[href*="dictation"]')?.getAttribute('href')??''`);

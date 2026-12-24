@@ -93,7 +93,7 @@ export async function saveMediaDraft(file: File, meta: MediaDraftMeta = {}): Pro
 
 /**
  * 设置/清除听写遮挡区（media.maskRect 的唯一写入口）。
- * null = 清除（delete 字段，听写回退全屏遮罩）；非法坐标整体拒绝、不落半写状态。
+ * null = 清除（delete 字段，听写时画面不遮挡）；非法坐标整体拒绝、不落半写状态。
  */
 export async function setMediaMaskRect(mediaId: string, maskRect: MaskRect | null): Promise<void> {
   await withTransaction([STORE.media], 'readwrite', async (tx) => {

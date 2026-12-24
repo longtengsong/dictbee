@@ -15,14 +15,15 @@
  *  ① 填空复用逐词槽位交互（空格显式交词前进/空词跳过、回车直接判分、退格回改；输入只镜像缓冲，
  *     绝不自动跳词），但不判对错、不锁槽、不变红绿（无 hintLevel 参与，H2/H3/看一眼入口隐藏 →
  *     hintsUsed 恒 0）；
- *  ② 全部槽填完自动检查，或随时点「检查」（data-act="check"）：各槽已填文本 join 后复用
+ *  ② 全部槽填完自动检查，或随时按回车：各槽已填文本 join 后复用
  *     core/free-text.judgeFreeTextAttempt（DP 对齐答案）整句评分一次 + free-text-view 的
  *     alignOpsHtml 标色（错词显示正确拼写）；
- *  ③ 检查后「下一句」（data-act="next-seg"，或检查态下空格/回车）→ 既有 saveAttempt 落库（mode='free-text'、
+ *  ③ 检查后「下一句」（检查态下空格/回车，纯键盘入口）→ 既有 saveAttempt 落库（mode='free-text'、
  *     wordAttempts=检查结果契约、hintLevel=0 → statusAfterAttempt/firstTryPass 口径不变），
  *     前进下一句；末句（其后无非终态句）走既有 verdict 跳转（整课复盘口径不变）；
- *  ④「重写」（data-act="rewrite"，或检查态下退格）= 回到可编辑状态重填本句（定位首个未过槽，可只改错词）。
- *     当前键位随会话态显示在 .shortcut-bar（shortcutHintsHtml 四态文案；cloze 模式隐藏）。
+ *  ④「重写」（检查态下退格）= 回到可编辑状态重填本句（定位首个未过槽，可只改错词）。
+ *     当前键位随会话态显示在 .shortcut-bar（shortcutHintsHtml 四态文案；cloze 模式隐藏）；
+ *     整句模式拇指区无任何按钮，.session 挂 no-thumb 收掉第三行、高度让给作答卡（cloze 四钮不受影响）。
  * 模式只经设置面板切换（SETTINGS_EVENT 即时重建，当前句 index 不丢）。B2 的 FreeTextInput
  * 单文本框组件本批不接入（文件保留；其口径 = 单输入框整句文本，与本批槽位口径不同）。
  */
@@ -38,7 +39,7 @@ import { mountMaskEditor, type MaskEditorHandle } from '../media/mask-editor'
 import { getCourse, getSettings, nextSegment, saveAttempt, setMediaMaskRect, setSetting } from '../storage/repo'
 import type { Course, SettingsRecord } from '../storage/repo'
 import type { AttemptMode, SegmentRow } from '../storage/db'
-import { ClozeInput, firstUnresolved, unresolvedCount, visitedUnresolved } from './slots'
+import { ClozeInput, firstUnresolved, scrollSlotTail, unresolvedCount, visitedUnresolved } from './slots'
 import { alignOpsHtml, legendChipsHtml, statusChipHtml } from './free-text-view'
 import { LOOP_GAPS, SETTINGS_EVENT } from './settings-view'
 import { barQuery, setBarActHandler, setBarContent, setBarLead } from './app-bar'
@@ -245,9 +246,9 @@ export function firstFreeUnresolved(s: FreeSlotsState): number {
 }
 
 export interface FreeSlotsCallbacks {
-  /** 交词/回改/检查等任何会话变化 → 屏层重绘 chrome（进度/按钮显隐） */
+  /** 交词/回改/检查等任何会话变化 → 屏层重绘 chrome（进度/提示条/状态 chip） */
   onChange(): void
-  /** 检查完成 → 屏层亮「下一句」（落库载荷 = result，B3 doNext 直接取用） */
+  /** 检查完成 → 屏层换检查态键位（落库载荷 = result，B3 doNext 直接取用） */
   onChecked(result: FreeTextJudge): void
   /**
    * 检查完成后空格/回车 → 屏层前进下一句（mountInput 接 doNext：其 submitted 守卫防连按重复落库）。
@@ -460,9 +461,9 @@ export class FreeTextSlotsInput {
     this.afterChange()
   }
 
-  /** 检查（全部槽填完自动检查 /「检查」按钮共用）：半截缓冲一并计分 → 整句评分一次 → 锁定 + 标色回显 */
+  /** 检查（全部槽填完自动检查 / 回车共用）：半截缓冲一并计分 → 整句评分一次 → 锁定 + 标色回显 */
   check(): void {
-    if (this.composing) return // F8：复合期间点「检查」不触发（composition 门禁，RK17 同 cloze）
+    if (this.composing) return // F8：复合期间回车不触发检查（composition 门禁，RK17 同 cloze）
     if (this.s.checked || !freeSlotsHasContent(this.s)) return
     if (this.s.typing.trim() !== '') commitFreeSlot(this.s, this.s.typing)
     const result = judgeFreeSlots(this.s, this.rules)
@@ -497,7 +498,7 @@ export class FreeTextSlotsInput {
     this.cb.onChange()
   }
 
-  /** 重绘脚手架（槽区 + 检查后 diff 标色回显）；不打断输入框自身 */
+  /** 重绘脚手架（槽区 + 检查后 diff 标色回显 + 当前槽滚到尾部）；不打断输入框自身 */
   render(): void {
     this.slotsEl.innerHTML = freeSlotsHtml({
       slots: this.s.slots,
@@ -514,6 +515,7 @@ export class FreeTextSlotsInput {
             input: this.s.result.inputTokens,
           })}</div><div class="slots-legend">${legendChipsHtml(this.s.result)}</div>`
         : ''
+    scrollSlotTail(this.slotsEl) // 当前打字槽固定宽：超宽输入滚到尾部，光标贴右缘（无节点则空操作）
   }
 
   /** 卸载：解绑本组件挂的全部监听并清空宿主（模式重建/路由卸载用） */
@@ -571,7 +573,7 @@ function renderLoopSeg(): void {
 }
 
 /**
- * 间停档位（遮罩面板第二排）：档位复用 settings-view 的 LOOP_GAPS（勿复制字面量），
+ * 间停档位（播放控制条第二排）：档位复用 settings-view 的 LOOP_GAPS（勿复制字面量），
  * DOM 模式照 renderLoopSeg（data-gap + class on），on 态读 s.settings.loopGapMs ——
  * 设置面板（SETTINGS_EVENT）与本排按钮双向同步，选中态以 settings store 为唯一事实源。
  */
@@ -583,18 +585,15 @@ function renderGapSeg(): void {
 
 /**
  * 区域遮挡落位：有归一化 maskRect 且视频画面尺寸已知时，按 object-fit:contain 映射成
- * 卡片内 px 矩形；否则回退全屏遮罩（老课程 / 音频 / 元数据未就绪 → 零行为变化）。
- * `.session` 的 has-region 只用 add/remove（测试桩 classList 无 toggle）。
+ * 卡片内 px 矩形并显示；未设置 / 音频 / 元数据未就绪 → display:none。
+ * 全屏遮罩面板已删（用户改口：无 maskRect = 画面不遮挡），不再切 .session 的 has-region。
  */
 function applyRegionMask(): void {
   if (dead || !host?.isConnected || !s.course) return
   const region = $ref<HTMLElement>('mask-region')
-  const session = host.querySelector<HTMLElement>('.session')
-  if (!region || !session) return
+  if (!region) return
   const rect = normalizeMaskRect(s.course.media.maskRect)
   const active = regionMaskActive(rect, videoEl?.videoWidth ?? 0)
-  if (active) session.classList.add('has-region')
-  else session.classList.remove('has-region') // 测试桩 classList 无 toggle，只用 add/remove
   if (!active || !rect || !videoEl) { region.style.display = 'none'; return }
   const vr = videoEl.getBoundingClientRect()
   if (vr.width <= 0 || vr.height <= 0) { region.style.display = 'none'; return }
@@ -685,14 +684,16 @@ function patchChrome(): void {
   const fix = $ref<HTMLButtonElement>('fix-btn')
   const legend = $ref<HTMLElement>('cloze-legend')
   const bar = $ref<HTMLElement>('confirm-bar')
-  const nextBtn = $ref<HTMLButtonElement>('next-btn')
+  const session = host!.querySelector<HTMLElement>('.session')
   const shortcutBar = $ref<HTMLElement>('shortcut-bar')
   const tbtn = (act: string): HTMLButtonElement | null =>
     host!.querySelector<HTMLButtonElement>(`[data-act="${act}"]`)
   if (ft) {
     // B3 · 整句模式（槽位输入+整句评分）：cloze 专属控件全隐藏（交卷/确认条/回头改错/
     // 提示链 H2-H3-看一眼 + 逐词图例）——hintsUsed 恒 0，不破坏成绩字段口径；
-    // 「检查」填空中可用，「重写」「下一句」仅检查后出现
+    // 拇指区无任何按钮（检查/重写/下一句三钮已删，操作全走键盘，键位见提示条）
+    // → .session 挂 no-thumb 收掉第三行、高度让给作答卡
+    session?.classList.add('no-thumb')
     hint.hidden = true
     fix.hidden = true
     legend.style.display = 'none'
@@ -704,20 +705,13 @@ function patchChrome(): void {
     const hintsHtml = shortcutHintsHtml(st)
     if (shortcutBar.innerHTML !== hintsHtml) shortcutBar.innerHTML = hintsHtml
     shortcutBar.hidden = false
-    const checkBtn = $ref<HTMLButtonElement>('check-btn')
-    checkBtn.hidden = false
-    checkBtn.disabled = st.checked || !freeSlotsHasContent(st)
-    $ref<HTMLButtonElement>('rewrite-btn').hidden = !st.checked
-    nextBtn.hidden = !st.checked
     const filledCount = st.texts.filter((t) => t !== '').length
     $ref<HTMLElement>('status-chip').textContent = st.checked
       ? statusChipHtml(true, st.result)
       : `已填 ${filledCount}/${st.slots.length} 词 · 空格跳词 · 填完自动检查`
   } else {
-    nextBtn.hidden = true
+    session?.classList.remove('no-thumb')
     shortcutBar.hidden = true // cloze 逐词模式键位不变，提示条不展示
-    $ref<HTMLButtonElement>('check-btn').hidden = true
-    $ref<HTMLButtonElement>('rewrite-btn').hidden = true
     for (const b of [tbtn('submit'), tbtn('h2'), tbtn('h3'), tbtn('peek')]) if (b) b.hidden = false
     legend.style.display = ''
     const p = cloze!.progress()
@@ -749,7 +743,6 @@ function patchChrome(): void {
     }
   }
   $ref<HTMLElement>('rate-label').textContent = `变速 ${rate().toFixed(1)}x`
-  $ref<HTMLElement>('mask-title').textContent = s.err ? '播放被拦 · 点按画面开始' : s.playing ? '画面已遮罩 · 只出声' : '已暂停 · 点按继续听'
   const statusEl = $ref<HTMLElement>('player-status')
   const statusText = s.err ? '播放被拦 · 点按画面开始' : s.playing ? '播放中' : '已暂停'
   if (statusEl && statusEl.textContent !== statusText) statusEl.textContent = statusText
@@ -841,19 +834,19 @@ function onComplete(): void {
   patchChrome()
 }
 
-// ---------- B3 · 整句模式：填空（不判分）→ 检查（整句评分+标色）→「下一句」落库前进 ----------
+// ---------- B3 · 整句模式：填空（不判分）→ 检查（整句评分+标色）→ 键盘「下一句」落库前进 ----------
 
 function onFreeChange(): void {
-  patchChrome() // 交词/回改刷新「检查/重写/下一句」显隐与状态 chip
+  patchChrome() // 交词/回改刷新提示条键位与状态 chip
 }
 
 function onFreeChecked(): void {
   s.askConfirm = false
-  patchChrome() // onChecked → 「下一句」（data-act="next-seg"）出现
+  patchChrome() // onChecked → 提示条换检查态键位（空格/回车=下一句，⌫=重写）
 }
 
 /**
- * 「下一句」（data-act="next-seg"，检查后才出现）：把最近一次检查结果经既有 saveAttempt
+ * 「下一句」（检查态下空格/回车，纯键盘入口）：把最近一次检查结果经既有 saveAttempt
  * 链路落库 —— mode='free-text'、wordAttempts=组件契约（extra 不在内）、hintLevel 恒 0
  * （无提示参与 → hintsUsed 不增）、passed=result.passed；status/firstTryPass 由 saveAttempt
  * 的 statusAfterAttempt/computeFirstTryPass 口径统一处理（首过且无提示 → firstTryPass）。
@@ -865,7 +858,7 @@ async function doNext(): Promise<void> {
   const seg = s.seg
   if (dead || !host?.isConnected || !ftx || !course?.set || !seg || !s.settings || s.submitted) return
   const result = ftx.state.result
-  if (!ftx.state.checked || !result) return // 未检查不落库（按钮未出现，双保险）
+  if (!ftx.state.checked || !result) return // 未检查不落库（检查态键位才派发，双保险）
   s.submitted = true
   hideSubmitError()
   player.pause()
@@ -957,7 +950,7 @@ function onClick(ev: MouseEvent): void {
     return
   }
   if (t.dataset.gap !== undefined) {
-    // 间停档位（遮罩面板）：写设置（SETTINGS_EVENT 回广播，设置面板选中态跟着切）+ 即时重设循环计划
+    // 间停档位（播放控制条）：写设置（SETTINGS_EVENT 回广播，设置面板选中态跟着切）+ 即时重设循环计划
     // + 局部重渲染（不整屏重建，听写页有焦点/输入态）。语义边界（player.setLoop 固有行为，不做
     // 行为改动）：正在计时的气口按旧 gapMs 走完（advance 已快照旧计划），下一轮循环才用新值。
     s.settings.loopGapMs = Number(t.dataset.gap)
@@ -1018,23 +1011,16 @@ function onClick(ev: MouseEvent): void {
       // 交卷/保存失败后的重试（s.submitted 已回滚，可重入）；按当前模式回到各自链路
       return mode() === 'free-text' ? void doNext() : void doSubmit()
     case 'dismiss-submit-err': return hideSubmitError()
-    case 'check': // B3 · 整句模式「检查」：交当前缓冲 + 整句一次性评分（全部槽填完自动检查的同款入口）
-      if (ftx && mode() === 'free-text') ftx.check()
-      return
-    case 'rewrite': // 整句模式「重写」：回到可编辑状态重填本句（定位首个未过槽，可只改错词）
-      if (ftx && mode() === 'free-text') ftx.rewrite()
-      return
-    case 'next-seg': return void doNext() // B3 · 整句模式：检查后前进（落库+下一句/末句 verdict）
   }
 }
 
 /** 点控制钮不抢输入框焦点（iOS 软键盘不掉）；链接类 a[href] 不受影响。
- *  作答卡内（槽位/图例/状态 chip 等非 data-rew 区域）与遮罩面板（播放/暂停 toggle）的
+ *  作答卡内（槽位/图例/状态 chip 等非 data-rew 区域）与点按视频（.video-hit 带 data-nofocus）的
  *  pointerdown 同样 preventDefault：否则隐藏输入框被 blur，字母/空格全部落空，要等到
  *  点中红槽（goto→focus）才能恢复（U8 可点选性回归修复）。只保焦点，不改任何行为。 */
 function onPointerDown(ev: PointerEvent): void {
   const t = ev.target as HTMLElement | null
-  if (t?.closest('[data-nofocus], .input-card, .mask, .mask-editor')) ev.preventDefault()
+  if (t?.closest('[data-nofocus], .input-card, .mask-editor')) ev.preventDefault()
 }
 
 // ---------- 入口 ----------
@@ -1140,7 +1126,7 @@ export const dictationView: View = (root, params) => {
     mountInput(s.settings.normRules) // B3：按 settings.defaultMode 分派 cloze/free-text 到同一宿主
     root.onclick = onClick
     root.onpointerdown = onPointerDown
-    videoEl = player.attach($ref<HTMLElement>('card')) // <video> 挂进 .player-card（压在遮罩层下，css 实现补充）
+    videoEl = player.attach($ref<HTMLElement>('card')) // <video> 挂进 .player-card（压在命中层下，css 实现补充）
     if (videoEl) {
       videoEl.addEventListener('loadedmetadata', onVideoMeta)
       videoEl.addEventListener('resize', applyRegionMask)

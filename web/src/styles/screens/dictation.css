@@ -22,6 +22,12 @@
   padding: var(--sp-3) var(--sp-5) 0;
 }
 
+/* 整句模式无拇指区：检查/重写/下一句三钮已删，键位见提示条（dictation.ts patchChrome 按
+   模式给 .session 挂 no-thumb）。两行网格 + 底部补回内衬（原 padding-bottom:0 是因为拇指条
+   自带内衬；直接 display:none 会留下第三行 gap 且贴底无留白），作答卡吃掉这块高度。 */
+.dict-host .session.no-thumb { grid-template-rows: clamp(220px, 44vh, 680px) minmax(200px, 1fr); padding-bottom: var(--sp-3); }
+.dict-host .session.no-thumb .thumb-zone { display: none; }
+
 /* ---- 上：视频区（全宽大画面）---- */
 .dict-host .stage { position: relative; min-height: 0; }
 .player-card { position: absolute; inset: 0; border-radius: var(--r-l); overflow: hidden; border: 1px solid var(--line); box-shadow: var(--shadow-1); background: var(--surface); }
@@ -30,28 +36,14 @@
 .corner-l { position: absolute; top: 10px; left: 10px; z-index: 3; display: flex; gap: 8px; flex-wrap: wrap; }
 .corner-l .chip { background: var(--surface); color: var(--ink); border-color: var(--line); }
 
-/* 点按命中层：z1，压在 video 上、.mask 下 */
+/* 点按命中层：z1，压在 video 上、区域遮罩(z2)与控制条(z3)之下。
+   全屏遮罩面板（原 .mask/.lock/.wave）已删：用户改口「无 maskRect = 画面不遮挡」，
+   播放状态只在 .pc-status 一处展示 */
 .video-hit { position: absolute; inset: 0; z-index: 1; cursor: pointer; }
 
-/* 遮罩面板：无 maskRect 时盖住画面、只出声；退化为纯视觉层（点击穿到 .video-hit） */
-.mask {
-  position: absolute; inset: 0;
-  background: var(--scrim); color: var(--scrim-ink);
-  display: flex; flex-direction: column; align-items: center; justify-content: center;
-  gap: 12px; text-align: center; padding: var(--sp-5); z-index: 2;
-}
-.mask { pointer-events: none; padding-bottom: 96px; } /* 底部留出控制条高度，避免文案被压 */
-.mask .lock { width: 52px; height: 52px; border-radius: 50%; border: 1.5px solid rgba(255,255,255,0.25); display: flex; align-items: center; justify-content: center; }
-.mask .lock svg { width: 26px; height: 26px; }
-.mask h2 { font-size: var(--fs-17); font-weight: 600; }
-.mask p { font-size: var(--fs-13); opacity: 0.72; max-width: 46ch; line-height: 1.6; }
-.wave { display: flex; align-items: flex-end; gap: 4px; height: 34px; margin-top: 4px; }
-.wave i { width: 5px; border-radius: 3px; background: rgba(255,255,255,0.55); }
-
-/* 区域遮罩：仅遮字幕，黑色矩形由 JS 按 object-fit:contain 映射定位 */
+/* 区域遮罩：仅遮字幕，黑色矩形由 JS 按 object-fit:contain 映射定位；
+   默认 display:none，用户设了遮挡区（且 videoWidth>0）才由 dictation.ts applyRegionMask 置 inline block */
 .mask-region { position: absolute; z-index: 2; display: none; background: var(--scrim); pointer-events: none; }
-.session.has-region .mask-region { display: block; }
-.session.has-region .mask { display: none; }
 
 /* 播放控制条：重播/减速/变速从拇指区上移；循环/间停也从 .loop-meta 迁来 */
 .player-controls {
@@ -89,7 +81,6 @@
 /* 揭开态（看一眼） */
 .reveal { display: none; position: absolute; inset: 0; padding: var(--sp-4); flex-direction: column; gap: var(--sp-3); z-index: 2; background: var(--bg); }
 [data-state="peek"] .reveal { display: flex; }
-[data-state="peek"] .mask { visibility: hidden; }
 .reveal .frame { flex: 1; min-height: 0; padding: 22px 30px; font-size: 16px; overflow: hidden; border: 1px solid var(--line); box-shadow: var(--shadow-1); border-radius: var(--r-s); }
 .reveal .frame p { margin: 0 0 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .reveal .frame p.cur span { background: #F6E7BF; box-shadow: 0 0 0 6px #F6E7BF; border-radius: 4px; }
@@ -133,6 +124,17 @@
 .dict-host .slots { padding: 0; justify-content: safe center; }
 /* 单词字号放大（原基础 --fs-20）：.slot--w 空槽宽度按 em 计算，随字号自动变宽，app.css 不动 */
 .dict-host .slot { font-size: var(--fs-24); }
+/* 当前打字槽固定宽（= 槽宽 --n，与空槽同一条公式）：根因——.slots 居中（justify-content: safe center）
+   + 原当前槽无宽度、随 .typing 文本撑宽 → 每敲一字整行重新居中（CDP 实测 768px 视口首槽左缘 55→31px 漂移，
+   第 7 字触发行换行、光标一跳 46px）。固定宽后槽行打字期间零重排。
+   系数 0.62em：Iowan Old Style 24px（--font-book）312 个常用词实测，n*0.58em 覆盖 93.3%、
+   n*0.62em 覆盖 97.8%、n*0.66em 覆盖 99%——取 0.62 兼顾覆盖与行宽（app.css 的 .slot--w 0.58 不动，本屏覆盖）。
+   空槽 .slot--w 同步用 0.62：空槽与打字中的同词槽等宽，交词前后槽行不跳。 */
+.dict-host .slot--w, .dict-host .slot-cur { width: calc(var(--n) * 0.62em + 8px); }
+/* 槽内裁切容器：块级 + nowrap + overflow:hidden（不出滚动条）；输入超宽时左侧被裁，
+   slots.ts scrollSlotTail 在每次 render 后同步把 scrollLeft 推到 scrollWidth → 光标贴右缘可见。
+   .mark（进行中角标）在 .tw 外、绝对定位在 .slot 上，不受裁切影响 */
+.dict-host .slot-cur .tw { display: block; overflow: hidden; white-space: nowrap; }
 /* 整句检查回显：diff 行 + 图例整体居中（容器纵向 flex 居中子块；diff 行自身 safe center 同 .slots 口径） */
 .dict-host .ftx-diff { display: flex; flex-direction: column; align-items: center; }
 .dict-host .ftx-diff .diff-line { font-size: var(--fs-24); justify-content: safe center; }
@@ -201,12 +203,14 @@
    （收尾批次 A · 单顶栏统一，见 screens/app-bar.ts），屏内不再自绘第二条顶栏 */
 .dict-host { height: 100%; min-height: 0; display: flex; flex-direction: column; }
 
-/* SegmentPlayer 的 <video>（player.attach 挂进 .player-card）：铺满卡片、压在遮罩层之下 */
+/* SegmentPlayer 的 <video>（player.attach 挂进 .player-card）：铺满卡片、压在命中层之下 */
 .player-card > video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #101012; }
 
 /* 折叠视频区（设计稿折叠 chip）：stage 不生成格子，作答卡升为第一行吃满剩余高度
-   （「给输入让位」名副其实），槽区随之变高可容多行角标；thumb 照旧贴底 */
+   （「给输入让位」名副其实），槽区随之变高可容多行角标；thumb 照旧贴底；
+   整句模式（no-thumb）无第三行 → 单行吃满 */
 .dict-host .session.folded { grid-template-rows: minmax(0, 1fr) auto; }
+.dict-host .session.folded.no-thumb { grid-template-rows: minmax(0, 1fr); }
 .session.folded .stage { display: none; }
 .session.folded .input-card { align-self: stretch; }
 .session.folded .slots-wrap { flex: 1 1 0; }
@@ -242,6 +246,7 @@
    拇指区换行不裁切；输入卡滚动已入基线规则（overflow-y:auto），不再重复声明 */
 @media (max-width: 900px) {
   .dict-host .session { padding: var(--sp-3) var(--sp-3) 0; grid-template-rows: clamp(180px, 40vh, 460px) minmax(180px, 1fr) auto; }
+  .dict-host .session.no-thumb { grid-template-rows: clamp(180px, 40vh, 460px) minmax(180px, 1fr); }
   .thumb-zone { flex-wrap: wrap; }
   .player-controls { padding: 6px 8px 8px; gap: 4px; }
   .pc-label { display: none; }

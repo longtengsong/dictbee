@@ -9,10 +9,12 @@
  *
  * B3 · 双模式分派与整句流程（free-text = 槽位输入 + 整句一次性评分，口径按用户澄清）：
  * - defaultMode 分派 ClozeInput（逐词即时判分，零改动）| FreeTextSlotsInput（本文件内组件）；
- * - 填空不判分（空格交词/跳过、回车直接判分，输入不自动跳词），全部槽填完自动检查或点「检查」整句评分；
+ * - 填空不判分（空格交词/跳过、回车直接判分，输入不自动跳词），全部槽填完自动检查或编辑态回车整句评分；
  * - 检查态空格/回车 = 下一句（屏层 doNext 落库前进）、退格 = 重写（回改首个未过槽）；
+ *   拇指区不再有 检查/重写/下一句 三钮（操作全走键盘）：整句模式 .session 挂 no-thumb 收掉拇指区、
+ *   高度让给作答卡；逐词（cloze）模式四钮照旧、不挂 no-thumb；
  * - shortcutHintsHtml 四态提示条随会话态换文案（cloze 模式隐藏）；
- * - 「下一句」走既有 saveAttempt（mode='free-text'、hintLevel 恒 0）前进，末句 verdict；
+ * - 检查态 空格/回车「下一句」走既有 saveAttempt（mode='free-text'、hintLevel 恒 0）前进，末句 verdict；
  * - onSettings 切模式即时重建输入组件，当前句 index 不丢；
  * - FreeTextSlotsInput 纯模型（commit/retreat/goto/judge/finals）与组件桩单测另节覆盖。
  */
@@ -172,7 +174,13 @@ const mkEl = (): StubEl => {
 /** host 桩：barQuery 的屏内落点（顶栏壳槽在 node 下为 null，barQuery 直接落到 host 桩）+ 组件挂载落点。
  *  所有桩的 querySelector 共用同一解析器：FreeTextSlotsInput 等组件在桩宿主上真实挂载时，
  *  .slot-input / [data-ref="slots"] / [data-ref="ftx-diff"] 落到同一批可断言桩元素。 */
-function stubHost(): { el: HTMLElement; ref: (name: string) => StubEl } {
+/** .session 桩的 classList：add/remove 用 spy 承接（整句模式 patchChrome add('no-thumb') 收掉拇指区
+ *  第三行、逐词模式 remove；folded 折叠态经 toggle——桩无 toggle，既有折叠用例不经此桩）。 */
+type SessionStub = {
+  classList: { add: Mock; remove: Mock; contains: (c: string) => boolean }
+}
+
+function stubHost(): { el: HTMLElement; ref: (name: string) => StubEl; session: SessionStub } {
   const refs = new Map<string, StubEl>()
   const ref = (name: string): StubEl => {
     if (!refs.has(name)) {
@@ -193,14 +201,14 @@ function stubHost(): { el: HTMLElement; ref: (name: string) => StubEl } {
     if (a) return ref(`act:${a[1]}`) // patchChrome 按 data-act 揭/藏拇指区按钮（B3 显隐口径）
     return sel === '.session' ? session : null
   }
-  const session = { classList: { add: () => {}, remove: () => {}, contains: () => false } }
+  const session: SessionStub = { classList: { add: vi.fn(), remove: vi.fn(), contains: () => false } }
   const el = mkEl() as unknown as HTMLElement & { isConnected: boolean; dataset: Record<string, string>; onclick: unknown; onpointerdown: unknown }
   ;(el as unknown as Record<string, unknown>).isConnected = true
   ;(el as unknown as Record<string, unknown>).dataset = {}
   ;(el as unknown as Record<string, unknown>).onclick = null
   ;(el as unknown as Record<string, unknown>).onpointerdown = null
   ;(el as unknown as { querySelector: (sel: string) => unknown }).querySelector = resolve
-  return { el, ref }
+  return { el, ref, session }
 }
 
 /** 解析快捷键提示条 HTML 为「键帽组 → 动作名」（行为级断言，不钉 span/class 排版细节） */
@@ -383,24 +391,76 @@ describe('听写页 · B3 双模式分派与整句流程（free-text = 槽位输
     for (let i = 0; i < 8; i++) await Promise.resolve()
   }
 
+  /** .session 的 no-thumb 调用计数：整句模式 patchChrome add（拇指区收起、第三行高度让给作答卡），逐词模式 remove */
+  const noThumbCalls = (h: ReturnType<typeof stubHost>): { added: number; removed: number } => ({
+    added: h.session.classList.add.mock.calls.filter((c) => c[0] === 'no-thumb').length,
+    removed: h.session.classList.remove.mock.calls.filter((c) => c[0] === 'no-thumb').length,
+  })
+  /** .session 的 no-thumb 最新态（模式切换用例看翻转） */
+  const noThumb = (h: ReturnType<typeof stubHost>): 'on' | 'off' => {
+    const cls = h.session.classList
+    const events: Array<{ order: number; on: boolean }> = []
+    cls.add.mock.calls.forEach((c, i) => c[0] === 'no-thumb' && events.push({ order: cls.add.mock.invocationCallOrder[i], on: true }))
+    cls.remove.mock.calls.forEach((c, i) => c[0] === 'no-thumb' && events.push({ order: cls.remove.mock.invocationCallOrder[i], on: false }))
+    events.sort((a, b) => a.order - b.order)
+    return events.at(-1)?.on ? 'on' : 'off'
+  }
+  /** 检查态（替代旧「检查」钮 disabled + 「重写」「下一句」钮揭示三断言）：输入锁定 + aria 键位文案 + 提示条 */
+  const expectChecked = (h: ReturnType<typeof stubHost>): void => {
+    expect(h.ref('ftx-input').readOnly).toBe(true) // 检查锁定（原「检查」钮 disabled）
+    expect(h.ref('ftx-input').attrs['aria-label']).toBe('已检查 · 空格/回车下一句，退格重写') // 原「下一句」「重写」钮揭示
+    expect(hintPairs(h.ref('shortcut-bar').innerHTML)).toEqual([[['空格', '回车'], '下一句'], [['⌫'], '重写']])
+  }
+  /** 编辑态（替代旧「下一句」「重写」钮收起 + 「检查」可用）：输入可写 + 提示条仍是填空键位（无「下一句」）。
+   *  aria-label 不作判据：桩宿主不解析 innerHTML（初始文案只在模板串），且 load() 不重置 aria-label
+   *  （既有缺陷：下一句后 aria 仍停在「已检查」文案，见报告 Coverage Gaps） */
+  const expectEditing = (h: ReturnType<typeof stubHost>): void => {
+    expect(h.ref('ftx-input').readOnly).toBe(false)
+    const acts = hintPairs(h.ref('shortcut-bar').innerHTML).map((p) => p[1])
+    expect(acts.length).toBeGreaterThan(0) // 提示条仍展示填空键位
+    expect(acts).not.toContain('下一句')
+  }
+  /** 键盘入口（三钮已删，全部走 .slot-input keydown → 组件 onKey）：编辑态回车 = 判分（原「检查」钮） */
+  const checkByKey = (h: ReturnType<typeof stubHost>): void => {
+    h.ref('ftx-input').fire('keydown', { key: 'Enter' })
+  }
+  /** 检查态退格 = 重写（原「重写」钮 data-act=rewrite） */
+  const rewriteByKey = (h: ReturnType<typeof stubHost>): void => {
+    h.ref('ftx-input').fire('keydown', { key: 'Backspace' })
+  }
+  /** 检查态空格 = 下一句（原「下一句」钮 data-act=next-seg → onKey → cb.onNext → doNext，落库+前进） */
+  const nextBySpace = (h: ReturnType<typeof stubHost>): void => {
+    h.ref('ftx-input').fire('keydown', { key: ' ' })
+  }
+  /** 检查态回车 = 下一句（与空格同分派） */
+  const nextByEnter = (h: ReturnType<typeof stubHost>): void => {
+    h.ref('ftx-input').fire('keydown', { key: 'Enter' })
+  }
+
   it('模式分派：defaultMode=free-text（默认档）→ FreeTextSlotsInput 入驻宿主、ClozeInput 不实例化', async () => {
     const h = await mountN({ defaultMode: 'free-text' })
     expect(clozeCount(slotsMod)).toBe(0) // 逐词组件不上场
     expect(h.ref('ftx-slots').innerHTML).toContain('slot-cur') // 槽区已建（当前槽打字位）
     expect(h.ref('ftx-slots').innerHTML).not.toContain('slot-ok') // 填空中无红绿（不判分口径）
-    expect(h.ref('check-btn').hidden).toBe(false) // 「检查」入口可见
-    expect(h.ref('check-btn').disabled).toBe(true) // 无内容禁用
-    expect(h.ref('rewrite-btn').hidden).toBe(true) // 未检查无「重写」
-    expect(h.ref('next-btn').hidden).toBe(true) // 未检查无「下一句」（收口门：无死口）
+    // 拇指区无按钮（检查/重写/下一句三钮已删）→ .session 挂 no-thumb 收掉第三行；操作入口全在键盘提示条
+    expect(noThumb(h)).toBe('on')
+    expect(noThumbCalls(h).added).toBeGreaterThan(0) // patchChrome 显式 add('no-thumb')
+    expect(noThumbCalls(h).removed).toBe(0)
     expect(h.ref('shortcut-bar').hidden).toBe(false) // 整句模式提示条展示（四态文案见专测）
+    expectEditing(h)
+    expect(hintPairs(h.ref('shortcut-bar').innerHTML)).toEqual([
+      [['空格'], '下一词'],
+      [['回车'], '判分'], // 「检查」入口 = 编辑态回车（原「检查」钮）
+      [['⌫'], '回上一词'],
+    ])
   })
 
-  it('模式分派：defaultMode=cloze → ClozeInput 入驻宿主、整句三钮恒 hidden（逐词流程零改动）', async () => {
+  it('模式分派：defaultMode=cloze → ClozeInput 入驻宿主、.session 不挂 no-thumb（拇指区四钮照旧，逐词流程零改动）', async () => {
     const h = await mountN({ defaultMode: 'cloze' })
     expect(clozeCount(slotsMod)).toBe(1)
-    expect(h.ref('check-btn').hidden).toBe(true)
-    expect(h.ref('rewrite-btn').hidden).toBe(true)
-    expect(h.ref('next-btn').hidden).toBe(true)
+    expect(noThumb(h)).toBe('off') // 逐词模式拇指区保留：patchChrome 显式 remove('no-thumb')
+    expect(noThumbCalls(h).added).toBe(0)
+    expect(noThumbCalls(h).removed).toBeGreaterThan(0)
     expect(h.ref('act:submit').hidden).toBe(false) // 「交卷判定」保持
     expect(h.ref('act:h2').hidden).toBe(false)
     expect(h.ref('cloze-legend').style.display).toBe('') // 逐词图例保持
@@ -415,13 +475,11 @@ describe('听写页 · B3 双模式分派与整句流程（free-text = 槽位输
     expect(h.ref('ftx-slots').innerHTML).toContain('data-rew="0" role="button">where</span>') // 已填词中性展示（显式交词存归一化 token，与 cloze 展示口径一致）
     expect(h.ref('ftx-slots').innerHTML).not.toContain('slot-ok')
     expect(h.ref('ftx-slots').innerHTML).not.toContain('slot-bad')
-    expect(h.ref('next-btn').hidden).toBe(true) // 未检查：下一句不出现
-    expect(h.ref('check-btn').disabled).toBe(false) // 有内容 → 检查放开
+    expectEditing(h) // 未检查：编辑态（原「下一句」钮不出现）
+    expect(hintPairs(h.ref('shortcut-bar').innerHTML)).toEqual([[['空格', '回车'], '判分'], [['⌫'], '回上一词']]) // 有内容 → 回车判分入口放开（原「检查」钮 disabled=false）
     expect(h.ref('status-chip').textContent).toBe('已填 3/4 词 · 空格跳词 · 填完自动检查')
     typeWord(h, 'bex') // 第 4 词（错拼）→ 末槽显式交词后自动整句检查
-    expect(h.ref('next-btn').hidden).toBe(false) // 检查后出现
-    expect(h.ref('rewrite-btn').hidden).toBe(false)
-    expect(h.ref('check-btn').disabled).toBe(true) // 检查后锁定
+    expectChecked(h) // 检查后：锁定 + 键位切到 空格/回车=下一句、⌫=重写（原「下一句」「重写」钮揭示 + 「检查」锁定）
     expect(h.ref('ftx-slots').innerHTML).toContain('slot-bad') // 错词标红
     expect(h.ref('ftx-slots').innerHTML).toContain('bee') // 正确拼写角标（slot.answer）
     expect(h.ref('ftx-diff').innerHTML).toContain('w-bad') // diff 行「→ 正确词」标色
@@ -452,13 +510,13 @@ describe('听写页 · B3 双模式分派与整句流程（free-text = 槽位输
     expect(input.value).toBe('')
   })
 
-  it('检查→下一句落库参数：mode=free-text、wordAttempts=整句判定契约、hintLevel 恒 0，并前进下一句', async () => {
+  it('检查态空格→下一句落库参数：mode=free-text、wordAttempts=整句判定契约、hintLevel 恒 0，并前进下一句', async () => {
     const h = await mountN({ defaultMode: 'free-text' })
     typeWord(h, 'Where')
     typeWord(h, 'is')
     typeWord(h, 'the')
     typeWord(h, 'bex') // 末槽显式交词后自动检查
-    clickAct(h, { act: 'next-seg' })
+    nextBySpace(h) // 检查态空格 = 下一句（原「下一句」钮 → 同走 doNext）
     await flush()
     const expected = judgeFreeTextAttempt('Where is the bex', 'Where is the bee?')
     expect(repo.saveAttempt).toHaveBeenCalledTimes(1)
@@ -474,7 +532,7 @@ describe('听写页 · B3 双模式分派与整句流程（free-text = 槽位输
     )
     expect(lastPlayer(playerMod).load).toHaveBeenLastCalledWith(expect.anything(), 4000, 8000) // 前进第 2 句
     expect(h.ref('ftx-slots').innerHTML).toContain('slot-cur') // 新句槽区重建
-    expect(h.ref('next-btn').hidden).toBe(true) // 新句未检查：按钮收起
+    expectEditing(h) // 新句未检查：编辑态（原「下一句」钮收起）
   })
 
   it('F3：整句连句顶栏进度/「一次过 N」即时刷新（doNext 本地记账与 statusAfterAttempt/computeFirstTryPass 同口径）', async () => {
@@ -484,58 +542,62 @@ describe('听写页 · B3 双模式分派与整句流程（free-text = 槽位输
     ]
     const h = await mountN({ defaultMode: 'free-text' }, segs)
     for (const w of ['Wherr', 'iz', 'zee', 'bee']) typeWord(h, w) // 第 1 句含错 → 自动检查未通过
-    clickAct(h, { act: 'next-seg' })
+    nextBySpace(h)
     await flush()
     expect(h.ref('chip-stat').textContent).toBe('句 0/3 · 一次过 0') // attempting 不计 done、fail 不计一次过
     for (const w of ['The', 'bee', 'is', 'here']) typeWord(h, w) // 第 2 句全对
-    clickAct(h, { act: 'next-seg' })
+    nextBySpace(h)
     await flush()
     expect(h.ref('chip-stat').textContent).toBe('句 1/3 · 一次过 1') // 本地记账后 renderAll 即时刷新
   })
 
-  it('「检查」按钮可随时整句评分：含未填/跳过槽（记 missed）也可检查；未检查时 next-seg 不落库不前进', async () => {
+  it('编辑态回车可随时整句评分：含未填/跳过槽（记 missed）也可检查；未检查时空格/回车不落库不前进', async () => {
     const h = await mountN({ defaultMode: 'free-text' })
     typeWord(h, 'Where') // 显式空格交词
     pressSpace(h) // 第一次空格 = 明确跳过当前槽（D4 语义，检查时 missed）
     expect(h.ref('ftx-slots').innerHTML).toContain('跳过')
     expect(h.ref('ftx-slots').innerHTML).toContain('slot-cur" data-cur="2"')
     typeWord(h, 'is')
-    clickAct(h, { act: 'check' }) // 半截句子主动检查
+    checkByKey(h) // 编辑态回车 = 整句判分（原「检查」钮）—— 半截句子主动检查
+    expectChecked(h)
     expect(h.ref('ftx-slots').innerHTML).toContain('slot-miss')
     expect(h.ref('ftx-slots').innerHTML).toContain('漏') // 检查后跳过/未填统一按 missed 标黄
     expect(h.ref('ftx-diff').innerHTML).toContain('w-miss')
     expect(h.ref('status-chip').textContent).toBe('未通过 · 2 处（错 0 · 漏 2 · 多 0）')
-    clickAct(h, { act: 'next-seg' })
+    nextBySpace(h) // 检查态空格 = 下一句
     await flush()
     const expected = judgeFreeTextAttempt('Where is', 'Where is the bee?')
     expect(repo.saveAttempt).toHaveBeenCalledWith(
       expect.objectContaining({ segmentId: 'set-1-s0', mode: 'free-text', passed: false, wordAttempts: expected.wordAttempts }),
     )
-    // 未检查不前进（双保险）：重挂后未检查直接点 next-seg → 不落库、不前进
+    // 未检查不前进（双保险）：重挂后未检查直接按空格（=跳词）/回车（=判分，纯跳过无内容 → 早退）→ 不落库、不前进
     await mountN({ defaultMode: 'free-text' })
     const savesBefore = (repo.saveAttempt as Mock).mock.calls.length
     const loadsBefore = lastPlayer(playerMod).load.mock.calls.length
-    clickAct(h, { act: 'next-seg' })
+    nextBySpace(h)
+    nextByEnter(h)
     await flush()
     expect(repo.saveAttempt).toHaveBeenCalledTimes(savesBefore) // 仍只是上面那一次
     expect(lastPlayer(playerMod).load).toHaveBeenCalledTimes(loadsBefore)
+    expectEditing(h)
   })
 
-  it('重写 = 回到可编辑状态：定位首个未过槽保留已填词，只改错词再检查后按新结果落库', async () => {
+  it('检查态退格=重写：回到可编辑状态，定位首个未过槽保留已填词，只改错词再检查后按新结果落库', async () => {
     const h = await mountN({ defaultMode: 'free-text' })
     typeWord(h, 'Where')
     typeWord(h, 'is')
     typeWord(h, 'the')
     typeWord(h, 'bex') // 末槽显式交词后自动检查：末词错
-    clickAct(h, { act: 'rewrite' })
-    expect(h.ref('next-btn').hidden).toBe(true) // 回到编辑态：下一句收起
-    expect(h.ref('check-btn').disabled).toBe(false)
-    expect(h.ref('ftx-input').readOnly).toBe(false)
+    expectChecked(h)
+    rewriteByKey(h) // 检查态退格 = 重写（原「重写」钮）
+    expectEditing(h) // 回到编辑态：输入解锁、键位回填空态（原「下一句」钮收起 + 「检查」放开）
+    expect(hintPairs(h.ref('shortcut-bar').innerHTML)).toEqual([[['空格', '回车'], '判分'], [['⌫'], '回上一词']]) // 其余槽已填：回车再判分
     expect(h.ref('ftx-input').value).toBe('bex') // 错词退回输入缓冲可改（只改错词）
     typeWord(h, 'bee') // 改对 → 末槽显式交词后自动再检查
     expect(h.ref('ftx-slots').innerHTML).toContain('slot-ok')
     expect(h.ref('status-chip').textContent).toBe('通过 · 逐词全对')
-    clickAct(h, { act: 'next-seg' })
+    expectChecked(h)
+    nextBySpace(h)
     await flush()
     expect(repo.saveAttempt).toHaveBeenCalledWith(
       expect.objectContaining({ segmentId: 'set-1-s0', mode: 'free-text', passed: true, hintLevel: 0 }),
@@ -550,7 +612,7 @@ describe('听写页 · B3 双模式分派与整句流程（free-text = 槽位输
     segs[0] = { ...segs[0], status: 'passed' } // 第 1 句已终态
     const h = await mountN({ defaultMode: 'free-text' }, segs, segs[1])
     for (const w of ['The', 'bee', 'is', 'here']) typeWord(h, w) // 全对 → 末槽交词后自动检查
-    clickAct(h, { act: 'next-seg' })
+    nextBySpace(h) // 检查态空格 = 下一句（末句）
     await flush()
     expect(repo.saveAttempt).toHaveBeenCalledWith(
       expect.objectContaining({ segmentId: 'set-1-s1', mode: 'free-text', passed: true, hintLevel: 0 }),
@@ -566,7 +628,7 @@ describe('听写页 · B3 双模式分派与整句流程（free-text = 槽位输
     typeWord(h, 'is')
     typeWord(h, 'the')
     typeWord(h, 'bee')
-    clickAct(h, { act: 'next-seg' })
+    nextBySpace(h)
     await flush()
     expect(lastPlayer(playerMod).load).toHaveBeenCalledTimes(1) // 停在本句
     expect(h.ref('submit-err-bar').style.display).toBe('flex') // 人话错误条（复用交卷失败条）
@@ -583,28 +645,29 @@ describe('听写页 · B3 双模式分派与整句流程（free-text = 槽位输
     for (const fn of winListeners.get(settingsView.SETTINGS_EVENT) ?? []) {
       fn({ detail: settingsRec({ defaultMode: 'free-text' }) })
     }
-    expect(h.ref('check-btn').hidden).toBe(false) // 整句控件即时揭示
+    expect(h.ref('shortcut-bar').hidden).toBe(false) // 整句控件即时揭示：键位提示条（原「检查」钮）
+    expectEditing(h)
+    expect(noThumb(h)).toBe('on') // 切到整句 → .session 即时挂 no-thumb（拇指区收起）
     expect(h.ref('act:submit').hidden).toBe(true) // cloze 专属控件即时隐藏
     expect(h.ref('cloze-legend').style.display).toBe('none')
     expect(lastPlayer(playerMod).load.mock.calls.length).toBe(loadCallsBefore) // 不重载媒体（当前句不变）
     // 进度（当前句 index）不丢：在重建后的组件里填完整句 → 下一句落库仍落在本句上
     for (const w of ['Where', 'is', 'the', 'bee']) typeWord(h, w)
-    clickAct(h, { act: 'next-seg' })
+    nextBySpace(h)
     await flush()
     expect(repo.saveAttempt).toHaveBeenCalledWith(expect.objectContaining({ segmentId: 'set-1-s0', mode: 'free-text' }))
   })
 
-  it('onSettings 切回 cloze：逐词流程即时回归（ClozeInput 重建并载入当前句，整句三钮收起）', async () => {
+  it('onSettings 切回 cloze：逐词流程即时回归（ClozeInput 重建并载入当前句，no-thumb 摘掉、四钮回归）', async () => {
     const h = await mountN({ defaultMode: 'free-text' })
+    expect(noThumb(h)).toBe('on')
     for (const fn of winListeners.get(settingsView.SETTINGS_EVENT) ?? []) {
       fn({ detail: settingsRec({ defaultMode: 'cloze' }) })
     }
     expect(clozeCount(slotsMod)).toBe(1) // cloze 组件重建
     expect(h.ref('act:submit').hidden).toBe(false)
     expect(h.ref('act:h2').hidden).toBe(false)
-    expect(h.ref('check-btn').hidden).toBe(true)
-    expect(h.ref('rewrite-btn').hidden).toBe(true)
-    expect(h.ref('next-btn').hidden).toBe(true)
+    expect(noThumb(h)).toBe('off') // 切回逐词 → .session 即时摘掉 no-thumb（跟随模式翻转）
     expect(h.ref('cloze-legend').style.display).toBe('')
     const clozeInst = (slotsMod as unknown as { __clozeInstances: Array<{ load: Mock }> }).__clozeInstances.at(-1)!
     expect(clozeInst.load).toHaveBeenCalledWith('Where is the bee?') // 当前句文本重载（index 不丢）
@@ -623,8 +686,9 @@ describe('听写页 · B3 双模式分派与整句流程（free-text = 槽位输
     expect(lastPlayer(playerMod).load).toHaveBeenCalledTimes(1) // cloze 无「下一句」前进（交卷即出屏）
   })
 
-  it('free-text chrome 口径：cloze 专属控件全隐藏（hintsUsed 恒 0），检查后「下一句」揭示', async () => {
+  it('free-text chrome 口径：cloze 专属控件全隐藏（hintsUsed 恒 0），检查后键位切到下一句/重写', async () => {
     const h = await mountN({ defaultMode: 'free-text' })
+    expect(noThumb(h)).toBe('on')
     expect(h.ref('act:submit').hidden).toBe(true) // 交卷判定
     expect(h.ref('act:h2').hidden).toBe(true) // H2
     expect(h.ref('act:h3').hidden).toBe(true) // H3
@@ -634,11 +698,11 @@ describe('听写页 · B3 双模式分派与整句流程（free-text = 槽位输
     expect(h.ref('confirm-bar').style.display).toBe('none') // 确认条
     expect(h.ref('cloze-legend').style.display).toBe('none') // 逐词图例（跳过/退格文案）
     for (const w of ['Where', 'is', 'the', 'bee']) typeWord(h, w) // 全对 → 末槽交词后自动检查
-    expect(h.ref('next-btn').hidden).toBe(false) // 检查后出现
+    expectChecked(h) // 检查后：键位切到 空格/回车=下一句、⌫=重写（原「下一句」钮揭示）
     expect(h.ref('status-chip').textContent).toBe('通过 · 逐词全对')
   })
 
-  it('回车中途直接判分：半句回车 → 检查锁定、下一句/重写揭示、半截缓冲入槽', async () => {
+  it('回车中途直接判分：半句回车 → 检查锁定、键位切到下一句/重写、半截缓冲入槽', async () => {
     const h = await mountN({ defaultMode: 'free-text' })
     typeWord(h, 'Where')
     typeWord(h, 'is')
@@ -646,14 +710,11 @@ describe('听写页 · B3 双模式分派与整句流程（free-text = 槽位输
     input.value = 'the'
     input.fire('input') // 半截缓冲只镜像，不交词
     input.fire('keydown', { key: 'Enter' }) // 中途回车 = 直接判分
-    expect(h.ref('next-btn').hidden).toBe(false)
-    expect(h.ref('rewrite-btn').hidden).toBe(false)
-    expect(h.ref('check-btn').disabled).toBe(true)
-    expect(h.ref('ftx-input').readOnly).toBe(true)
+    expectChecked(h) // 检查锁定 + 键位切到 空格/回车=下一句、⌫=重写（原「下一句」「重写」钮揭示 + 「检查」锁定）
     expect(h.ref('status-chip').textContent).toBe('未通过 · 1 处（错 0 · 漏 1 · 多 0）')
     expect(h.ref('ftx-slots').innerHTML).toContain('slot-ok">the</span>') // 半截缓冲 'the' 已入第 3 槽（未丢）
     expect(input.value).toBe('')
-    clickAct(h, { act: 'next-seg' })
+    nextBySpace(h)
     await flush()
     const expected = judgeFreeTextAttempt('Where is the', 'Where is the bee?')
     expect(repo.saveAttempt).toHaveBeenCalledWith(
@@ -661,26 +722,43 @@ describe('听写页 · B3 双模式分派与整句流程（free-text = 槽位输
     )
   })
 
-  it('空内容回车 = no-op：不检查、不锁输入、下一句仍收起', async () => {
+  it('空内容回车 = no-op：不检查、不锁输入、仍为编辑态（无内容 → 判分入口等同禁用）', async () => {
     const h = await mountN({ defaultMode: 'free-text' })
-    h.ref('ftx-input').fire('keydown', { key: 'Enter' })
-    expect(h.ref('next-btn').hidden).toBe(true)
-    expect(h.ref('rewrite-btn').hidden).toBe(true)
-    expect(h.ref('check-btn').disabled).toBe(true)
-    expect(h.ref('ftx-input').readOnly).toBe(false)
+    checkByKey(h)
+    expectEditing(h) // 原「检查」钮 disabled（无内容）+ 「下一句」「重写」收起
+    expect(h.ref('status-chip').textContent).toBe('已填 0/4 词 · 空格跳词 · 填完自动检查') // 未检查
   })
 
   it('检查态空格 = 下一句：走 doNext 落库（mode=free-text、hintLevel 恒 0）并前进下一句', async () => {
     const h = await mountN({ defaultMode: 'free-text' })
     for (const w of ['Where', 'is', 'the', 'bee']) typeWord(h, w) // 末槽空格 → 自动检查
-    expect(h.ref('next-btn').hidden).toBe(false)
-    h.ref('ftx-input').fire('keydown', { key: ' ' }) // 检查态空格 = 下一句
+    expectChecked(h)
+    nextBySpace(h) // 检查态空格 = 下一句
     await flush()
     expect(repo.saveAttempt).toHaveBeenCalledTimes(1)
     expect(repo.saveAttempt).toHaveBeenCalledWith(
       expect.objectContaining({ segmentId: 'set-1-s0', mode: 'free-text', passed: true, hintLevel: 0 }),
     )
     expect(lastPlayer(playerMod).load).toHaveBeenLastCalledWith(expect.anything(), 4000, 8000) // 前进第 2 句
+  })
+
+  it('检查态连按不重复落库：落库在途期间第二次 空格/回车 被 doNext 的 submitted 守卫吞掉，只前进一次', async () => {
+    const h = await mountN({ defaultMode: 'free-text' })
+    for (const w of ['Where', 'is', 'the', 'bee']) typeWord(h, w) // 末槽空格 → 自动检查
+    expectChecked(h)
+    let resolveSave!: (row: { id: string }) => void
+    ;(repo.saveAttempt as Mock).mockImplementationOnce(() => new Promise<{ id: string }>((res) => (resolveSave = res))) // IDB 在途
+    nextBySpace(h) // 第一次：进 doNext，submitted=true，等落库
+    nextByEnter(h) // 第二次（在途）：守卫早退
+    nextBySpace(h) // 第三次（仍在途）：同上
+    await flush()
+    expect(repo.saveAttempt).toHaveBeenCalledTimes(1)
+    expect(lastPlayer(playerMod).load).toHaveBeenCalledTimes(1) // 仅挂载时的载入，未前进
+    resolveSave({ id: 'set-1-s0#1' })
+    await flush()
+    expect(repo.saveAttempt).toHaveBeenCalledTimes(1)
+    expect(lastPlayer(playerMod).load).toHaveBeenLastCalledWith(expect.anything(), 4000, 8000) // 落库完成后只前进一次
+    expectEditing(h)
   })
 
   it('检查态回车 = 下一句：末句走既有 verdict 跳转', async () => {
@@ -690,7 +768,8 @@ describe('听写页 · B3 双模式分派与整句流程（free-text = 槽位输
     segs[0] = { ...segs[0], status: 'passed' } // 第 1 句已终态 → 第 2 句为末句
     const h = await mountN({ defaultMode: 'free-text' }, segs, segs[1])
     for (const w of ['The', 'bee', 'is', 'here']) typeWord(h, w) // 末槽空格 → 自动检查
-    h.ref('ftx-input').fire('keydown', { key: 'Enter' }) // 检查态回车 = 下一句
+    expectChecked(h)
+    nextByEnter(h) // 检查态回车 = 下一句
     await flush()
     expect(repo.saveAttempt).toHaveBeenCalledWith(
       expect.objectContaining({ segmentId: 'set-1-s1', mode: 'free-text', passed: true, hintLevel: 0 }),
@@ -698,17 +777,32 @@ describe('听写页 · B3 双模式分派与整句流程（free-text = 槽位输
     expect(loc.hash).toMatch(/^#\/verdict\/set-1\/set-1-s1%231$/)
   })
 
-  it('检查态退格 = 重写：解锁回改、下一句/重写收起、首个未过槽词退回缓冲', async () => {
+  it('检查态退格 = 重写：解锁回改、键位回填空态、首个未过槽词退回缓冲', async () => {
     const h = await mountN({ defaultMode: 'free-text' })
     for (const w of ['Where', 'zz', 'the', 'bex']) typeWord(h, w) // 末槽空格 → 自动检查（2 错）
-    expect(h.ref('next-btn').hidden).toBe(false)
-    h.ref('ftx-input').fire('keydown', { key: 'Backspace' }) // 检查态退格 = 重写
-    expect(h.ref('ftx-input').readOnly).toBe(false)
+    expectChecked(h)
+    rewriteByKey(h) // 检查态退格 = 重写
+    expectEditing(h) // 原「下一句」「重写」收起 + 「检查」放开
     expect(h.ref('ftx-input').value).toBe('zz') // 首个未过槽（第 1 槽 wrong）词退回缓冲
-    expect(h.ref('next-btn').hidden).toBe(true)
-    expect(h.ref('rewrite-btn').hidden).toBe(true)
-    expect(h.ref('check-btn').disabled).toBe(false)
     expect(h.ref('status-chip').textContent).toBe('已填 3/4 词 · 空格跳词 · 填完自动检查') // 回到填空态
+  })
+
+  it('拇指区无按钮可点：合成 click(data-act=check/rewrite/next-seg) 全部 no-op（onClick 不再认三钮，入口只剩键盘）', async () => {
+    const h = await mountN({ defaultMode: 'free-text' })
+    typeWord(h, 'Where')
+    typeWord(h, 'is')
+    clickAct(h, { act: 'check' }) // 编辑态合成点击：不评分
+    expectEditing(h)
+    expect(h.ref('ftx-slots').innerHTML).not.toContain('slot-ok')
+    checkByKey(h) // 键盘判分 → 检查态
+    expectChecked(h)
+    clickAct(h, { act: 'rewrite' }) // 检查态合成点击：不重写
+    expectChecked(h)
+    clickAct(h, { act: 'next-seg' }) // 检查态合成点击：不落库、不前进
+    await flush()
+    expect(repo.saveAttempt).not.toHaveBeenCalled()
+    expect(lastPlayer(playerMod).load).toHaveBeenCalledTimes(1) // 仅挂载时的载入
+    expectChecked(h)
   })
 
   it('屏层快捷键提示条：随会话态换四态文案；cloze 模式恒 hidden', async () => {
@@ -897,6 +991,34 @@ describe('B3 · FreeTextSlotsInput 会话模型（填空不判分，检查整句
     expect(c.state.typing).toBe('xyz')
     expect(input.value).toBe('xyz')
     expect(slots.innerHTML).toContain('data-cur="1"')
+    c.destroy()
+  })
+
+  it('组件：当前槽固定宽 + 打字区 .tw；输入超槽宽后 render 把 .tw 滚到尾部（scrollSlotTail），槽区 HTML 宽度口径不变', async () => {
+    const { FreeTextSlotsInput } = await import('./dictation')
+    const host = mkEl()
+    const input = mkEl()
+    const diff = mkEl()
+    const tw = { scrollWidth: 160, scrollLeft: 0 } // 桩布局：打字内容已超出槽宽
+    const slots = mkEl()
+    slots.querySelector = (sel: string): unknown => (sel === '.slot-cur .tw' && slots.innerHTML.includes('class="tw"') ? tw : null)
+    host.querySelector = (sel: string): unknown =>
+      sel === '.slot-input' ? input : sel === '[data-ref="slots"]' ? slots : sel === '[data-ref="ftx-diff"]' ? diff : sel === '.slot-cur .tw' ? slots.querySelector(sel) : null
+    const c = new FreeTextSlotsInput(host as unknown as HTMLElement, resolveRules(), {
+      onChange: () => {},
+      onChecked: () => {},
+    })
+    c.load('The quick brown fox jumps.') // 首词 The：槽宽 3
+    expect(slots.innerHTML).toContain('<span class="slot slot-cur" data-cur="0" style="--n:3"><span class="tw">')
+    input.value = 'quicker' // 7 字母打进 3 字符槽：整句模式不自动交词，缓冲全留在当前槽
+    input.fire('input')
+    expect(slots.innerHTML).toContain('<span class="tw"><span class="typing">quicker</span><span class="caret"></span></span>')
+    expect(slots.innerHTML).toContain('data-cur="0" style="--n:3"') // --n 仍是答案词长，不随 typing 变
+    expect(tw.scrollLeft).toBe(160) // render 末尾 scrollSlotTail：滚到尾部（隐藏左侧、露出正在输入的末尾）
+    tw.scrollLeft = 0
+    input.value = 'quicke' // 退一字仍超宽 → 再次重绘再次滚到尾部
+    input.fire('input')
+    expect(tw.scrollLeft).toBe(160)
     c.destroy()
   })
 
@@ -1209,7 +1331,17 @@ describe('听写页 · 播放器控制条与区域遮挡编排', () => {
     const errCb = p.on.mock.calls.find((c) => c[0] === 'error')![1] as (payload: { message: string }) => void
     errCb({ message: 'play() 被拒绝' })
     expect(h.ref('player-status').textContent).toBe('播放被拦 · 点按画面开始')
-    expect(h.ref('mask-title').textContent).toBe('播放被拦 · 点按画面开始')
+  })
+
+  it('全屏遮罩面板已删（默认不遮挡）：挂载模板不含 .mask 面板 / mask-title / .wave，状态只落 player-status', async () => {
+    const { h } = await mountVideo()
+    expect(h.el.innerHTML).not.toMatch(/<div class="mask["\s]/)
+    expect(h.el.innerHTML).not.toContain('mask-title')
+    expect(h.el.innerHTML).not.toContain('class="wave"')
+    // patchChrome 不再写 mask-title（无此 ref）；播放态/错误态文案只进 player-status
+    const p = lastPlayer(playerMod) as unknown as { on: Mock }
+    const errCb = p.on.mock.calls.find((c) => c[0] === 'error')![1] as (payload: { message: string }) => void
+    expect(() => errCb({ message: 'play() 被拒绝' })).not.toThrow()
   })
 
   it('pp-use 随 playing 切图标：播放中 → i-pause，暂停 → i-play', async () => {
@@ -1239,12 +1371,11 @@ describe('听写页 · 播放器控制条与区域遮挡编排', () => {
     expect(h.ref('mask-region').style.display).toBe('none')
   })
 
-  it('applyRegionMask：合法 maskRect + videoWidth>0 → has-region + contain 映射 inline 落位', async () => {
+  it('applyRegionMask：合法 maskRect + videoWidth>0 → contain 映射 inline 落位（display:block + px）；.session 不挂 has-region', async () => {
     const { h, vid } = await mountVideo({ media: { maskRect: { x: 0.25, y: 0.25, w: 0.5, h: 0.5 } } })
     const sp = spySession(h)
     vid!.fire('resize') // 重触发 applyRegionMask（挂载时已跑过一次）
-    expect(sp.add).toHaveBeenCalledWith('has-region')
-    expect(sp.remove).not.toHaveBeenCalled()
+    expect(sp.add).not.toHaveBeenCalledWith('has-region') // 遮挡态只由 inline 落位表达，不再挂状态类
     const region = h.ref('mask-region')
     expect(region.style.display).toBe('block')
     expect(region.style.left).toBe('100px')
@@ -1253,20 +1384,20 @@ describe('听写页 · 播放器控制条与区域遮挡编排', () => {
     expect(region.style.height).toBe('112.5px')
   })
 
-  it('applyRegionMask：无 maskRect → 移除 has-region + display:none（回退全屏遮罩）', async () => {
+  it('applyRegionMask：无 maskRect → 不遮挡（region display:none），.session 不含 has-region', async () => {
     const { h, vid } = await mountVideo()
     const sp = spySession(h)
     vid!.fire('resize')
-    expect(sp.remove).toHaveBeenCalledWith('has-region')
     expect(h.ref('mask-region').style.display).toBe('none')
+    expect(sp.add).not.toHaveBeenCalledWith('has-region')
   })
 
-  it('applyRegionMask：videoWidth=0（元数据未就绪）→ 不生效、display:none', async () => {
+  it('applyRegionMask：videoWidth=0（元数据未就绪）→ 不生效、display:none，.session 不含 has-region', async () => {
     const { h, vid } = await mountVideo({ video: { videoWidth: 0, videoHeight: 0 } })
     const sp = spySession(h)
     vid!.fire('resize')
-    expect(sp.remove).toHaveBeenCalledWith('has-region')
     expect(h.ref('mask-region').style.display).toBe('none')
+    expect(sp.add).not.toHaveBeenCalledWith('has-region')
   })
 
   it('点「遮挡区」→ mountMaskEditor；onSave 落库 setMediaMaskRect(mediaId, rect)', async () => {
@@ -1291,15 +1422,17 @@ describe('听写页 · 播放器控制条与区域遮挡编排', () => {
     expect(h.ref('mask-region').style.left).toBe('100px')
   })
 
-  it('点「遮挡区」onClear → setMediaMaskRect(mediaId, null)，区域回退全屏', async () => {
+  it('点「遮挡区」onClear → setMediaMaskRect(mediaId, null)，区域收起（听写时不遮挡）', async () => {
     const { h } = await mountVideo({ media: { maskRect: { x: 0.25, y: 0.25, w: 0.5, h: 0.5 } } })
     vi.stubGlobal('document', { activeElement: null })
     expect(h.ref('mask-region').style.display).toBe('block')
+    const sp = spySession(h) // 换上可断言 classList（清除前后都不挂状态类）
     clickAct(h, { act: 'mask-edit' })
     const mountEditor = maskEditorMod.mountMaskEditor as Mock
     const opts = mountEditor.mock.calls[0][0] as { onClear: () => Promise<void> }
     await opts.onClear()
     expect(repo.setMediaMaskRect).toHaveBeenCalledWith('media-1', null)
     expect(h.ref('mask-region').style.display).toBe('none')
+    expect(sp.add).not.toHaveBeenCalledWith('has-region')
   })
 })

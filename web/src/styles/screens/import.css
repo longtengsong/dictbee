@@ -77,8 +77,20 @@
 .summary { display: flex; gap: 8px; flex-wrap: wrap; }
 .summary .chip { min-height: 32px; }
 
-/* 遮挡区行（ready 态）：状态 chip + 设置/调整/清除按钮 */
+/* 遮挡区行（ready 态，可选提示不强制）：
+   已设置 = 状态 chip + 调整/清除按钮 */
 .mask-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+/* 未设置 = 醒目「可选」提示块（同 .cli-down 的虚线框 + 柔底口径，走琥珀色令牌：提示而非错误）：
+   琥珀 chip 点题 + 一句说明（弹性占满、窄屏换行）+ 设置按钮贴右；不阻断「开始解析」 */
+.mask-row-opt {
+  gap: 10px;
+  padding: 10px 14px;
+  border: 1px dashed color-mix(in srgb, var(--honey) 55%, transparent);
+  border-radius: var(--r-m);
+  background: var(--honey-soft);
+}
+.mask-row-opt p { flex: 1 1 240px; margin: 0; font-size: var(--fs-13); color: var(--honey); line-height: 1.6; }
+.mask-row-opt .btn { margin-left: auto; }
 
 .out-row { display: flex; gap: var(--sp-3); align-items: stretch; flex-wrap: wrap; }
 .out {

@@ -19,7 +19,7 @@ export interface TemplateOpts {
   /** 同语法句段位（CLI v2.1 组标记；partCount>1 时展示「第 n 句(p/c)」） */
   partIndex?: number
   partCount?: number
-  /** 循环间停（settings.loopGapMs，遮罩面板文案） */
+  /** 循环间停（settings.loopGapMs，播放控制条间停标签） */
   loopGapMs: number
   /** 初始变速（thumb 变速按钮标签） */
   rateLabel: string
@@ -67,20 +67,10 @@ export function template(o: TemplateOpts): string {
         </div>
         <div class="fold"><button class="chip" type="button" data-act="fold" data-nofocus><svg><use href="/icons.svg#i-fwd"/></svg>折叠视频区，给输入让位</button></div>
 
-        <!-- 点按视频播放/暂停（纯命中层；.mask 退化为视觉层） -->
+        <!-- 点按视频播放/暂停（纯命中层，压在 video 上、区域遮罩与控制条之下） -->
         <div class="video-hit" data-act="toggle" data-nofocus role="button" aria-label="播放/暂停"></div>
 
-        <!-- 全屏遮罩：无 maskRect 时显示；有 maskRect 时隐藏 -->
-        <div class="mask" aria-hidden="true">
-          <span class="lock"><svg><use href="/icons.svg#i-eye-off"/></svg></span>
-          <h2 data-ref="mask-title">画面已遮罩 · 只出声</h2>
-          <p>画面就是教材原文 = 答案。练习时默认遮住，靠耳朵写；需要提示再「看一眼」（会记入提示档位）。遮罩是自律辅助不是防作弊：随时可以暂停偷看，但看会被记录（三档诚实统计）。</p>
-          <div class="wave" aria-hidden="true">
-            <i style="height:10px"></i><i style="height:22px"></i><i style="height:34px"></i><i style="height:18px"></i><i style="height:28px"></i><i style="height:12px"></i><i style="height:30px"></i><i style="height:20px"></i><i style="height:8px"></i><i style="height:24px"></i><i style="height:14px"></i><i style="height:32px"></i>
-          </div>
-        </div>
-
-        <!-- 区域遮罩：仅遮字幕，黑色矩形由 JS 按 contain 映射定位 -->
+        <!-- 区域遮罩：用户设置了遮挡区才显示（无 maskRect = 画面不遮挡），黑色矩形由 JS 按 contain 映射定位 -->
         <div class="mask-region" data-ref="mask-region" aria-hidden="true"></div>
 
         <!-- 播放控制条：重播/减速/变速上移；循环/间停也从 .loop-meta 迁来 -->
@@ -102,7 +92,7 @@ export function template(o: TemplateOpts): string {
         <div class="reveal">
           <div class="banner">
             <svg><use href="/icons.svg#i-eye"/></svg>
-            <span>画面即原文 = 整句答案。看一眼 = 最高档提示 H4，本句将记为「已放弃」。</span>
+            <span>原文即答案。看一眼 = 最高档提示 H4，本句将记为「已放弃」。</span>
             <div class="peek-confirm">
               <button class="btn btn-sm btn-honey-soft" type="button" data-act="peek-confirm" data-nofocus>确认 · 记放弃并到下一句</button>
               <button class="btn btn-sm btn-ghost" type="button" data-act="peek-cancel" data-nofocus>取消，回去听写</button>
@@ -146,12 +136,10 @@ export function template(o: TemplateOpts): string {
       <span class="grow"></span>
       <button class="tbtn" type="button" data-act="h2" data-nofocus><svg><use href="/icons.svg#i-list"/></svg><b>首字母 H2</b><small>预填当前槽 · 提示后过</small></button>
       <button class="tbtn" type="button" data-act="h3" data-nofocus><svg><use href="/icons.svg#i-eye"/></svg><b>揭示一词 H3</b><small>揭开当前槽 · 可重复</small></button>
-      <button class="tbtn peek" type="button" data-act="peek" data-nofocus><svg><use href="/icons.svg#i-eye-off"/></svg><b>看一眼 H4</b><small>揭开画面 = 记放弃</small></button>
+      <button class="tbtn peek" type="button" data-act="peek" data-nofocus><svg><use href="/icons.svg#i-eye-off"/></svg><b>看一眼 H4</b><small>看原文 = 记放弃</small></button>
       <button class="tbtn submit" type="button" data-act="submit" data-nofocus><svg><use href="/icons.svg#i-check"/></svg><b>交卷判定</b><small data-ref="submit-small"></small></button>
-      <!-- B3 · 整句评分模式（free-text = 槽位输入+整句检查）专用三钮：patchChrome 按会话态揭/藏；cloze 模式恒 hidden -->
-      <button class="tbtn submit" type="button" data-act="check" data-nofocus data-ref="check-btn" hidden><svg><use href="/icons.svg#i-check"/></svg><b>检查</b><small>整句一次性评分 · 填空不判词</small></button>
-      <button class="tbtn" type="button" data-act="rewrite" data-nofocus data-ref="rewrite-btn" hidden><svg><use href="/icons.svg#i-loop"/></svg><b>重写</b><small>回到可编辑 · 可只改错词</small></button>
-      <button class="tbtn submit" type="button" data-act="next-seg" data-nofocus data-ref="next-btn" hidden><svg><use href="/icons.svg#i-fwd"/></svg><b>下一句</b><small>已检查 · 前进（末句进判定）</small></button>
+      <!-- 整句评分模式（free-text）无拇指区：检查/重写/下一句三钮已删，操作全走键盘（键位见 .shortcut-bar），
+           .session 由 dictation.ts patchChrome 按 no-thumb 收掉第三行；cloze 模式四钮不受影响 -->
     </div>
   </div>`
 }
@@ -180,7 +168,8 @@ export interface FreeSlotsView {
 
 /**
  * 整句评分模式槽区（.slots/.slot 类名照抄复用）：
- * 填空中——当前槽打字位（slot-cur）、已填词中性展示（无红绿、可点回改）、跳过虚线、空槽按词长占宽；
+ * 填空中——当前槽打字位（slot-cur，带 --n 固定宽 + .tw 包裹，同 slots.ts slotsHtml 口径）、
+ * 已填词中性展示（无红绿、可点回改）、跳过虚线、空槽按词长占宽；
  * 检查后——对绿（slot-ok）/错红带正确拼写角标（slot-bad + mark=答案词）/漏黄（slot-miss）；
  * 错漏槽带 data-rew 可点回改（重写定位 + 点槽直达共用）。
  */
@@ -196,7 +185,7 @@ export function freeSlotsHtml(v: FreeSlotsView): string {
         return `<span class="slot slot-miss" data-rew="${i}" role="button"><i class="mark">漏</i></span>`
       }
       if (i === v.cur) {
-        return `<span class="slot slot-cur" data-cur="${i}"><span class="typing">${esc(v.typing)}</span><span class="caret"></span><i class="mark">进行中</i></span>`
+        return `<span class="slot slot-cur" data-cur="${i}" style="--n:${slot.width}"><span class="tw"><span class="typing">${esc(v.typing)}</span><span class="caret"></span></span><i class="mark">进行中</i></span>`
       }
       if (text !== '') return `<span class="slot" data-rew="${i}" role="button">${esc(text)}</span>`
       if (v.skipped[i]) return `<span class="slot slot-miss" data-rew="${i}" role="button"><i class="mark">跳过</i></span>`

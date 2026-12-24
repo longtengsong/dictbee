@@ -8,11 +8,13 @@ import { computeFirstTryPass } from '../core/judge'
 import type { AttemptOutcome, NormRules } from '../core/types'
 import {
   cleanToken,
+  ClozeInput,
   firstUnresolved,
   newSession,
   reachedSlotWidth,
   retreat,
   rewrite,
+  scrollSlotTail,
   slotsHtml,
   submitWord,
   unresolvedCount,
@@ -20,6 +22,7 @@ import {
   useH3,
   visitedUnresolved,
 } from './slots'
+import { resolveRules } from '../core/normalize'
 
 const S = (text: string, rules?: Partial<NormRules>): ReturnType<typeof newSession> => {
   const s = newSession(text, rules)
@@ -214,7 +217,21 @@ describe('slotsHtml（类名照抄设计稿）', () => {
     expect(html).toContain('class="slot slot-ok">she')
     expect(html).toContain('slot slot-bad" data-rew="1" role="button">hva<i class="mark">✗ 未改对</i>')
     expect(html).toContain('class="slot slot--w" style="--n:7"') // 空槽按词长占位
-    expect(html).toContain('<span class="typing">sa</span><span class="caret"></span><i class="mark">进行中</i>')
+    // 打字区 + 光标包在 .tw 内（槽内裁切层：超宽隐藏左侧、不出滚动条）
+    expect(html).toContain('<span class="tw"><span class="typing">sa</span><span class="caret"></span></span><i class="mark">进行中</i>')
+  })
+
+  it('当前槽固定宽：class 后紧跟 data-cur 与 style="--n:<槽宽>"（宽度只由词长决定，与 typing 内容无关 → 零重排）', () => {
+    const s = S('she has said already')
+    submitWord(s, 'she')
+    submitWord(s, 'has')
+    expect(s.cur).toBe(2)
+    expect(s.slots[2].width).toBe(4)
+    // 打字内容远超槽宽，--n 仍是答案词长 4（CSS 按 --n 定宽，槽宽不随输入变）
+    expect(slotsHtml(s, 'saidxxxxxx')).toContain('<span class="slot slot-cur" data-cur="2" style="--n:4">')
+    // 与空槽同一套 --n 占宽口径（当前槽 = 「正在填的空槽」，视觉宽度无跳变）
+    expect(slotsHtml(s, '')).toContain('<span class="slot slot-cur" data-cur="2" style="--n:4">')
+    expect(slotsHtml(s, '')).toContain('class="slot slot--w" style="--n:7"')
   })
 
   it('跳过槽 = 虚线 + 跳过标记；全填后无空槽无打字区', () => {
@@ -226,6 +243,7 @@ describe('slotsHtml（类名照抄设计稿）', () => {
     expect(html).toContain('slot slot-miss" data-rew="1" role="button"><i class="mark">跳过</i>')
     expect(html).not.toContain('slot--w')
     expect(html).not.toContain('typing')
+    expect(html).not.toContain('class="tw"') // 无当前槽 → 无裁切层
   })
 
   it('重写中的红槽：旧词删除线 + 打字区', () => {
@@ -234,7 +252,9 @@ describe('slotsHtml（类名照抄设计稿）', () => {
     rewrite(s, 0)
     const html = slotsHtml(s, 's')
     expect(html).toContain('slot slot-cur slot-bad')
-    expect(html).toContain('<s>hva</s>')
+    expect(html).toContain('<span class="slot slot-cur slot-bad" data-cur="0" style="--n:3">')
+    // 旧词删除线也在 .tw 内（与打字区同层裁切，槽宽不变）
+    expect(html).toContain('<span class="tw"><s>hva</s><span class="typing">s</span><span class="caret"></span></span>')
   })
 
   it('H3 揭示的槽：绿锁定带 H3 标记', () => {
@@ -308,5 +328,84 @@ describe('槽满自动交词后的尾随空格（U8 回归修复：句 1 输入 
     submitWord(s3, 'one')
     useH3(s3)
     expect(s3.justFull).toBe(false)
+  })
+})
+
+/* ---- 最小 DOM 桩（node 无 DOM，照 dictation.test.ts 口径）：承接 ClozeInput 的宿主/输入框/槽区落点 ---- */
+type Listener = (ev: Record<string, unknown>) => void
+interface StubEl {
+  value: string
+  readOnly: boolean
+  title: string
+  innerHTML: string
+  attrs: Record<string, string>
+  listeners: Map<string, Listener[]>
+  addEventListener(type: string, fn: Listener): void
+  focus(): void
+  setAttribute(name: string, v: string): void
+  fire(type: string, ev?: Record<string, unknown>): void
+}
+const stubEl = (): StubEl => {
+  const el: StubEl = {
+    value: '', readOnly: false, title: '', innerHTML: '', attrs: {}, listeners: new Map(),
+    addEventListener(type, fn) {
+      const a = el.listeners.get(type) ?? []
+      a.push(fn)
+      el.listeners.set(type, a)
+    },
+    focus() {},
+    setAttribute(name, v) { el.attrs[name] = v },
+    fire(type, ev = {}) {
+      for (const fn of el.listeners.get(type) ?? []) fn({ preventDefault: () => {}, ...ev })
+    },
+  }
+  return el
+}
+
+describe('scrollSlotTail（当前槽尾部可见：槽宽固定、超宽隐藏左侧、无滚动条）', () => {
+  /**
+   * 桩根：'.slot-cur .tw' 只在槽区 HTML 真含 class="tw"（= 有当前槽）时命中，
+   * 模拟 innerHTML 渲染后的 DOM 查询；scrollWidth 由桩给定（node 无布局算不出）。
+   */
+  const stubTw = (html: () => string, scrollWidth: number) => {
+    const tw = { scrollWidth, scrollLeft: 0 }
+    const querySelector = (sel: string): unknown => (sel === '.slot-cur .tw' && html().includes('class="tw"') ? tw : null)
+    return { tw, querySelector }
+  }
+
+  it('有当前槽 .tw → scrollLeft 置为 scrollWidth（滚到尾部：隐藏左侧、露出正在输入的末尾）', () => {
+    const s = S('already')
+    const { tw, querySelector } = stubTw(() => slotsHtml(s, 'alread'), 180)
+    scrollSlotTail({ querySelector } as unknown as HTMLElement)
+    expect(tw.scrollLeft).toBe(180)
+  })
+
+  it('无当前槽（全填 / 槽区无 .tw）→ no-op，不抛', () => {
+    const { tw, querySelector } = stubTw(() => '<div class="slots"></div>', 0)
+    expect(() => scrollSlotTail({ querySelector } as unknown as HTMLElement)).not.toThrow()
+    expect(tw.scrollLeft).toBe(0)
+  })
+
+  it('ClozeInput：load 与每次输入重绘（render 末尾）都把当前槽 .tw 滚到尾部', () => {
+    const input = stubEl()
+    const tw = { scrollWidth: 140, scrollLeft: 0 }
+    const slots = {
+      ...stubEl(),
+      querySelector: (sel: string): unknown => (sel === '.slot-cur .tw' && slots.innerHTML.includes('class="tw"') ? tw : null),
+    }
+    const host = {
+      innerHTML: '',
+      querySelector: (sel: string): unknown =>
+        sel === '.slot-input' ? input : sel === '[data-ref="slots"]' ? slots : sel === '.slot-cur .tw' ? slots.querySelector(sel) : null,
+    }
+    const c = new ClozeInput(host as unknown as HTMLElement, resolveRules(), { onChange: () => {}, onComplete: () => {} })
+    c.load('she has') // 初始渲染：槽 0 为当前槽（typing 空）
+    expect(slots.innerHTML).toContain('<span class="tw">')
+    expect(tw.scrollLeft).toBe(140)
+    tw.scrollLeft = 0
+    input.value = 'sh'
+    input.fire('input') // 未达槽宽 → 只重绘槽区 → render 末尾 scrollSlotTail
+    expect(slots.innerHTML).toContain('<span class="tw"><span class="typing">sh</span><span class="caret"></span></span>')
+    expect(tw.scrollLeft).toBe(140)
   })
 })

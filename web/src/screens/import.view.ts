@@ -95,15 +95,26 @@ function parsingHtml(state: State): string {
   </div>`
 }
 
-/** ready 态遮挡区行：状态 chip + 设置/调整 + 清除（仅已设置时出现）；音频不渲染 */
+/**
+ * ready 态遮挡区行（可选提示，不强制）：视频文件才渲染（音频返回 ''）。
+ * 未设置 → 醒目「可选」提示块（一句说明 + 设置按钮；不设置 = 听写时画面不遮挡）；
+ * 已设置 → 状态 chip + 调整 + 清除。遮挡区只遮字幕，听写页也会渲染用户已设区域并允许调整。
+ */
 function maskRowHtml(state: State): string {
   if (!supportsMaskEdit(state.file)) return ''
   const set = state.maskRect !== null
   const editing = state.maskEditing
+  if (!set) {
+    return `<div class="mask-row mask-row-opt">
+    <span class="chip chip-honey"><svg><use href="/icons.svg#i-eye-off"/></svg>遮挡区 · 可选</span>
+    <p>框住字幕区，听写时只遮字幕、画面可见；不设置则画面不遮挡。</p>
+    <button class="btn btn-sm btn-ghost" type="button" data-act="mask-edit" data-nofocus ${editing ? 'disabled' : ''}>${editing ? '正在调整…' : '设置遮挡区'}</button>
+  </div>`
+  }
   return `<div class="mask-row">
-    <span class="chip">${set ? '遮挡区 · 已设置（只遮字幕）' : '遮挡区 · 未设置（听写时全屏遮罩）'}</span>
-    <button class="btn btn-sm btn-ghost" type="button" data-act="mask-edit" data-nofocus ${editing ? 'disabled' : ''}>${editing ? '正在调整…' : set ? '调整遮挡区' : '设置遮挡区'}</button>
-    ${set && !editing ? '<button class="btn btn-sm btn-ghost" type="button" data-act="mask-clear" data-nofocus>清除</button>' : ''}
+    <span class="chip">遮挡区 · 已设置（只遮字幕）</span>
+    <button class="btn btn-sm btn-ghost" type="button" data-act="mask-edit" data-nofocus ${editing ? 'disabled' : ''}>${editing ? '正在调整…' : '调整遮挡区'}</button>
+    ${!editing ? '<button class="btn btn-sm btn-ghost" type="button" data-act="mask-clear" data-nofocus>清除</button>' : ''}
   </div>`
 }
 

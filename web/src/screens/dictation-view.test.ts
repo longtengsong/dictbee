@@ -63,12 +63,19 @@ describe('听写页 · 控制条循环间停（gap-label 文案 + gap-seg 档位
 })
 
 describe('听写页 · 播放器卡与控制条（遮挡区 + 播放控件迁移）', () => {
-  it('.player-card：.video-hit 点按层 + .mask-region 区域遮挡层；.mask 仍在但退化为纯视觉层', () => {
+  it('.player-card：.video-hit 点按层 + .mask-region 区域遮挡层（仅遮用户设置的遮挡区）', () => {
     const html = template(base)
     expect(html).toContain('<div class="video-hit" data-act="toggle" data-nofocus role="button" aria-label="播放/暂停"></div>')
     expect(html).toContain('<div class="mask-region" data-ref="mask-region" aria-hidden="true"></div>')
-    expect(html).toContain('<div class="mask" aria-hidden="true">') // E2E C5：全屏遮罩仍在
-    expect(html).not.toContain('<div class="mask" data-act') // .mask 不再承担点击层
+  })
+
+  it('全屏遮罩面板已删除（默认不遮挡：没设置遮挡区就整幅画面可见），.mask/.wave/mask-title 不再出现', () => {
+    const html = template(base)
+    expect(html).not.toMatch(/<div class="mask["\s]/) // 全屏遮罩面板（.mask）不再存在；.mask-region 是独立类名不误伤
+    expect(html).not.toContain('mask-title')
+    expect(html).not.toContain('class="wave"')
+    expect(html).not.toContain('画面已遮罩') // 旧面板文案
+    expect(html).not.toContain('练习时默认遮住') // 旧「默认遮住」口径（现为默认不遮挡）
   })
 
   it('.player-controls：播放/暂停 + 重播 + 减速 + 变速 + 状态 + 循环/间停 + 遮挡区入口', () => {
@@ -96,19 +103,33 @@ describe('听写页 · 播放器卡与控制条（遮挡区 + 播放控件迁移
     expect(html.split('data-act="toggle"').length - 1).toBe(2)
   })
 
-  it('拇指区保留 H2/H3/看一眼/交卷 + 整句三钮，不再有播放控件', () => {
+  it('H4 文案：拇指钮 small「看原文 = 记放弃」；揭开帧 banner「原文即答案。看一眼 = 最高档提示 H4，本句将记为「已放弃」。」', () => {
+    const html = template(base)
+    const thumb = html.slice(html.indexOf('<div class="thumb-zone">'))
+    expect(thumb).toContain('<b>看一眼 H4</b><small>看原文 = 记放弃</small>')
+    expect(html).toContain('<span>原文即答案。看一眼 = 最高档提示 H4，本句将记为「已放弃」。</span>')
+    expect(html).not.toContain('画面即原文 = 整句答案') // 旧 banner 文案
+  })
+
+  it('拇指区只保留逐词四钮 H2/H3/看一眼/交卷；整句三钮（检查/重写/下一句）已删，不再有播放控件', () => {
     const html = template(base)
     const thumb = html.slice(html.indexOf('<div class="thumb-zone">'))
     expect(thumb).toContain('data-act="h2"')
     expect(thumb).toContain('data-act="h3"')
     expect(thumb).toContain('data-act="peek"')
     expect(thumb).toContain('data-act="submit"')
-    expect(thumb).toContain('data-act="check"')
-    expect(thumb).toContain('data-act="rewrite"')
-    expect(thumb).toContain('data-act="next-seg"')
+    // 整句模式操作全走键盘（回车=判分、检查态 空格/回车=下一句、退格=重写）：拇指区不再有任何整句按钮
+    expect(thumb).not.toContain('data-act="check"')
+    expect(thumb).not.toContain('data-act="rewrite"')
+    expect(thumb).not.toContain('data-act="next-seg"')
+    expect(thumb).not.toContain('check-btn')
+    expect(thumb).not.toContain('rewrite-btn')
+    expect(thumb).not.toContain('next-btn')
     expect(thumb).not.toContain('data-act="replay"')
     expect(thumb).not.toContain('data-act="slow"')
     expect(thumb).not.toContain('data-act="speed"')
+    // 四钮仍逐字保留（逐词 cloze 模式零改动）
+    expect(thumb.match(/<button class="tbtn/g)).toHaveLength(4)
   })
 })
 
@@ -135,12 +156,12 @@ describe('听写页 · 顶栏件收编壳 app-bar（收尾批次 A 单顶栏统�
     expect(html).toContain('data-ref="unfold-btn"')
   })
 
-  it('template 拇指区含整句模式三钮（检查/重写/下一句），默认 hidden（B3 口径：cloze 模式恒藏）', () => {
+  it('template 不再含整句模式三钮（检查/重写/下一句）及其 data-ref（B3 修订：整句操作全走键盘）', () => {
     const html = template(base)
-    expect(html).toContain('data-act="check" data-nofocus data-ref="check-btn" hidden')
-    expect(html).toContain('data-act="rewrite" data-nofocus data-ref="rewrite-btn" hidden')
-    expect(html).toContain('data-act="next-seg" data-nofocus data-ref="next-btn" hidden')
+    for (const act of ['check', 'rewrite', 'next-seg']) expect(html).not.toContain(`data-act="${act}"`)
+    for (const ref of ['check-btn', 'rewrite-btn', 'next-btn']) expect(html).not.toContain(`data-ref="${ref}"`)
     expect(html).toContain('data-ref="cloze-legend"') // 逐词图例挂 ref（整句模式下 patchChrome 藏）
+    expect(html).toContain('data-ref="shortcut-bar"') // 整句模式键位提示条（替代三钮的操作说明）
   })
 })
 
@@ -152,6 +173,15 @@ describe('听写页 · freeSlotsHtml（B3 整句评分模式槽区：填空无�
     expect(html).toContain('<span class="slot" data-rew="0" role="button">Where</span>')
     expect(html).not.toContain('slot-ok')
     expect(html).not.toContain('slot-bad')
+  })
+
+  it('当前槽固定宽：与 cloze 同形（class → data-cur → style="--n:<槽宽>"，打字区 + 光标包在 .tw 内；无 <s>）', () => {
+    const html = freeSlotsHtml(fillView({ texts: ['Where', '', ''], cur: 1, typing: 'is-the-long-typing' }) as never) as string
+    expect(html).toContain('<span class="slot slot-cur" data-cur="1" style="--n:2"><span class="tw"><span class="typing">is-the-long-typing</span><span class="caret"></span></span><i class="mark">进行中</i></span>')
+    expect(html).not.toContain('<s>') // 整句模式无重写删除线
+    // 宽度只取答案词长（is → 2），与 typing 长度无关
+    const html2 = freeSlotsHtml(fillView({ texts: ['Where', '', ''], cur: 2, typing: '' }) as never) as string
+    expect(html2).toContain('<span class="slot slot-cur" data-cur="2" style="--n:3">')
   })
 
   it('填空中：跳过槽虚线（slot-miss + 跳过角标）、未到槽按词长占宽（slot--w --n）', () => {

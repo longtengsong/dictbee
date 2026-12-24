@@ -36,7 +36,7 @@ export interface MediaRow {
   sizeBytes: number
   blob: Blob
   fileHash?: string
-  /** 听写遮挡区；缺省 = 未设置 → 听写回退全屏遮罩（老课程零行为变化） */
+  /** 听写遮挡区；缺省 = 未设置 → 听写时画面不遮挡（用户设了才遮字幕区） */
   maskRect?: MaskRect
   createdAt: number
 }

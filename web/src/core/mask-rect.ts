@@ -124,7 +124,8 @@ export function clampMaskRect(r: MaskRect): MaskRect {
 
 /**
  * 区域遮挡是否生效：有归一化 rect 且视频画面尺寸已知（videoWidth>0）。
- * 音频 / 元数据未就绪 → false，听写页回退全屏遮罩（老课程零行为变化）。
+ * 未设置 / 音频 / 元数据未就绪 → false，听写页不渲染区域矩形（无 maskRect = 画面不遮挡；
+ * 全屏遮罩面板已删，不再有回退层）。行为不变，仅注释同步。
  */
 export function regionMaskActive(rect: MaskRect | null, videoWidth: number): boolean {
   return rect !== null && Number.isFinite(videoWidth) && videoWidth > 0

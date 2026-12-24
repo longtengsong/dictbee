@@ -59,7 +59,7 @@ export interface State {
   notice: string | null
   error: string | null
   summary: Summary | null
-  /** 当前草稿媒体的遮挡区；null = 未设置 → 听写回退全屏遮罩 */
+  /** 当前草稿媒体的遮挡区；null = 未设置 → 听写时画面不遮挡（遮挡区可选） */
   maskRect: MaskRect | null
   /** 编辑器挂载中（预览被覆盖，卡片按钮置灰） */
   maskEditing: boolean
@@ -420,7 +420,7 @@ export function importScreen(root: HTMLElement): void {
         if (session !== my) return
         state.maskRect = null
         destroyMaskEditor()
-        state.notice = '已清除遮挡区：听写时回退全屏遮罩。'
+        state.notice = '已清除遮挡区：听写时画面不遮挡。'
         renderCard()
       },
       onCancel: () => {
@@ -474,7 +474,7 @@ export function importScreen(root: HTMLElement): void {
       void setMediaMaskRect(state.mediaId, null).then(() => {
         if (session !== my) return
         state.maskRect = null
-        state.notice = '已清除遮挡区：听写时回退全屏遮罩。'
+        state.notice = '已清除遮挡区：听写时画面不遮挡。'
         renderCard()
       }).catch((err) => {
         if (session !== my) return

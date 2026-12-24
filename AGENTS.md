@@ -63,7 +63,7 @@
 4. **并行与等待**：写集互斥的 agent 用并行 spawn；有依赖的等前序完成再派。用 `wait_agent` 等结果，不频繁轮询。
 5. **审查**：收到结果后，总管检查
    - 改动是否越出写集边界
-   - 既有测试是否全绿（web `pnpm test` 378 条 / cli `python -m unittest` 91 条 / e2e `node e2e/acceptance.mjs` 44 条）
+   - 既有测试是否全绿（web `pnpm test` 476 条 / cli `python -m unittest` 91 条 / e2e `node e2e/acceptance.mjs` 64 条）
    - 是否有遗漏或风险
 6. **汇报**：向用户报告改了什么、测试结果、有无风险。**通过后才 git commit。**
 
@@ -82,9 +82,9 @@
 任何产品代码改动后，总管必须跑（或派 verifier 跑）：
 
 ```bash
-cd web && pnpm test && pnpm typecheck   # 前端 378 用例 + 类型检查
+cd web && pnpm test && pnpm typecheck   # 前端 476 用例 + 类型检查
 cd cli && .venv/bin/python -m unittest discover -s tests  # CLI 91 用例
-node e2e/acceptance.mjs                 # E2E 44 用例（需 web:5180 + serve:8765 在 screen 里跑着）
+node e2e/acceptance.mjs                 # E2E 64 用例（需 web:5180 + serve:8765 在 screen 里跑着）
 ```
 
 全绿才算完成。红了不让 commit。
