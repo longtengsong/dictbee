@@ -25,14 +25,20 @@
    - **单点改动**（一个屏 / 一个 CLI 模块）→ executor 1 个 + test-engineer 或 verifier 1 个。
    - **跨层需求**（前端+CLI+测试联动）→ architect 先出接口 → executor ×N（写集互斥）并行 → test-engineer 补测试 → verifier 全量回归。
    - **安全敏感**（新依赖 / 网络请求 / 密钥处理）→ 加派 security-reviewer。
-3. **spawn_agent 消息模板**：
+3. **spawn_agent 消息模板**（子智能体看不到 AGENTS.md，必须带足上下文）：
    ```
    【角色契约】<角色 .md 全文>
    【本次任务】<一句话目标>
    【写集边界】<允许碰的文件 glob；禁止碰的路径>
+   【项目上下文】
+     - 相关教训：<从 LESSONS.md 挑与本任务相关的 L<n>/E<n> 编号+要点；无则写「无」>
+     - 相关决策：<从 DECISIONS.md 挑影响本任务的决策；无则写「无」>
+     - 代码发现：用 codebase-memory cli 查（search_graph / trace_path），别盲目读文件
+     - 回归命令：<验收需要跑的命令原文，如 cd web && pnpm test>
    【验收标准】<跑哪些命令、期望什么结果>
    【完成动作】列出改动文件 + 测试输出摘要
    ```
+   总管派发前**必须**从 LESSONS.md 挑相关条目嵌入——子智能体没有项目记忆，不给就会重踩。
 4. **并行与等待**：写集互斥的 agent 用并行 spawn；有依赖的等前序完成再派。用 `wait_agent` 等结果，不频繁轮询。
 5. **审查**：收到结果后，总管检查
    - 改动是否越出写集边界
