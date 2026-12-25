@@ -20,6 +20,7 @@ import {
   normalizeMaskRect,
   pxToMaskRect,
 } from '../core/mask-rect'
+  import { openLayer } from '../components/dialog'
 import '../styles/mask-editor.css'
 
 export interface MaskEditorLabels {
@@ -38,6 +39,8 @@ export interface MaskEditorOptions {
   onSave: (rect: MaskRect) => void | Promise<void>
   onClear?: () => void | Promise<void>
   onCancel: () => void
+  /** standalone（导入页）自带焦点陷阱；embedded（遮挡弹窗）由外层弹窗接管。 */
+  layerMode?: 'standalone' | 'embedded'
   labels?: Partial<MaskEditorLabels>
 }
 
@@ -84,6 +87,7 @@ export function mountMaskEditor(o: MaskEditorOptions): MaskEditorHandle {
   let destroyed = false
   let gesture: Gesture | null = null
   let ro: ResizeObserver | null = null
+    let layer: ReturnType<typeof openLayer> | null = null
 
   // ---------- DOM ----------
 
@@ -115,6 +119,7 @@ export function mountMaskEditor(o: MaskEditorOptions): MaskEditorHandle {
   const errorEl = document.createElement('span')
   errorEl.className = 'mask-editor-error'
   errorEl.setAttribute('role', 'alert')
+  const embedded = (o.layerMode ?? 'standalone') === 'embedded'
 
   cancelBtn.textContent = labels.cancel
   clearBtn.textContent = labels.clear
@@ -128,12 +133,21 @@ export function mountMaskEditor(o: MaskEditorOptions): MaskEditorHandle {
 
   function pointFromClient(clientX: number, clientY: number): Point {
     const r = root.getBoundingClientRect()
+    const meta = metaSize()
     const p = pxToMaskRect(
       { left: clientX - r.left, top: clientY - r.top, width: 0, height: 0 },
       { width: r.width, height: r.height },
-      { width: video.videoWidth, height: video.videoHeight },
+      meta,
     )
     return { x: p.x, y: p.y }
+  }
+
+  /** 元数据未到时用当前显示盒兜底，保证弹窗与占位视频也能立即编辑。 */
+  function metaSize(): { width: number; height: number } {
+    return {
+      width: video.videoWidth || video.clientWidth,
+      height: video.videoHeight || video.clientHeight,
+    }
   }
 
   function clampPoint(p: Point): Point {
@@ -176,7 +190,7 @@ export function mountMaskEditor(o: MaskEditorOptions): MaskEditorHandle {
       return
     }
     const r = root.getBoundingClientRect()
-    const px = maskRectToPx(draft, { width: r.width, height: r.height }, { width: video.videoWidth, height: video.videoHeight })
+    const px = maskRectToPx(draft, { width: r.width, height: r.height }, metaSize())
     rectEl.style.display = ''
     rectEl.style.left = `${px.left}px`
     rectEl.style.top = `${px.top}px`
@@ -192,7 +206,8 @@ export function mountMaskEditor(o: MaskEditorOptions): MaskEditorHandle {
   }
 
   function syncMeta(): void {
-    const ready = video.videoWidth > 0 && video.videoHeight > 0
+    const meta = metaSize()
+    const ready = meta.width > 0 && meta.height > 0
     metaReady = ready
     hintEl.textContent = ready ? labels.hint : META_LOADING_TEXT
     syncButtons()
@@ -315,8 +330,8 @@ export function mountMaskEditor(o: MaskEditorOptions): MaskEditorHandle {
 
   function onCancelClick(): void {
     if (busy) return
-    destroy()
-    o.onCancel()
+    if (embedded) o.onCancel()
+    else layer?.close('cancel')
   }
 
   async function onClearClick(): Promise<void> {
@@ -333,7 +348,7 @@ export function mountMaskEditor(o: MaskEditorOptions): MaskEditorHandle {
     }
     if (destroyed || !root.isConnected) return
     setBusy(false)
-    destroy()
+      layer?.close('ok')
   }
 
   async function onSaveClick(): Promise<void> {
@@ -355,7 +370,7 @@ export function mountMaskEditor(o: MaskEditorOptions): MaskEditorHandle {
     }
     if (destroyed || !root.isConnected) return
     setBusy(false)
-    destroy()
+      layer?.close('ok')
   }
 
   // ---------- 生命周期 ----------
@@ -367,6 +382,8 @@ export function mountMaskEditor(o: MaskEditorOptions): MaskEditorHandle {
   function destroy(): void {
     if (destroyed) return
     destroyed = true
+      layer?.destroy('destroy') // 摘掉焦点陷阱/Esc，并回滚焦点
+      layer = null
     endGesture(true) // 摘掉 document 级监听（幂等）
     ro?.disconnect()
     ro = null
@@ -396,6 +413,21 @@ export function mountMaskEditor(o: MaskEditorOptions): MaskEditorHandle {
   }
 
   relayout()
+
+  if (!embedded) {
+    // 弹层语义：这里复用焦点陷阱 / Esc；role/aria 状态由编辑器模板给出。
+    layer = openLayer(root, {
+      initialFocus: cancelBtn,
+      onClose(reason) {
+        if (reason === 'cancel') {
+          destroy()
+          o.onCancel()
+        } else {
+          destroy()
+        }
+      },
+    })
+  }
 
   return { destroy, setBusy, setError, relayout }
 }

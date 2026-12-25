@@ -1,310 +1,197 @@
-/**
- * U5 · home-view 模板单测（U8/U10 走查修复的回归面）：
- *  - 「直接听写 / 继续听写」出口必须带句单 id（#/dictation/:setId），不再死链占位屏；
- *  - 草稿无句单（解析中）→ 按钮置灰禁用 + 提示「先完成解析」；
- *  - 解析中卡：CLI 可达但任务未入队 → 「等待解析开始」；连续丢失超限（jobLost）→ 「解析失败」可删除。
- *  - 删除入口显式化（可用性修复）：四种状态卡均有图标+文字「删除」按钮；解析中卡带 data-job
- *    （home.ts 删除前凭它 cancelJob 停轮询任务）。
- *  - 「⬇ 导出」入口：已建句单的卡（待核对/进行中/已完成）出现 data-act=export-json；
- *    解析中/失败态无句单不渲染；data-base = 媒体文件名去扩展名（与句单编辑页导出同口径）。
- */
+// @ts-expect-error node:fs 无类型声明
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { template } from './home-view'
 import type { CardModel, HomeState } from './home-view'
-import type { MediaRow, SegmentRow, SetRow } from '../storage/db'
 
-const media = (id: string, fileName = `${id}.mp4`): MediaRow => ({
-  id,
-  fileName,
-  kind: 'video',
-  mime: 'video/mp4',
-  durationMs: 60_000,
-  sizeBytes: 1024,
-  blob: new Blob(),
-  createdAt: 1,
-})
+const css = readFileSync(new URL('../styles/screens/home.css', import.meta.url), 'utf8')
 
-const set = (id: string, confirmed: boolean): SetRow => ({
+function card(state: CardModel['state'], overrides: Partial<CardModel> = {}): CardModel {
+  return {
+    media: {
+      id: 'm1',
+      fileName: 'unit4-modal.mp4',
+      kind: 'video',
+      mime: 'video/mp4',
+      durationMs: 192_000,
+      sizeBytes: 1024,
+      blob: new Blob(),
+      createdAt: 1,
+    },
+    set: null,
+    segments: [],
+    state,
+    doneCount: 0,
+    total: 4,
+    nextIndex: 0,
+    firstPass: 0,
+    lastActiveAt: 0,
+    job: null,
+    failure: null,
+    failureDetail: null,
+    ...overrides,
+  } as CardModel
+}
+
+const view = (cards: readonly CardModel[], over: Partial<HomeState> = {}): string =>
+  template({ cards: [...cards], filter: 'all', cliUp: true, loadError: null, storage: { ok: true, persisted: null, usage: '存储可用' }, ...over })
+
+const setFor = (id: string) => ({
   id,
   mediaId: id,
   format: 'dictbee.sentences',
-  version: 1,
-  generator: {
-    tool: 'dictbee-prep',
-    toolVersion: '0',
-    engine: 'fw',
-    model: 'test-model',
-    language: 'en',
-    device: 'cpu',
-    computeType: 'int8',
-  },
-  options: { gapMs: 600, maxWords: 30, maxSec: 20, minWords: 3 },
-  sentenceCount: 2,
-  confirmed,
-  createdAt: 1,
-  lastActiveAt: 1,
-})
-
-const seg = (id: string, setId: string, status: SegmentRow['status']): SegmentRow => ({
-  id,
-  setId,
-  mediaId: setId,
-  index: Number(id.slice(-1)),
-  startMs: 0,
-  endMs: 1000,
-  text: `sentence ${id}`,
-  textSource: 'asr',
-  boundaryAdjusted: false,
-  status,
-  attemptsCount: 0,
-  hintsUsed: 0,
+  version: 2,
+  generator: { tool: 'cli', toolVersion: '1', engine: 'x', model: 'small', language: 'en', device: 'cpu', computeType: 'int8' },
+  options: { pauseSplitMs: 900, padStartMs: 100, maxWords: 30, maxSec: 20, minWords: 3, dropLowConf: true },
+  sentenceCount: 4,
+  confirmed: true,
+  createdAt: 0,
   lastActiveAt: 0,
 })
 
-const card = (over: Partial<CardModel>): CardModel => ({
-  media: media('m1'),
-  set: null,
-  segments: [],
-  state: 'parsing',
-  passed: 0,
-  total: 0,
-  nextIndex: null,
-  firstTry: 0,
-  lastActiveAt: 0,
-  job: null,
-  jobLost: false,
-  ...over,
-})
-
-const home = (
-  cards: CardModel[],
-  cliUp: HomeState['cliUp'] = null,
-  install: HomeState['install'] = 'hidden',
-  latestSetId = '',
-): string =>
-  template({
-    cards,
-    filter: 'all',
-    cliUp,
-    install,
-    latestSetId,
-    storage: { ok: true, persisted: null, usage: '' },
+describe('home 模板六态书架', () => {
+  it('六个状态都渲染 data-state 卡片与对应 chip', () => {
+    const states = ['waiting', 'parsing', 'failed', 'pending', 'active', 'done'] as const
+    const html = view(states.map((state) => card(state)))
+    for (const state of states) {
+      expect(html).toContain(`data-state="${state}"`)
+    }
+    expect(html).toContain('等待解析')
+    expect(html).toContain('解析中 0%')
+    expect(html).toContain('解析失败')
+    expect(html).toContain('待核对')
+    expect(html).toContain('进行中')
+    expect(html).toContain('已完成')
   })
 
-const pendingCard = (): CardModel =>
-  card({
-    set: set('m1', false),
-    state: 'pending',
-    total: 2,
-    segments: [seg('s0', 'm1', 'unstarted'), seg('s1', 'm1', 'unstarted')],
+  it('续读带选择最近活跃课程并显示第 n 句', () => {
+    const a = card('active', { set: { id: 'a' } as never, nextIndex: 2, total: 5, lastActiveAt: 100, doneCount: 2 })
+    const b = card('active', { set: { id: 'b' } as never, nextIndex: 1, total: 5, lastActiveAt: 300, doneCount: 1 })
+    const html = view([a, b])
+    expect(html).toContain('class="resume"')
+    expect(html).toContain('第 2 句 / 共 5 句')
+    expect(html).toContain('href="#/dictation/b"')
+    expect(html).not.toContain('第 3 句 / 共 5 句')
   })
 
-describe('home 模板 · 直接听写出口（U8 死链修复）', () => {
-  it('待核对卡「直接听写」指向 #/dictation/:setId', () => {
-    const html = home([pendingCard()])
-    expect(html).toContain('href="#/dictation/m1"')
-    expect(html).not.toContain('href="#/dictation"')
+  it('遮挡入口暴露已设状态；工具行包含导出/遮挡/删除', () => {
+    const unset = view([card('active')])
+    expect(unset).toContain('data-act="mask" data-media-id="m1" data-title="unit4-modal" data-mask="false"')
+    expect(unset).toContain('data-act="delete" data-media-id="m1"')
+    expect(unset).not.toContain('data-act="export"')
+    const setCard = card('active', {
+      media: { ...card('active').media, maskRect: { x: 0, y: 0, w: 0.2, h: 0.2 } } as never,
+      set: { id: 'set' } as never,
+    })
+    const setHtml = view([setCard])
+    expect(setHtml).toContain('data-mask="true"')
+    expect(setHtml).toContain('data-act="export" data-set-id="set"')
   })
 
-  it('进行中卡「继续听写」指向 #/dictation/:setId', () => {
-    const html = home([
-      card({
-        set: set('m1', true),
-        state: 'active',
-        total: 2,
-        segments: [seg('s0', 'm1', 'passed'), seg('s1', 'm1', 'attempting')],
-        nextIndex: 1,
+  it('侧栏未开放项置灰并显示「即将开放」；空态含 CLI 启动命令', () => {
+    const html = view([])
+    expect(html).toMatch(/class="nav-item is-disabled">[\s\S]*?错词本<span class="nav-soon">即将开放<\/span>/)
+    expect(html).toMatch(/class="nav-item is-disabled">[\s\S]*?统计<span class="nav-soon">即将开放<\/span>/)
+    expect(html).toContain('<code>cd cli && ./serve.sh</code>')
+  })
+
+  it('书架网格在 1180 三列 / 1920 四列', () => {
+    expect(css).toMatch(/\.grid\s*\{[\s\S]*?grid-template-columns:\s*repeat\(3, minmax\(0, 1fr\)\)/)
+    expect(css).toMatch(/@media \(min-width: 1920px\)\s*\{[\s\S]{0,180}?\.grid\s*\{[\s\S]{0,80}?repeat\(4, minmax\(0, 1fr\)\)/)
+  })
+
+  it('筛选按钮统计与 data-filter 对应；新建课程入口常驻', () => {
+    const html = view([
+      card('active', { set: setFor('a') as never }),
+      card('pending', { set: setFor('b') as never }),
+      card('done', { set: setFor('c') as never }),
+    ])
+    expect(html).toContain('data-filter="all">全部 <span class="chip-count">3</span>')
+    expect(html).toContain('data-filter="ongoing">进行中 <span class="chip-count">1</span>')
+    expect(html).toContain('data-filter="done">已完成 <span class="chip-count">1</span>')
+    expect(html).toContain('data-filter="todo">待核对 <span class="chip-count">1</span>')
+    expect(html).toContain('class="new-card" href="#/import"')
+  })
+
+  it('六态操作行：pending 核对/听写，done 复盘，active 续读，parsing 取消，failed 重试', () => {
+    const built = (state: CardModel['state'], id: string, over: Partial<CardModel> = {}) =>
+      card(state, { media: { ...card('active').media, id } as never, set: setFor(id) as never, ...over })
+    const html = view([
+      built('pending', 'pending'),
+      built('done', 'done'),
+      built('active', 'active', { nextIndex: 2 }),
+      built('parsing', 'parsing', { job: { jobId: 'j1', fileName: 'unit4-modal.mp4', phase: 'transcribe', pct: 42 } }),
+      built('failed', 'failed'),
+    ])
+    expect(html).toContain('href="#/sentences/pending"')
+    expect(html).toContain('href="#/dictation/pending"')
+    expect(html).toContain('href="#/review/done"')
+    expect(html).toContain('继续 · 第 3 句')
+    expect(html).toContain('data-act="cancel" data-media-id="parsing" data-job-id="j1"')
+    expect(html).toContain('data-act="retry" data-media-id="failed"')
+  })
+
+  it('解析/失败/等待态无导出；进度按 state 渲染', () => {
+    const html = view([
+      card('parsing', { job: { jobId: 'j1', fileName: 'unit4-modal.mp4', phase: 'transcribe', pct: 37.4 } }),
+      card('failed'),
+      card('waiting'),
+    ])
+    expect(html).not.toContain('data-act="export"')
+    expect(html).toContain('解析中 37%')
+    expect(html).toContain('style="width:37%"')
+    expect(html).toContain('style="width:0%"')
+  })
+
+  it('无 active 课程不渲染续读带；课程标题去扩展名', () => {
+    const html = view([card('pending', { set: setFor('set') as never }), card('done', { set: setFor('set2') as never })])
+    expect(html).not.toContain('class="resume"')
+    expect(html).toContain('<h2 title="unit4-modal">unit4-modal</h2>')
+  })
+
+  it('空态显示新建课程与 CLI 启动命令', () => {
+    const html = view([])
+    expect(html).toContain('还没有课程')
+    expect(html).toContain('href="#/import"')
+    expect(html).toContain('cd cli && ./serve.sh')
+    expect(html).toContain('0 门课 · 0 门进行中')
+  })
+
+  it('空素材库只保留一个实底主按钮', () => {
+    const html = view([])
+    expect((html.match(/class="btn btn-primary"/g) ?? [])).toHaveLength(1)
+    expect(html).toContain('class="btn btn-ghost" href="#/import"')
+  })
+
+  it('文件名扩展名进入 meta 前完成 HTML 转义', () => {
+    const html = view([
+      card('active', {
+        media: { ...card('active').media, fileName: 'evil.<img src=x onerror=alert(1)>.mp4', mime: '' } as never,
       }),
     ])
-    expect(html).toContain('href="#/dictation/m1"')
-    expect(html).not.toContain('href="#/dictation"')
+    expect(html).toContain('&lt;img')
+    expect(html).not.toContain('<img src=x')
   })
 
-  it('解析中草稿（无句单）→ 直接听写置灰禁用并提示先完成解析，无裸死链', () => {
-    const html = home([card({ job: { jobId: 'j1', fileName: 'm1.mp4', phase: 'transcribe', pct: 42 } })], true)
-    expect(html).toContain('disabled title="先完成解析"')
-    expect(html).not.toContain('href="#/dictation"')
-    expect(html).not.toContain('href="#/dictation/')
-  })
-})
-
-describe('home 模板 · 解析中卡状态（U8 轮询生命周期修复）', () => {
-  it('CLI 可达但任务尚未入队 → 「等待解析开始」，不误报解析失败', () => {
-    const html = home([card({})], true)
-    expect(html).toContain('等待解析开始')
-    expect(html).toContain('等待任务进入解析队列')
-    expect(html).not.toContain('解析失败')
+  it('加载失败渲染错误态与重试入口，而非空态', () => {
+    const html = view([], { loadError: '读取素材库失败：IDB closed' })
+    expect(html).toContain('class="load-error" role="alert"')
+    expect(html).toContain('读取素材库失败：IDB closed')
+    expect(html).toContain('data-act="retry-load"')
+    expect(html).not.toContain('还没有课程')
   })
 
-  it('连续丢失超限（jobLost）→ 「解析失败」+ 重试/删除，不再等待', () => {
-    const html = home([card({ jobLost: true })], true)
-    expect(html).toContain('解析失败')
-    expect(html).toContain('可重试解析')
-    expect(html).toContain('href="#/import"')
-    expect(html).toContain('data-del="m1"')
-    expect(html).not.toContain('等待解析开始')
-  })
-
-  it('CLI 不可达 → 「解析失败」', () => {
-    const html = home([card({})], false)
-    expect(html).toContain('解析失败')
-    expect(html).not.toContain('等待解析开始')
-  })
-
-  it('任务在队列 → 「解析中 N%」', () => {
-    const html = home([card({ job: { jobId: 'j1', fileName: 'm1.mp4', phase: 'transcribe', pct: 37.4 } })], true)
-    expect(html).toContain('解析中 37%')
-    expect(html).not.toContain('解析失败')
-  })
-})
-
-describe('home 模板 · 删除入口显式化（可用性修复：28px 弱化图标 → 图标+文字按钮）', () => {
-  const activeCard = (): CardModel =>
-    card({
-      set: set('m1', true),
-      state: 'active',
-      total: 2,
-      segments: [seg('s0', 'm1', 'passed'), seg('s1', 'm1', 'attempting')],
-      nextIndex: 1,
-    })
-  const doneCard = (): CardModel =>
-    card({
-      set: set('m1', true),
-      state: 'done',
-      total: 2,
-      passed: 2,
-      segments: [seg('s0', 'm1', 'passed'), seg('s1', 'm1', 'passed')],
-    })
-
-  it('四种状态（解析中/待核对/进行中/已完成）都有带文字的删除按钮（data-del + 「删除」+ aria-label）', () => {
-    const states: CardModel[] = [
-      card({ job: { jobId: 'j1', fileName: 'm1.mp4', phase: 'transcribe', pct: 42 } }),
-      pendingCard(),
-      activeCard(),
-      doneCard(),
-    ]
-    for (const c of states) {
-      const html = home([c])
-      expect(html).toContain('class="del-btn"')
-      expect(html).toContain('data-del="m1"')
-      expect(html).toContain('aria-label="删除课程：')
-      // 入口带可见文字「删除」（不是纯图标）：<svg/><span>删除</span>
-      expect(html).toContain('<span>删除</span>')
-    }
-  })
-
-  it('解析中卡（有 job）删除按钮带 data-job → home.ts 删除前先 cancelJob', () => {
-    const html = home([card({ job: { jobId: 'j7', fileName: 'm1.mp4', phase: 'transcribe', pct: 42 } })], true)
-    expect(html).toContain('data-job="j7"')
-  })
-
-  it('无 job（等待入队 / 任务判丢）→ 不带 data-job，删除按钮仍在', () => {
-    for (const c of [card({}), card({ jobLost: true })]) {
-      const html = home([c], true)
-      expect(html).not.toContain('data-job=')
-      expect(html).toContain('data-del="m1"')
-    }
-  })
-})
-
-describe('home 模板 · 卡片「⬇ 导出」入口（素材库直接导出句单）', () => {
-  const builtCard = (over: Partial<CardModel>): CardModel =>
-    card({
-      set: set('m1', true),
-      state: 'done',
-      passed: 2,
-      total: 2,
-      segments: [seg('s0', 'm1', 'passed'), seg('s1', 'm1', 'passed')],
-      ...over,
-    })
-
-  it('已建句单的三态（待核对/进行中/已完成）都有导出按钮：data-act=export-json + data-set-id', () => {
-    for (const c of [builtCard({ state: 'pending', set: set('m1', false) }), builtCard({ state: 'active' }), builtCard({ state: 'done', passed: 2 })]) {
-      const html = home([c])
-      expect(html).toContain('data-act="export-json"')
-      expect(html).toContain('data-set-id="m1"')
-      expect(html).toContain('aria-label="导出课程')
-    }
-  })
-
-  it('data-base 与句单编辑页同口径：媒体文件名去扩展名（unit4-modal.mp4 → unit4-modal）', () => {
-    const html = home([builtCard({ media: media('m1', 'unit4-modal.mp4') })])
-    expect(html).toContain('data-base="unit4-modal"')
-    // 多点扩展名只去最后一段
-    expect(home([builtCard({ media: media('m1', 'My.Lesson.2.mp4') })])).toContain('data-base="My.Lesson.2"')
-    // 无扩展名原样保留；空名（如 ".mp4"）兜底 sentences（= doExport 的 `|| 'sentences'`）
-    expect(home([builtCard({ media: media('m1', 'audio') })])).toContain('data-base="audio"')
-    expect(home([builtCard({ media: media('m1', '.mp4') })])).toContain('data-base="sentences"')
-  })
-
-  it('解析中各态（转写中/等待入队/任务判丢/CLI 不可达）无句单 → 不渲染导出按钮', () => {
-    for (const [c, cliUp] of [
-      [card({ job: { jobId: 'j1', fileName: 'm1.mp4', phase: 'transcribe' as const, pct: 42 } }), true],
-      [card({}), true],
-      [card({ jobLost: true }), true],
-      [card({}), false],
-    ] as [CardModel, HomeState['cliUp']][]) {
-      const html = home([c], cliUp)
-      expect(html).toContain('data-del="m1"') // 删除入口仍在
-      expect(html).not.toContain('data-act="export-json"')
-    }
-  })
-})
-
-describe('home 侧栏 · 批次 B 收尾（存储警示 / A2HS / 死项清理）', () => {
-  const navOf = (html: string): string => html.slice(html.indexOf('<nav'), html.indexOf('</nav>'))
-
-  it('存储探针失败 → 警示态「本地存储不可用，进度无法保存」（role=alert，红字头部）', () => {
-    const html = template({
-      cards: [],
-      filter: 'all',
-      cliUp: null,
-      install: 'hidden',
-      latestSetId: '',
-      storage: { ok: false, persisted: null, usage: '本地存储不可用，进度无法保存' },
-    })
-    expect(html).toContain('本地存储 · 不可用')
-    expect(html).toContain('本地存储不可用，进度无法保存')
+  it('storage ok=false 时侧栏是 alert 并显示诊断', () => {
+    const html = view([card('waiting')], { storage: { ok: false, persisted: null, usage: '本地存储不可用，进度无法保存' } })
     expect(html).toContain('role="alert"')
-    expect(html).not.toContain('本地存储 · 正常')
+    expect(html).toContain('本地存储不可用，进度无法保存')
+    expect(html).toContain('可退出无痕模式后刷新')
   })
 
-  it('探针通过 → 存储卡保持正常态', () => {
-    expect(home([])).toContain('本地存储 · 正常')
-    expect(home([])).not.toContain('进度无法保存')
-  })
-
-  it('三死项不再渲染：错词本占位/统计/备份导出（含「实现后开放」提示）全部清掉', () => {
-    const nav = navOf(home([pendingCard(), card({})]))
-    expect(nav).not.toContain('实现后开放')
-    expect(nav).not.toContain('备份 / 导出')
-    expect(nav).not.toContain('i-chart')
-    // 占位用的弱化 span.nav-item 也不应再出现（可点项一律是 a/button）
-    expect(nav).not.toContain('<span class="nav-item"')
-  })
-
-  it('错词本接线：有已建课程 → 跳最近一次练习课程的复盘页（#/review/:setId）', () => {
-    const html = home([card({ set: set('set-a', true) }), card({ set: set('set-b', true), lastActiveAt: 99 })], null, 'hidden', 'set-b')
-    expect(navOf(html)).toContain('href="#/review/set-b"')
-    expect(navOf(html)).toContain('错词本')
-    expect(navOf(html)).not.toContain('href="#/review/set-a"')
-  })
-
-  it('无已建课程 → 错词本入口不渲染（避免落点为空的死链）', () => {
-    expect(navOf(home([card({})]))).not.toContain('错词本')
-  })
-
-  it('A2HS prompt 态 → 「安装到主屏幕」按钮（data-act=install）；manual 态 → iOS「分享 → 添加到主屏幕」引导', () => {
-    const prompt = navOf(home([], null, 'prompt'))
-    expect(prompt).toContain('data-act="install"')
-    expect(prompt).toContain('安装到主屏幕')
-    const manual = navOf(home([], null, 'manual'))
-    expect(manual).toContain('安装到主屏幕')
-    expect(manual).toContain('分享 → 添加到主屏幕')
-    expect(manual).not.toContain('data-act="install"')
-  })
-
-  it('A2HS hidden 态（已安装/环境不支持）→ 不渲染入口，不给假按钮', () => {
-    expect(navOf(home([], null, 'hidden'))).not.toContain('安装到主屏幕')
+  it('侧栏导航当前页与四个项目；未开放项禁用', () => {
+    const html = view([])
+    expect(html).toContain('aria-current="page"')
+    expect(html.match(/class="nav-item is-disabled"/g)).toHaveLength(3)
+    expect(html.match(/nav-soon/g)).toHaveLength(3)
   })
 })

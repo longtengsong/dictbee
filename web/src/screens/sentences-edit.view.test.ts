@@ -15,7 +15,7 @@ const set: SetRow = {
   id: setId,
   mediaId: setId,
   format: 'dictbee.sentences',
-  version: 1,
+  version: 2,
   generator: {
     tool: 'dictbee-cli',
     toolVersion: '0.1.0',
@@ -25,7 +25,7 @@ const set: SetRow = {
     device: 'cpu',
     computeType: 'int8',
   },
-  options: { gapMs: 600, maxWords: 30, maxSec: 20, minWords: 3 },
+  options: { pauseSplitMs: 900, padStartMs: 100, maxWords: 30, maxSec: 20, minWords: 3, dropLowConf: true },
   sentenceCount: 4,
   confirmed: false,
   createdAt: 0,
@@ -55,9 +55,7 @@ const seg = (index: number, text: string, part?: Part): SegmentRow => ({
   text,
   textSource: 'asr',
   boundaryAdjusted: false,
-  status: 'unstarted',
-  attemptsCount: 0,
-  hintsUsed: 0,
+  outcome: null,
   lastActiveAt: 0,
   ...(part ?? {}),
 })

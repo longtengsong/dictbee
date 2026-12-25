@@ -1,4 +1,4 @@
-"""one-shot argparse 参数下界校验单测：--max-words ≥ 1、--gap-ms > 0。
+"""one-shot argparse 参数下界校验单测：--max-words ≥ 1、--max-sec > 0。
 
 非法值在参数入口即被拒（argparse 退出码 2），不会进入模型加载/转写后死循环。
 运行：cd cli && .venv/bin/python -m unittest tests.test_prep -v
@@ -23,18 +23,18 @@ class ArgFloorTest(unittest.TestCase):
                     parse_args(["a.mp4", "--max-words", bad])
             self.assertEqual(cm.exception.code, 2)
 
-    def test_gap_ms_floor_rejected(self):
-        for bad in ("0", "-5"):
+    def test_floor_values_accepted_and_defaults_intact(self):
+        a = parse_args(["a.mp4", "--max-words", "1", "--max-sec", "1"])
+        self.assertEqual((a.max_words, a.max_sec), (1, 1))
+        d = parse_args(["a.mp4"])
+        self.assertEqual((d.max_words, d.max_sec), (30, 20))
+
+    def test_min_words_floor_rejected(self):
+        for bad in ("0", "-1"):
             with contextlib.redirect_stderr(io.StringIO()):
                 with self.assertRaises(SystemExit) as cm:
-                    parse_args(["a.mp4", "--gap-ms", bad])
+                    parse_args(["a.mp4", "--min-words", bad])
             self.assertEqual(cm.exception.code, 2)
-
-    def test_floor_values_accepted_and_defaults_intact(self):
-        a = parse_args(["a.mp4", "--max-words", "1", "--gap-ms", "1"])
-        self.assertEqual((a.max_words, a.gap_ms), (1, 1))
-        d = parse_args(["a.mp4"])
-        self.assertEqual((d.max_words, d.gap_ms), (30, 600))
 
     def test_pause_split_ms_floor_rejected(self):
         """停顿优先断句 --pause-split-ms ≥ 1：非法值入口即拒（退出码 2）。"""
@@ -72,8 +72,8 @@ class ArgFloorTest(unittest.TestCase):
 
 
 class PayloadGroupFieldsTest(unittest.TestCase):
-    """句单 JSON v1 契约兼容：组标记（groupId/partIndex/partCount）作为可选附加字段
-    随 build_payload_with_pause 进入 payload，validate_payload（只校验既有键）放行。"""
+    """句单 JSON v2 契约：组标记（groupId/partIndex/partCount）为可选字段，
+    随 build_payload_with_pause 进入 payload 并通过完整契约自查。"""
 
     def test_pause_split_groups_pass_through_contract(self):
         """合成复现：语法句内强停顿拆 2 段 → payload 各段带同组标记且过契约自查。"""
@@ -83,11 +83,11 @@ class PayloadGroupFieldsTest(unittest.TestCase):
                           ("go", 7680), ("there.", 200)]:
             words.append(Word(clock + gap, clock + gap + 300, text, 0.95))
             clock = clock + gap + 300
-        args = Namespace(model="small", language="en", model_dir=None, gap_ms=600,
+        args = Namespace(model="small", language="en", model_dir=None, drop_low_conf=True,
                          pause_split_ms=900, max_words=30, max_sec=20, min_words=3,
                          pad_start_ms=150, initial_prompt=None, hotwords=None)
         payload = build_payload_with_pause(args, "1.mp4", 100, "sha256:x", words, 25_000, "cpu")
-        validate_payload(payload)  # 附加字段不破坏 v1 契约硬约束
+        validate_payload(payload)
         sents = payload["sentences"]
         self.assertEqual([s["text"] for s in sents], ["He stops.", "Let's", "go there."])
         self.assertNotIn("groupId", sents[0])
@@ -98,7 +98,7 @@ class PayloadGroupFieldsTest(unittest.TestCase):
     def test_pad_start_ms_in_options_and_sentence_start(self):
         """A1：padStartMs 随 options 后置注入快照；句 startMs 按首词 start − 150 回退（≥0）。"""
         words = [Word(1000, 1300, "Lead.", 0.9)]  # 首词 start=1000 → startMs 850
-        args = Namespace(model="small", language="en", model_dir=None, gap_ms=600,
+        args = Namespace(model="small", language="en", model_dir=None, drop_low_conf=True,
                          pause_split_ms=900, max_words=30, max_sec=20, min_words=3,
                          pad_start_ms=150, initial_prompt=None, hotwords=None)
         payload = build_payload_with_pause(args, "1.mp4", 100, "sha256:x", words, 5_000, "cpu")

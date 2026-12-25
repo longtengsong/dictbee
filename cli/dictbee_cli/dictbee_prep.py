@@ -1,7 +1,7 @@
 """DictBee CLI 句单生成器（mvp.md §4）。
 
 faster-whisper（PyAV 解码音轨，不依赖系统 ffmpeg）词级转写 → 两段式断句
-（标点定句、句内停顿分段，见 split.py）→ 句单 JSON v1。
+（标点定句、句内停顿分段，见 split.py）→ 句单 JSON v2。
 转写参数：vad_filter=True + vad_parameters（保起音尾音调参，见 VAD_PARAMETERS）、
 word_timestamps=True、beam_size=5、temperature=0；initial_prompt/hotwords 可选
 （缺省 None 不传，行为与未加参数前一致）。
@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from .contract import COMPUTE_TYPE, build_payload, validate_payload
-from .split import Word, build_sentences
+from .split import Word
 
 EXIT_OK, EXIT_FILE, EXIT_DECODE, EXIT_MODEL = 0, 2, 3, 4
 
@@ -46,7 +46,7 @@ def eprint(msg: str) -> None:
 def int_at_least(minimum: int, label: str) -> Callable[[str], int]:
     """argparse 入口校验：低于下限直接报参数错误（argparse 退出码 2，不进转写）。
 
-    断句参数下界（maxWords ≥ 1 / gapMs > 0）：maxWords=0/负数会让 split 的规则 c
+    断句参数下界（maxWords ≥ 1 / maxSec > 0）：maxWords=0/负数会让 split 的规则 c
     算出 0 切点 → 死循环，必须在参数入口就拒掉。
     """
     def check(text: str) -> int:
@@ -64,7 +64,7 @@ def int_at_least(minimum: int, label: str) -> Callable[[str], int]:
 def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(
         prog="dictbee-prep",
-        description="DictBee MVP：对音/视频转写并断句，产出句单 JSON v1（dictbee.sentences）。",
+        description="DictBee MVP：对音/视频转写并断句，产出句单 JSON v2（dictbee.sentences）。",
         epilog="退出码：0 成功 / 2 参数或文件错误 / 3 解码失败 / 4 模型下载失败",
     )
     p.add_argument("media", help="输入音/视频文件（mp4 等，音轨经 PyAV 解码，无需系统 ffmpeg）")
@@ -74,9 +74,6 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     p.add_argument("--language", default="en", help="转写语言（默认 en，教材朗读场景固定英文）")
     p.add_argument("--device", choices=["auto", "cpu"], default="auto",
                    help="推理设备（默认 auto；M 系 Mac 用 cpu + int8 已够快）")
-    p.add_argument("--gap-ms", type=int_at_least(1, "词间隙阈值毫秒 --gap-ms"), default=600,
-                   help="（兼容保留，默认 600，最小 1）两段式断句不再使用弱停顿断句；"
-                        "参数与契约快照保留，仅做下界校验")
     p.add_argument("--pause-split-ms", type=int_at_least(1, "句内分段阈值毫秒 --pause-split-ms"),
                    default=900,
                    help="两段式：语法句内长停顿分段阈值毫秒（默认 900，最小 1；"
@@ -84,8 +81,10 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
                         "短段合并不跨越）")
     p.add_argument("--max-words", type=int_at_least(1, "单句词数上限 --max-words"), default=30,
                    help="单句词数上限（默认 30，最小 1）")
-    p.add_argument("--max-sec", type=int, default=20, help="单句时长上限秒（默认 20）")
-    p.add_argument("--min-words", type=int, default=3, help="短句并入阈值词数（默认 3）")
+    p.add_argument("--max-sec", type=int_at_least(1, "单句时长上限秒 --max-sec"), default=20,
+                   help="单句时长上限秒（默认 20，最小 1）")
+    p.add_argument("--min-words", type=int_at_least(1, "短句并入阈值词数 --min-words"), default=3,
+                   help="短句并入阈值词数（默认 3，最小 1）")
     p.add_argument("--pad-start-ms", type=int_at_least(0, "句首气口毫秒 --pad-start-ms"), default=150,
                    help="句首气口毫秒（默认 150，最小 0）：句 startMs = max(0, 首词 start − 该值)，"
                         "与句尾 300ms 气口（PAD_MS）对称，补回 VAD 截断/解码抖动吃掉的首音节起音")
@@ -234,35 +233,13 @@ def transcribe_words(model, args: argparse.Namespace, media: Path,
 
 def build_payload_with_pause(args: argparse.Namespace, media_file: str, size: int, digest: str,
                              words: list[Word], duration_ms: int, device: str) -> dict:
-    """build_payload + 两段式断句参数（pauseSplitMs）注入（one-shot 与 serve 共用）。
+    """v2 契约载荷构建入口（one-shot 与 serve 共用）。
 
-    contract.py 属冻结范围：这里后置重算 sentences 并把 pauseSplitMs/padStartMs 补进
-    options 快照（可复现参数快照，照既有后置注入模式，不改 contract.py）。
-    v3 两段式组标记：build_sentences 产出的 groupId/partIndex/partCount（同一语法句
-    被句内长停顿拆成 ≥2 段时各段打标，可选附加字段）随这次重算原样进入 sentences；
-    契约不动（web 端 validateSentenceJson 只校验既有键，附加键透传），
-    字段说明见 cli/README.md 契约段。
+    v2 options 六字段由 contract.build_payload 原生生成，不再后置注入。
+    两段式组标记仍由 build_sentences 产出：同一语法句被句内长停顿拆成 ≥2 段时，
+    各段带 groupId/partIndex/partCount（可选字段）。
     """
-    payload = build_payload(args, media_file, size, digest, words, duration_ms, device)
-    payload["options"]["pauseSplitMs"] = args.pause_split_ms
-    payload["options"]["padStartMs"] = args.pad_start_ms  # 句首气口快照（可选附加字段）
-    # 防线开关透传：旧式手工 Namespace（serve/测试）无该字段时按默认开启兜底
-    # （与 initial_prompt/hotwords 的 getattr 兜底同一模式，server.py 无需改动）；
-    # 快照进 options（可选附加字段，web 校验器透传），保证句单可复现。
-    drop_low_conf = bool(getattr(args, "drop_low_conf", True))
-    payload["options"]["dropLowConf"] = drop_low_conf
-    payload["sentences"] = build_sentences(
-        words,
-        gap_ms=args.gap_ms,
-        pause_split_ms=args.pause_split_ms,
-        max_words=args.max_words,
-        max_sec=args.max_sec,
-        min_words=args.min_words,
-        media_duration_ms=duration_ms,
-        pad_start_ms=args.pad_start_ms,
-        drop_low_conf=drop_low_conf,
-    )
-    return payload
+    return build_payload(args, media_file, size, digest, words, duration_ms, device)
 
 
 def main(argv: Optional[list[str]] = None) -> int:

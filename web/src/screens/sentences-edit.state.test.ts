@@ -23,9 +23,7 @@ const seg = (over: Partial<SegmentRow> = {}): SegmentRow => ({
   text: 'She has a dog.',
   textSource: 'asr',
   boundaryAdjusted: false,
-  status: 'unstarted',
-  attemptsCount: 0,
-  hintsUsed: 0,
+  outcome: null,
   lastActiveAt: 0,
   ...over,
 })

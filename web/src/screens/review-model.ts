@@ -1,58 +1,81 @@
 /**
- * U11 · 复盘页聚合模型（纯函数，零 DOM）：该课 attempts 内存聚合（WordStat 不做 store，
- * §3.2）+ 错词 CSV / 成绩 JSON 导出产物；模板在 ./review-view，可单测（./review-view.test.ts）。
+ * 复盘聚合模型（纯函数，零 DOM / 零 storage）。
  *
- * 聚合口径（docs/design/mvp.md §5.3 / §6 U11）：
- *  - 三档分布：一次过 = 首个 passed attempt 且 hintLevel==0（D2；当场改对不降档，missCount
- *    只进错词统计）；提示后过 = 首个 passed attempt hintLevel 1–3；放弃 = 无 passed attempt
- *    或首个 passed attempt hintLevel>=4（H4 看一眼 = 放弃）。无 attempts 的句不计入三档
- *    （未开始/听写中，由屏层在 score-top 单独呈现）。
- *  - 重练升级（resetSegment 只重置 status，§3.2 历史不可变）：句子重练后通过 → 首个 passed
- *    attempt 落在新历史里，档位随历史升级，符合「复盘按历史证据记账」。
- *  - 错词本：wordAttempts 中 wrong/missed 的词 → 正确词（buildSlots 从 segment.text 取答案
- *    token），按出现次数降序；同一词的多句出处取最近一次（attempt.at）。
- *  - 提示用量：attempt 只存最高档（hintLevel），故 H2/H3/H4 按到达该档的句次聚合
- *    （count(hintLevel>=n)），H1 免费常驻 = 句次总数；条宽以 H1 为分母（对齐设计稿比例）。
+ * 口径（architecture-plan §D.4）：
+ * - 三档事实源是 segments.outcome；null 不计入，占比分母 = 已判分句数。
+ * - 重练候选 = failed / rewritten-pass；一次过不在列。
+ * - 错词本遍历 attempts.wordAttempts，用 buildSlots(seg.text) 按 slotIndex 回查归一化 key，
+ *   展示用 segment.text 的原始词（保留大小写，首尾标点剥离）；
+ *   extraCount 不进错词本。
+ * - 总用时 / 最难题 / 每句错词数来自 attempts；重练会删除对应 attempts，聚合后自动消失。
  */
 import { buildSlots } from '../core/judge'
-import type { NormRules } from '../core/types'
-import type { AttemptRow, SegmentRow } from '../storage/db'
+import type { NormRules, Outcome, WordAttempt } from '../core/types'
 
-export type Tier = 't1' | 't2' | 't3'
-
-export interface SegAgg {
-  seg: SegmentRow
-  /** seq 升序（saveAttempt 的写入顺序） */
-  attempts: AttemptRow[]
-  /** null = 无 attempts（未开始/听写中，不计入三档） */
-  tier: Tier | null
-  elapsedMs: number
-}
-
-export interface WordBookEntry {
-  /** 正确词（答案 token，归一化展示口径） */
-  word: string
-  /** 错误形式（用户输入，去重、保序） */
-  forms: string[]
-  /** 未填（missed）次数 */
-  missed: number
-  /** 出现次数（wrong + missed 词次） */
-  count: number
-  /** 出处句（最近一次出现），点击跳回原句听写 */
-  segId: string
-  segIndex: number
-  /** 出处句的同语法句段位（CLI v2.1 组标记；仅拆分段 >1 时有值） */
+/** 复盘模型需要的 segment 输入（结构化，调用方可直接传 SegmentRow） */
+export interface ReviewSegmentInput {
+  id: string
+  index: number
+  text: string
+  outcome: Outcome | null
+  lastActiveAt: number
   partIndex?: number
   partCount?: number
 }
 
-export interface HintUsage {
-  /** 免费常驻（词数·时长）= 句次总数 */
-  h1: number
-  /** 到达该档的句次（attempt.hintLevel >= n，attempt 只存最高档） */
-  h2: number
-  h3: number
-  h4: number
+/** 复盘模型需要的 attempt 输入（结构化，调用方可直接传 AttemptRow） */
+export interface ReviewAttemptInput {
+  segmentId: string
+  seq: number
+  outcome: Outcome
+  wordAttempts: readonly WordAttempt[]
+  elapsedMs: number
+  at: number
+}
+
+export interface OutcomeCounts {
+  firstPass: number
+  rewrittenPass: number
+  failed: number
+}
+
+export interface ReviewSegmentAgg {
+  id: string
+  index: number
+  text: string
+  outcome: Outcome | null
+  lastActiveAt: number
+  partIndex?: number
+  partCount?: number
+  attempts: number
+  elapsedMs: number
+  /** final !== 'correct' 的词次（不含 extraCount） */
+  wrongCount: number
+}
+
+export interface RetryItem {
+  segId: string
+  index: number
+  text: string
+  outcome: Exclude<Outcome, 'first-pass'>
+  wrongCount: number
+  partIndex?: number
+  partCount?: number
+}
+
+export interface WordBookEntry {
+  /** 正确词 = segment.text 原词；聚合 key 是归一化 answer token */
+  word: string
+  /** 用户最终输入（去重、保序） */
+  forms: string[]
+  missed: number
+  /** wrong + missed 词次 */
+  count: number
+  /** 最近一次出错的出处句 */
+  segId: string
+  segIndex: number
+  partIndex?: number
+  partCount?: number
 }
 
 export interface HardestSeg {
@@ -65,214 +88,215 @@ export interface HardestSeg {
 export interface ReviewModel {
   setId: string
   title: string
-  segs: SegAgg[]
-  tiers: Record<Tier, number>
+  segments: readonly ReviewSegmentAgg[]
+  outcomes: OutcomeCounts
+  /** 已判分句数（三档分布分母） */
+  judged: number
   total: number
-  /** 有 attempts 的句数（三档分母） */
-  completed: number
-  unfinished: number
+  /** outcome === null，即「继续听写 · 剩 n 句」的 n */
+  remaining: number
   attemptsTotal: number
   totalMs: number
-  /** 错词本（count 降序，同数次序按词名升序） */
-  words: WordBookEntry[]
-  /** 错词词次总数（听写错 chip） */
+  words: readonly WordBookEntry[]
   wrongCount: number
-  hints: HintUsage
-  hardest: HardestSeg[]
-  /** 错句重练 = 放弃档句子（t3），重置终态回听写 */
-  retryIds: string[]
+  hardest: readonly HardestSeg[]
+  /** 错句重练候选 id（failed / rewritten-pass） */
+  retryIds: readonly string[]
+  retryItems: readonly RetryItem[]
 }
 
-/** 单句三档口径（§5.3 D2 / H4）；attempts 须 seq 升序 */
-export function tierOf(attempts: readonly AttemptRow[]): Tier | null {
-  if (attempts.length === 0) return null
-  const firstPassed = attempts.find((a) => a.passed)
-  if (!firstPassed) return 't3' // 无通过尝试：含 H4 看一眼 / 看答案 / 反复未过
-  if (firstPassed.hintLevel === 0) return 't1' // D2：首个 passed 且无 H2–H4 提示
-  if (firstPassed.hintLevel >= 4) return 't3' // 靠「看一眼」交卷 = 放弃口径
-  return 't2'
+export interface BuildReviewModelInput {
+  setId: string
+  title: string
+  segments: readonly ReviewSegmentInput[]
+  attempts: readonly ReviewAttemptInput[]
+  rules: NormRules
 }
 
-interface WordAcc extends WordBookEntry {
+interface WordAccumulator extends WordBookEntry {
   formSet: Set<string>
   lastAt: number
+  lastSeq: number
 }
 
-export function aggregateReview(
-  setId: string,
-  title: string,
-  segments: readonly SegmentRow[],
-  attempts: readonly AttemptRow[],
-  rules: NormRules,
-): ReviewModel {
-  const bySeg = new Map<string, AttemptRow[]>()
-  for (const a of attempts) {
-    const list = bySeg.get(a.segmentId)
-    if (list) list.push(a)
-    else bySeg.set(a.segmentId, [a])
+/** 三档 / 剩余句数全部读 segment 终态，不从 attempts 推导。 */
+export function countOutcomes(
+  segments: readonly Pick<ReviewSegmentInput, 'outcome'>[],
+): { outcomes: OutcomeCounts; judged: number; remaining: number } {
+  const outcomes: OutcomeCounts = { firstPass: 0, rewrittenPass: 0, failed: 0 }
+  let remaining = 0
+  for (const seg of segments) {
+    if (seg.outcome === null) remaining++
+    else if (seg.outcome === 'first-pass') outcomes.firstPass++
+    else if (seg.outcome === 'rewritten-pass') outcomes.rewrittenPass++
+    else outcomes.failed++
   }
-  const segs: SegAgg[] = [...segments]
-    .sort((a, b) => a.index - b.index)
-    .map((seg) => {
-      const list = (bySeg.get(seg.id) ?? []).sort((a, b) => a.seq - b.seq)
-      return {
-        seg,
-        attempts: list,
-        tier: tierOf(list),
-        elapsedMs: list.reduce((n, a) => n + a.elapsedMs, 0),
-      }
-    })
-  const tiers: Record<Tier, number> = { t1: 0, t2: 0, t3: 0 }
-  for (const s of segs) if (s.tier) tiers[s.tier]++
+  return { outcomes, judged: segments.length - remaining, remaining }
+}
 
-  // 错词本：wrong/missed 词次 → 正确词（答案 token）；attempts 只存 slotIndex，
-  // 答案经编辑修正后历史 attempt 的槽位可能越界 → 该词次无法归属，跳过不崩（§5.3 不回溯）
-  const acc = new Map<string, WordAcc>()
-  const slotsCache = new Map<string, ReturnType<typeof buildSlots>>()
-  for (const s of segs) {
-    if (s.attempts.length === 0) continue
-    let slots = slotsCache.get(s.seg.id)
-    if (!slots) {
-      slots = buildSlots(s.seg.text, rules)
-      slotsCache.set(s.seg.id, slots)
-    }
-    for (const a of s.attempts) {
-      for (const w of a.wordAttempts) {
-        if (w.final === 'correct') continue
-        const slot = slots[w.slotIndex]
-        if (!slot) continue
-        let e = acc.get(slot.key)
-        if (!e) {
-          e = {
-            word: slot.answer,
-            forms: [],
-            formSet: new Set(),
-            missed: 0,
-            count: 0,
-            segId: s.seg.id,
-            segIndex: s.seg.index,
-            partIndex: s.seg.partIndex,
-            partCount: s.seg.partCount,
-            lastAt: 0,
-          }
-          acc.set(slot.key, e)
-        }
-        e.count++
-        if (w.final === 'missed' || w.input.trim() === '') e.missed++
-        else if (!e.formSet.has(w.input)) {
-          e.formSet.add(w.input)
-          e.forms.push(w.input)
-        }
-        if (a.at >= e.lastAt) {
-          e.lastAt = a.at
-          e.segId = s.seg.id
-          e.segIndex = s.seg.index
-          e.partIndex = s.seg.partIndex
-          e.partCount = s.seg.partCount
-        }
-      }
-    }
+export function buildReviewModel(input: BuildReviewModelInput): ReviewModel {
+  const segments = [...input.segments].sort((a, b) => a.index - b.index)
+  const bySeg = new Map<string, ReviewAttemptInput[]>()
+  for (const attempt of input.attempts) {
+    const list = bySeg.get(attempt.segmentId)
+    if (list) list.push(attempt)
+    else bySeg.set(attempt.segmentId, [attempt])
   }
-  const words: WordBookEntry[] = [...acc.values()]
-    .sort((a, b) => (b.count - a.count) || (a.word < b.word ? -1 : a.word > b.word ? 1 : 0))
-    .map(({ formSet: _f, lastAt: _t, ...e }) => e)
 
-  const withAttempts = segs.filter((s) => s.attempts.length > 0)
-  const attemptsTotal = withAttempts.reduce((n, s) => n + s.attempts.length, 0)
-  const hints: HintUsage = {
-    h1: attemptsTotal,
-    h2: attempts.filter((a) => a.hintLevel >= 2).length,
-    h3: attempts.filter((a) => a.hintLevel >= 3).length,
-    h4: attempts.filter((a) => a.hintLevel >= 4).length,
-  }
-  const hardest: HardestSeg[] = withAttempts
-    .map((s) => ({ segId: s.seg.id, index: s.seg.index, attempts: s.attempts.length, elapsedMs: s.elapsedMs }))
-    .sort((a, b) => (b.attempts - a.attempts) || (b.elapsedMs - a.elapsedMs) || (a.index - b.index))
+  const segmentAgg = segments.map((seg): ReviewSegmentAgg => {
+    const attempts = [...(bySeg.get(seg.id) ?? [])].sort((a, b) => a.seq - b.seq)
+    const wrongCount = attempts.reduce(
+      (n, attempt) => n + attempt.wordAttempts.filter((word) => word.final !== 'correct').length,
+      0,
+    )
+    return {
+      id: seg.id,
+      index: seg.index,
+      text: seg.text,
+      outcome: seg.outcome,
+      lastActiveAt: seg.lastActiveAt,
+      ...(seg.partIndex !== undefined ? { partIndex: seg.partIndex } : {}),
+      ...(seg.partCount !== undefined ? { partCount: seg.partCount } : {}),
+      attempts: attempts.length,
+      elapsedMs: attempts.reduce((n, attempt) => n + attempt.elapsedMs, 0),
+      wrongCount,
+    }
+  })
+
+  const { outcomes, judged, remaining } = countOutcomes(segments)
+  const attemptsTotal = input.attempts.length
+  const totalMs = input.attempts.reduce((n, attempt) => n + attempt.elapsedMs, 0)
+
+  const words = collectWrongWords(segmentAgg, bySeg, input.rules)
+  const hardest: HardestSeg[] = segmentAgg
+    .filter((seg) => seg.attempts > 0)
+    .map((seg) => ({
+      segId: seg.id,
+      index: seg.index,
+      attempts: seg.attempts,
+      elapsedMs: seg.elapsedMs,
+    }))
+    .sort((a, b) => b.attempts - a.attempts || b.elapsedMs - a.elapsedMs || a.index - b.index)
     .slice(0, 3)
-  const completed = withAttempts.length
+
+  const retryItems: RetryItem[] = segmentAgg
+    .filter(
+      (seg): seg is ReviewSegmentAgg & { outcome: Exclude<Outcome, 'first-pass'> } =>
+        seg.outcome === 'failed' || seg.outcome === 'rewritten-pass',
+    )
+    .map((seg) => ({
+      segId: seg.id,
+      index: seg.index,
+      text: seg.text,
+      outcome: seg.outcome,
+      wrongCount: seg.wrongCount,
+      ...(seg.partIndex !== undefined ? { partIndex: seg.partIndex } : {}),
+      ...(seg.partCount !== undefined ? { partCount: seg.partCount } : {}),
+    }))
+
   return {
-    setId,
-    title,
-    segs,
-    tiers,
-    total: segs.length,
-    completed,
-    unfinished: segs.length - completed,
+    setId: input.setId,
+    title: input.title,
+    segments: segmentAgg,
+    outcomes,
+    judged,
+    total: segmentAgg.length,
+    remaining,
     attemptsTotal,
-    totalMs: withAttempts.reduce((n, s) => n + s.elapsedMs, 0),
+    totalMs,
     words,
-    wrongCount: words.reduce((n, w) => n + w.count, 0),
-    hints,
+    wrongCount: words.reduce((n, word) => n + word.count, 0),
     hardest,
-    retryIds: segs.filter((s) => s.tier === 't3').map((s) => s.seg.id),
+    retryIds: retryItems.map((item) => item.segId),
+    retryItems,
   }
 }
 
-// ---------- 导出（⑤ 错词 CSV / 成绩 JSON，按设计稿按钮） ----------
+const EDGE_NON_WORD = /^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu
 
-const csvCell = (v: string | number): string => `"${String(v).replace(/"/g, '""')}"`
+/** 按空白取原词，剥首尾非字母数字字符；词内 ' 与 - 保留。 */
+function originalAnswerWord(text: string, slotIndex: number, fallback: string): string {
+  const token = text.trim().split(/\s+/)[slotIndex] ?? ''
+  const word = token.replace(EDGE_NON_WORD, '')
+  return word || fallback
+}
 
-/** 错词 CSV（Excel/Numbers 中文兼容带 BOM；列：词/词次/错误形式/漏填/出处句序号） */
+function collectWrongWords(
+  segments: readonly ReviewSegmentAgg[],
+  bySeg: ReadonlyMap<string, readonly ReviewAttemptInput[]>,
+  rules: NormRules,
+): WordBookEntry[] {
+  const acc = new Map<string, WordAccumulator>()
+  const slotCache = new Map<string, ReturnType<typeof buildSlots>>()
+
+  for (const seg of segments) {
+    const attempts = bySeg.get(seg.id) ?? []
+    if (attempts.length === 0) continue
+    let slots = slotCache.get(seg.id)
+    if (!slots) {
+      slots = buildSlots(seg.text, rules)
+      slotCache.set(seg.id, slots)
+    }
+
+    for (const attempt of attempts) {
+      for (const word of attempt.wordAttempts) {
+        if (word.final === 'correct') continue
+        const slot = slots[word.slotIndex]
+        if (!slot) continue
+        const entry = acc.get(slot.answer) ?? {
+          word: originalAnswerWord(seg.text, word.slotIndex, slot.answer),
+          forms: [],
+          formSet: new Set<string>(),
+          missed: 0,
+          count: 0,
+          segId: seg.id,
+          segIndex: seg.index,
+          ...(seg.partIndex !== undefined ? { partIndex: seg.partIndex } : {}),
+          ...(seg.partCount !== undefined ? { partCount: seg.partCount } : {}),
+          lastAt: Number.NEGATIVE_INFINITY,
+          lastSeq: Number.NEGATIVE_INFINITY,
+        }
+        entry.count++
+        if (word.final === 'missed' || word.input.trim() === '') entry.missed++
+        else if (!entry.formSet.has(word.input)) {
+          entry.formSet.add(word.input)
+          entry.forms.push(word.input)
+        }
+        if (attempt.at > entry.lastAt || (attempt.at === entry.lastAt && attempt.seq > entry.lastSeq)) {
+          entry.lastAt = attempt.at
+          entry.lastSeq = attempt.seq
+          entry.segId = seg.id
+          entry.segIndex = seg.index
+          if (seg.partIndex !== undefined) entry.partIndex = seg.partIndex
+          else delete entry.partIndex
+          if (seg.partCount !== undefined) entry.partCount = seg.partCount
+          else delete entry.partCount
+        }
+        acc.set(slot.answer, entry)
+      }
+    }
+  }
+
+  return [...acc.values()]
+    .sort((a, b) => (b.count - a.count) || (a.word < b.word ? -1 : a.word > b.word ? 1 : 0))
+    .map(({ formSet: _formSet, lastAt: _lastAt, lastSeq: _lastSeq, ...entry }) => entry)
+}
+
+// ---------- 错词 CSV（成绩 JSON 走 storage/exportReviewJson v2） ----------
+
+const csvCell = (value: string | number): string => {
+  const raw = String(value)
+  const safe = typeof value === 'string' && /^[=+-@]/.test(raw) ? `'${raw}` : raw
+  return `"${safe.replace(/"/g, '""')}"`
+}
+
+/** Excel / Numbers 中文兼容带 BOM；导出产物可单测。 */
 export function wrongWordsCsv(words: readonly WordBookEntry[]): string {
-  const head = ['word', 'count', 'wrong_forms', 'missed_blanks', 'segment_no'].map(csvCell).join(',')
-  const rows = words.map((w) =>
-    [w.word, w.count, w.forms.join(' / '), w.missed, w.segIndex + 1].map(csvCell).join(','),
+  const head = ['word', 'count', 'wrong_forms', 'missed', 'segment_no'].map(csvCell).join(',')
+  const rows = words.map((word) =>
+    [word.word, word.count, word.forms.join(' / '), word.missed, word.segIndex + 1]
+      .map(csvCell)
+      .join(','),
   )
   return `\uFEFF${[head, ...rows].join('\r\n')}`
-}
-
-export interface ReviewExport {
-  format: 'dictbee.review'
-  version: 1
-  exportedAt: string
-  setId: string
-  course: string
-  totals: {
-    sentences: number
-    completed: number
-    unfinished: number
-    attempts: number
-    totalMs: number
-    firstTry: number
-    hintedPass: number
-    givenUp: number
-    passRatePct: number
-  }
-  hints: HintUsage
-  wrongWords: { word: string; count: number; wrongForms: string[]; missedBlanks: number; segmentNo: number }[]
-  hardest: { segmentNo: number; attempts: number; seconds: number }[]
-}
-
-export function buildExportPayload(m: ReviewModel, exportedAt = new Date()): ReviewExport {
-  return {
-    format: 'dictbee.review',
-    version: 1,
-    exportedAt: exportedAt.toISOString(),
-    setId: m.setId,
-    course: m.title,
-    totals: {
-      sentences: m.total,
-      completed: m.completed,
-      unfinished: m.unfinished,
-      attempts: m.attemptsTotal,
-      totalMs: m.totalMs,
-      firstTry: m.tiers.t1,
-      hintedPass: m.tiers.t2,
-      givenUp: m.tiers.t3,
-      passRatePct: m.completed > 0 ? Math.round((m.tiers.t1 / m.completed) * 100) : 0,
-    },
-    hints: { ...m.hints },
-    wrongWords: m.words.map((w) => ({
-      word: w.word,
-      count: w.count,
-      wrongForms: [...w.forms],
-      missedBlanks: w.missed,
-      segmentNo: w.segIndex + 1,
-    })),
-    hardest: m.hardest.map((h) => ({
-      segmentNo: h.index + 1,
-      attempts: h.attempts,
-      seconds: Math.round(h.elapsedMs / 1000),
-    })),
-  }
 }

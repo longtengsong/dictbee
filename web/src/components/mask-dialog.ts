@@ -1,0 +1,164 @@
+/**
+ * 遮挡区弹窗：听写控制条与素材库课程卡共用一个入口实现。
+ *
+ * 组件只负责暂停/恢复、controls=false、焦点与 toast；`save` 由屏注入，
+ * 组件不知道 IndexedDB（依赖方向：components → media/core，不 import storage）。
+ */
+import type { MaskRect } from '../core/types'
+import type { LayerCloseReason } from './dialog'
+import { openLayer } from './dialog'
+import { mountMaskEditor } from '../media/mask-editor'
+import { showUndoToast } from './undo-toast'
+
+export type MaskDialogResult = 'saved' | 'cleared' | 'cancelled'
+
+export interface MaskDialogOptions {
+  video: HTMLVideoElement
+  /** 仅作为语义参数传给屏层回调；组件不查询 media 记录。 */
+  mediaId: string
+  title: string
+  initial: MaskRect | null
+  /** 屏注入：保存 rect，或 null 表示清除。失败抛错则弹窗保留并显示编辑器错误。 */
+  save(rect: MaskRect | null): void | Promise<void>
+  /** 关闭后的统一回调；通常用于同步三处遮挡区状态。 */
+  onDone?: (result: MaskDialogResult) => void
+  /** 屏注入播放器状态机；未注入时回退操作 video 节点。 */
+  pause?: () => void
+  resume?: () => void
+  isPlaying?: () => boolean
+  /** resume 失败时的人话提示；屏显示一行可关闭提示。 */
+  onError?: (message: string) => void
+}
+
+let activeMaskDialog = false
+
+export type MaskDialogHandle = Promise<MaskDialogResult> & {
+  close(reason?: LayerCloseReason): void
+}
+
+/** 遮挡弹窗全站唯一：重复触发直接忽略，避免控制条连点堆叠多层弹窗。 */
+export function openMaskDialog(options: MaskDialogOptions): MaskDialogHandle {
+  if (activeMaskDialog) {
+    const cancelled = Promise.resolve('cancelled' as MaskDialogResult) as MaskDialogHandle
+    cancelled.close = () => {}
+    return cancelled
+  }
+  activeMaskDialog = true
+  let layer: { close(reason?: LayerCloseReason): void } | null = null
+  const promise = openMaskDialogOnce(options, (handle) => {
+    layer = handle
+  }).finally(() => {
+    activeMaskDialog = false
+  })
+  return Object.assign(promise, {
+    close(reason: LayerCloseReason = 'destroy') {
+      layer?.close(reason)
+    },
+  })
+}
+
+async function openMaskDialogOnce(
+  options: MaskDialogOptions,
+  registerLayer: (handle: { close(reason?: LayerCloseReason): void }) => void,
+): Promise<MaskDialogResult> {
+  const video = options.video
+  const wasPlaying = options.isPlaying?.() ?? !video.paused
+  const hadControls = video.controls
+  const placeholder = document.createElement('div')
+  const parent = video.parentNode
+
+  const layer = document.createElement('div')
+  layer.className = 'layer mask-dialog'
+  layer.setAttribute('role', 'dialog')
+  layer.setAttribute('aria-modal', 'true')
+  layer.setAttribute('aria-labelledby', 'mask-dialog-title')
+  layer.innerHTML = `
+    <section class="paper-dialog mask-dialog-card">
+      <header class="dialog-head">
+        <h2 id="mask-dialog-title"></h2>
+      </header>
+      <div class="mask-dialog-body">
+        <div class="mask-dialog-stage"></div>
+      </div>
+    </section>`
+  const title = layer.querySelector<HTMLElement>('#mask-dialog-title')
+  const stage = layer.querySelector<HTMLElement>('.mask-dialog-stage')
+  if (title) title.textContent = options.title
+
+  let result: MaskDialogResult = 'cancelled'
+  let resolveResult: (result: MaskDialogResult) => void = () => {}
+  const donePromise = new Promise<MaskDialogResult>((resolve) => {
+    resolveResult = resolve
+  })
+  const notifyDone = (): void => {
+    options.onDone?.(result)
+    resolveResult(result)
+  }
+  // 把屏里的 video 暂时移入弹窗，编辑器坐标始终是“真实视频映射盒”。
+  // 关闭时按原位恢复，播放器节点不重建（VID-007）。
+  if (parent) {
+    video.replaceWith(placeholder)
+    ;(stage as HTMLElement).appendChild(video)
+  } else {
+    ;(stage as HTMLElement).appendChild(video)
+  }
+  if (options.pause) options.pause()
+  else video.pause()
+  video.controls = false // L4：编辑期间关原生 controls，退出时统一恢复
+
+  const handle = mountMaskEditor({
+    video,
+    host: stage as HTMLElement,
+    initial: options.initial,
+    layerMode: 'embedded',
+    onSave(rect) {
+      result = 'saved'
+      return Promise.resolve(options.save(rect)).then(() => {
+        showUndoToast({ message: '已保存遮挡区', durationMs: 5000 })
+        layerHandle.close('ok')
+      })
+    },
+    onClear() {
+      result = 'cleared'
+      return Promise.resolve(options.save(null)).then(() => {
+        showUndoToast({ message: '已清除遮挡区', durationMs: 5000 })
+        layerHandle.close('ok')
+      })
+    },
+    onCancel() {
+      result = 'cancelled'
+      layerHandle.close('cancel')
+    },
+  })
+
+  const layerHandle = openLayer(layer, {
+    initialFocus: layer.querySelector<HTMLElement>('.mask-editor-bar button:not([disabled])') ?? undefined,
+    onClose() {
+      handle.destroy() // 幂等：编辑器按钮已销毁时不再二次触发
+      if (video.parentNode === stage) video.remove()
+      if (placeholder.parentNode) placeholder.replaceWith(video)
+      video.controls = hadControls
+      if (wasPlaying && !video.ended && video.src) {
+        if (options.resume) {
+          void Promise.resolve()
+            .then(() => options.resume?.())
+            .catch((error: unknown) => {
+              console.error('遮挡弹窗恢复播放失败', error)
+              options.onError?.('视频恢复播放失败，请点播放键重试。')
+            })
+        } else {
+          void video.play().catch((error: unknown) => {
+            console.error('遮挡弹窗恢复播放失败', error)
+            options.onError?.('视频恢复播放失败，请点播放键重试。')
+          })
+        }
+      }
+      layer.remove()
+      notifyDone()
+    },
+  })
+  handle.relayout() // 编辑器先建后入弹窗；openLayer 插入 body 后必须按最终盒重排一次
+  registerLayer(layerHandle)
+
+  return await donePromise
+}

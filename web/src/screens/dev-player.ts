@@ -20,13 +20,13 @@ function fakeJson(fileName: string, sizeBytes: number, durationMs: number): Sent
   const endMs = Math.max(MIN_RANGE_MS + 1000, Math.min(5000, durationMs - 200))
   return {
     format: 'dictbee.sentences',
-    version: 1,
+    version: 2,
     generator: {
       tool: 'dictbee-cli', toolVersion: '0.0.0-dev', engine: 'dev-probe',
       model: 'none', language: 'en', device: 'cpu', computeType: 'int8',
     },
     media: { fileName, durationMs, sizeBytes },
-    options: { gapMs: 600, maxWords: 30, maxSec: 20, minWords: 3 },
+    options: { pauseSplitMs: 900, padStartMs: 300, maxWords: 30, maxSec: 20, minWords: 3, dropLowConf: false },
     sentences: [{ index: 0, startMs: Math.min(1000, endMs - MIN_RANGE_MS), endMs, text: 'Dev probe sentence for the segment player.', source: 'asr' }],
   }
 }

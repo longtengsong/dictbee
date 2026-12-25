@@ -59,7 +59,7 @@ class GrammarStage(unittest.TestCase):
         s = Seq()
         words = [s.add("Keep"), s.add("going"), s.add("here", gap=700),
                  s.add("after", gap=200), s.add("pause.")]
-        out = build_sentences(words, gap_ms=600, min_words=1)
+        out = build_sentences(words, min_words=1)
         self.assertEqual([x["text"] for x in out], ["Keep going here after pause."])
 
     def test_no_punctuation_whole_stream_is_one_grammar_sentence(self):
@@ -138,8 +138,8 @@ class TwoStage(unittest.TestCase):
         s = Seq()
         words899 = [s.add("a"), s.add("b", gap=899), s.add("c.")]
         words900 = [s.add("a"), s.add("b", gap=900), s.add("c.")]
-        one = build_sentences(words899, gap_ms=5000, min_words=1)
-        two = build_sentences(words900, gap_ms=5000, min_words=1)
+        one = build_sentences(words899, min_words=1)
+        two = build_sentences(words900, min_words=1)
         self.assertEqual(len(one), 1)
         self.assertNotIn("groupId", one[0])
         self.assertEqual(len(two), 2)
@@ -151,7 +151,7 @@ class TwoStage(unittest.TestCase):
         s = Seq()
         words = [s.add("keep"), s.add("calm", gap=1200), s.add("and", gap=1200),
                  s.add("read", gap=200), s.add("on")]
-        out = build_sentences(words, gap_ms=5000, min_words=1)
+        out = build_sentences(words, min_words=1)
         self.assertEqual([x["text"] for x in out], ["keep", "calm", "and read on"])
         self.assertEqual([x["groupId"] for x in out], ["g1", "g1", "g1"])
         self.assertEqual([x["partIndex"] for x in out], [1, 2, 3])
@@ -363,7 +363,7 @@ class PadStart(unittest.TestCase):
 
 
 class ParamGuards(unittest.TestCase):
-    """参数下界（死循环防御）：maxWords ≥ 1、gapMs > 0、pauseSplitMs ≥ 1。
+    """参数下界（死循环防御）：maxWords ≥ 1、maxSec > 0、pauseSplitMs ≥ 1。
 
     回归背景：maxWords=0/负数时规则 c 的断点被 `min(k, max_words)` 压成 0，
     兜底切点不推进 → while 死循环（one-shot 挂死 / serve 单 worker 卡死）。
@@ -379,10 +379,10 @@ class ParamGuards(unittest.TestCase):
             with self.assertRaises(ValueError):
                 build_sentences(self.words, max_words=bad)
 
-    def test_gap_ms_not_positive_raises(self):
-        for bad in (0, -5):
+    def test_max_sec_not_positive_raises(self):
+        for bad in (0, -0.5):
             with self.assertRaises(ValueError):
-                build_sentences(self.words, gap_ms=bad)
+                build_sentences(self.words, max_sec=bad)
 
     def test_pause_split_ms_below_one_raises(self):
         for bad in (0, -1):
@@ -394,7 +394,7 @@ class ParamGuards(unittest.TestCase):
             build_sentences(self.words, pad_start_ms=-150)
 
     def test_floor_values_still_break_normally(self):
-        out = build_sentences(self.words, max_words=1, gap_ms=1, min_words=1)
+        out = build_sentences(self.words, max_words=1, min_words=1)
         self.assertEqual([x["text"] for x in out], ["Hello", "world"])
 
 

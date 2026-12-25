@@ -87,8 +87,7 @@ export function uniqueSegmentId(setId: string, index: number, taken: ReadonlySet
   return `${base}.${n}`
 }
 
-/** JSON 句 → SegmentRow。导入口径：source 如实映射 textSource（§3.1 导出物可带 user）；boundaryAdjusted 仅 Web 编辑写入；
- * 同语法句组标记（groupId/partIndex/partCount，CLI v2.1 可选附加字段）原样透传存储。 */
+/** JSON 句 → SegmentRow（v2）：outcome=null。 */
 export function segmentFromJson(setId: string, mediaId: string, s: Sentence): SegmentRow {
   const row: SegmentRow = {
     id: `${setId}:${s.index}`,
@@ -101,9 +100,7 @@ export function segmentFromJson(setId: string, mediaId: string, s: Sentence): Se
     textSource: s.source,
     boundaryAdjusted: false,
     confidence: s.confidence,
-    status: 'unstarted',
-    attemptsCount: 0,
-    hintsUsed: 0,
+    outcome: null,
     lastActiveAt: 0, // 0 = 尚未练习；home「最近练习」按此排序
   }
   if (s.groupId !== undefined) {
@@ -152,6 +149,7 @@ export async function createSetAndSegments(media: MediaRow, json: SentenceJson):
     format: json.format,
     version: json.version,
     generator: { ...json.generator },
+    // validateSentenceJson 已保证 v2 options。
     options: { ...json.options },
     sentenceCount: json.sentences.length,
     confirmed: false, // 解析完成 = 待核对（§3.2 ★主流程更新）

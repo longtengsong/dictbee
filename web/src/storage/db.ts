@@ -1,13 +1,12 @@
 /**
- * IndexedDB 薄封装（docs/design/mvp.md §1.1：手写薄封装、不引 idb 依赖；§3.2 schema；§3.3 探针）。
- * 只负责：打开/版本迁移、事务与请求 promise 化、行类型定义。
- * 业务 API：repo.ts（CRUD/状态/级联/确认）、editing.ts（句单编辑/重导/导出）、settings.ts（KV）。
+ * IndexedDB v2 薄封装（architecture-plan §C.1–§C.2）。
+ * 只负责打开/版本重建、事务与请求 promise 化、行类型定义。
  */
-import type { MaskRect, WordAttempt } from '../core/types'
+import type { MaskRect, Outcome, WordAttempt } from '../core/types'
 import type { SentenceGenerator, SentenceOptions } from '../core/sentences'
 
 export const DB_NAME = 'dictbee'
-export const DB_VERSION = 1
+export const DB_VERSION = 2
 
 export const STORE = {
   media: 'media',
@@ -19,13 +18,10 @@ export const STORE = {
 
 export type StoreName = (typeof STORE)[keyof typeof STORE]
 
-// ---------- 行类型（§3.2，字段裁剪自 PRD §6） ----------
+// ---------- 行类型 ----------
 
 export type MediaKind = 'audio' | 'video'
-export type SegmentStatus = 'unstarted' | 'attempting' | 'passed' | 'given-up' | 'skipped'
 export type TextSource = 'asr' | 'user'
-export type AttemptMode = 'cloze' | 'free-text'
-export type HintKind = 'text' | 'video-peek'
 
 export interface MediaRow {
   id: string
@@ -36,7 +32,6 @@ export interface MediaRow {
   sizeBytes: number
   blob: Blob
   fileHash?: string
-  /** 听写遮挡区；缺省 = 未设置 → 听写时画面不遮挡（用户设了才遮字幕区） */
   maskRect?: MaskRect
   createdAt: number
 }
@@ -45,12 +40,10 @@ export interface SetRow {
   id: string
   mediaId: string
   format: 'dictbee.sentences'
-  /** 句单 JSON 版本（§3.1，向上兼容字段可加） */
   version: number
   generator: SentenceGenerator
   options: SentenceOptions
   sentenceCount: number
-  /** 「待核对」徽章口径（§3.2 ★主流程更新）：建课=false、确认句单=true、reimportSet 重置 false */
   confirmed: boolean
   createdAt: number
   lastActiveAt: number
@@ -67,14 +60,11 @@ export interface SegmentRow {
   textSource: TextSource
   boundaryAdjusted: boolean
   confidence?: number
-  /** 同一语法句组标记（CLI v2.1 可选附加字段，原样透传；口径见 core/sentences.ts） */
   groupId?: string
   partIndex?: number
   partCount?: number
-  status: SegmentStatus
-  attemptsCount: number
-  firstTryPass?: boolean
-  hintsUsed: number
+  /** v2 唯一事实源：null = 本轮未判分。 */
+  outcome: Outcome | null
   lastActiveAt: number
 }
 
@@ -82,12 +72,9 @@ export interface AttemptRow {
   id: string
   segmentId: string
   seq: number
-  mode: AttemptMode
+  outcome: Outcome
   wordAttempts: WordAttempt[]
-  passed: boolean
-  /** 本句最高提示档 0–4（H1 免费=0，H4 看一眼=4） */
-  hintLevel: number
-  hintKind?: HintKind
+  extraCount: number
   elapsedMs: number
   at: number
 }
@@ -97,7 +84,7 @@ export interface SettingRow {
   value: unknown
 }
 
-// ---------- 打开与版本迁移（§3.2：DB dictbee / version 1 / 五 store） ----------
+// ---------- 打开与 v2 重建 ----------
 
 let dbPromise: Promise<IDBDatabase> | null = null
 
@@ -106,16 +93,16 @@ function openDb(): Promise<IDBDatabase> {
     const req = indexedDB.open(DB_NAME, DB_VERSION)
     req.onupgradeneeded = () => {
       const db = req.result
-      const media = db.createObjectStore(STORE.media, { keyPath: 'id' })
-      media.createIndex('createdAt', 'createdAt')
+      // 产品未上线：不做字段迁移。所有旧 store（含 v1 索引）整体删除后重建。
+      for (const name of Array.from(db.objectStoreNames)) db.deleteObjectStore(name)
+
+      db.createObjectStore(STORE.media, { keyPath: 'id' })
       const sets = db.createObjectStore(STORE.sets, { keyPath: 'id' })
       sets.createIndex('mediaId', 'mediaId')
       const segments = db.createObjectStore(STORE.segments, { keyPath: 'id' })
       segments.createIndex('setId', 'setId')
-      segments.createIndex('status', 'status')
       const attempts = db.createObjectStore(STORE.attempts, { keyPath: 'id' })
       attempts.createIndex('segmentId', 'segmentId')
-      attempts.createIndex('at', 'at')
       db.createObjectStore(STORE.settings, { keyPath: 'key' })
     }
     req.onsuccess = () => resolve(req.result)
@@ -124,7 +111,7 @@ function openDb(): Promise<IDBDatabase> {
   })
 }
 
-/** 打开（进程内缓存单连接）；测试可先 closeDb() 再替换 globalThis.indexedDB */
+/** 打开（进程内缓存单连接）；测试可先 closeDb() 再替换 globalThis.indexedDB。 */
 export function getDb(): Promise<IDBDatabase> {
   dbPromise ??= openDb()
   return dbPromise
@@ -149,7 +136,7 @@ function reqAs<T>(req: IDBRequest<T>): Promise<T> {
   })
 }
 
-/** 事务完成 promise：complete → resolve；error/abort → reject */
+/** 事务完成 promise：complete → resolve；error/abort → reject。 */
 export function txDone(tx: IDBTransaction): Promise<void> {
   return new Promise((resolve, reject) => {
     tx.oncomplete = () => resolve()
@@ -160,7 +147,6 @@ export function txDone(tx: IDBTransaction): Promise<void> {
 
 /**
  * 在单个事务内跑 body（可为 async；await 链保持微任务即不丢事务）。
- * body 抛错/拒绝 → abort 事务并透传错误（调用方拿到错误而非半写状态）。
  */
 export function withTransaction<T>(
   names: StoreName[],
@@ -197,7 +183,7 @@ export function withTransaction<T>(
   })
 }
 
-// ---------- 行级读写（tx 内使用） ----------
+// ---------- 行级读写 ----------
 
 export function putRow(tx: IDBTransaction, name: StoreName, value: unknown): Promise<void> {
   return reqAs(tx.objectStore(name).put(value)).then(() => undefined)
@@ -224,13 +210,13 @@ export function allByIndex<T>(
   return reqAs(tx.objectStore(name).index(index).getAll(key)) as Promise<T[]>
 }
 
-// ---------- §3.3 启动探针（写-读-删临时 key，失败 = 无痕/存储不可用） ----------
+// ---------- 启动探针 ----------
 
 const PROBE_KEY = '__dictbee_probe__'
 
 export type ProbeResult = { ok: true } | { ok: false; reason: string }
 
-/** 任一步失败 → ok:false（人话 reason），由启动层拦截正式使用（U11 收尾消费） */
+/** 写-读-删临时 key；任一步失败 → ok:false。 */
 export async function probeStorage(): Promise<ProbeResult> {
   try {
     const stamp = Date.now()
@@ -242,7 +228,7 @@ export async function probeStorage(): Promise<ProbeResult> {
     })
     return { ok: true }
   } catch (err) {
-    await closeDb() // 不缓存坏连接，环境恢复后可重探
+    await closeDb()
     return { ok: false, reason: err instanceof Error ? err.message : String(err) }
   }
 }

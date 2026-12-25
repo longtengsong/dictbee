@@ -1,4 +1,4 @@
-"""句单 JSON v1 契约的 Python 侧镜像（mvp.md §3.0/§3.1）。
+"""句单 JSON v2 契约的 Python 侧镜像（redesign architecture-plan §C.5）。
 
 与 web/src/core/sentences.ts 互为两端的仲裁实现，字段增删必须先改设计文档并升 version。
 本模块只负责：载荷构建（含 options 快照）与产出前的契约硬约束自查。
@@ -13,15 +13,15 @@ from . import __version__
 from .split import Word, build_sentences
 
 FORMAT_ID = "dictbee.sentences"
-CONTRACT_VERSION = 1
+CONTRACT_VERSION = 2
 ENGINE = "faster-whisper"
 COMPUTE_TYPE = "int8"
-END_TOLERANCE_MS = 2000  # §3.1：endMs ≤ durationMs + 2000
+END_TOLERANCE_MS = 2000  # endMs ≤ durationMs + 2000
 
 
 def build_payload(args: argparse.Namespace, media_file: str, size: int, digest: str,
                   words: list[Word], duration_ms: int, device: str) -> dict:
-    """转写结果 + 参数快照 → §3.1 句单 JSON（dict，写出前过 validate_payload）。"""
+    """转写结果 + 参数快照 → v2 句单 JSON（dict，写出前过 validate_payload）。"""
     generator = {
         "tool": "dictbee-cli",
         "toolVersion": __version__,
@@ -31,8 +31,6 @@ def build_payload(args: argparse.Namespace, media_file: str, size: int, digest: 
         "device": device,
         "computeType": COMPUTE_TYPE,
     }
-    if args.model_dir:
-        generator["modelDir"] = str(args.model_dir)  # 向上兼容的附加字段
     return {
         "format": FORMAT_ID,
         "version": CONTRACT_VERSION,
@@ -44,30 +42,112 @@ def build_payload(args: argparse.Namespace, media_file: str, size: int, digest: 
             "fileHash": f"sha256:{digest}",
         },
         "options": {
-            "gapMs": args.gap_ms,
+            "pauseSplitMs": args.pause_split_ms,
+            "padStartMs": args.pad_start_ms,
             "maxWords": args.max_words,
             "maxSec": args.max_sec,
             "minWords": args.min_words,
+            "dropLowConf": args.drop_low_conf,
         },
         "sentences": build_sentences(
             words,
-            gap_ms=args.gap_ms,
+            pause_split_ms=args.pause_split_ms,
             max_words=args.max_words,
             max_sec=args.max_sec,
             min_words=args.min_words,
             media_duration_ms=duration_ms,
+            pad_start_ms=args.pad_start_ms,
+            drop_low_conf=args.drop_low_conf,
         ),
     }
 
 
+GENERATOR_FIELDS = ("tool", "toolVersion", "engine", "model", "language", "device", "computeType")
+OPTION_BOUNDS = {
+    "pauseSplitMs": (1, "≥ 1"),
+    "padStartMs": (0, "≥ 0"),
+    "maxWords": (1, "≥ 1"),
+    "maxSec": (1, "≥ 1"),
+    "minWords": (1, "≥ 1"),
+}
+
+
+def _is_int(value: object) -> bool:
+    """JSON 里的整数（排除 bool：Python 的 bool 是 int 子类）。"""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _required_dict(payload: dict, key: str, label: str) -> dict:
+    value = payload.get(key)
+    if not isinstance(value, dict):
+        raise ValueError(f"{label}缺失或不是对象")
+    return value
+
+
+def _required_string(obj: dict, key: str, label: str) -> None:
+    if not isinstance(obj.get(key), str):
+        raise ValueError(f"{label}：{key} 缺失或不是字符串")
+
+
+def _required_option(options: dict, key: str, minimum: int, rule: str) -> None:
+    value = options.get(key)
+    if not _is_int(value):
+        raise ValueError(f"options：{key} 缺失或不是整数（收到 {value!r}）")
+    if value < minimum:
+        raise ValueError(f"options：{key} 必须 {rule}（收到 {value}）")
+
+
 def validate_payload(payload: dict) -> None:
-    """§3.1 硬约束自查：≥1 句、index 连续、0 ≤ startMs < endMs ≤ durationMs + 2000。"""
-    sents = payload["sentences"]
-    dur = payload["media"]["durationMs"]
+    """v2 硬约束自查：完整契约字段、≥1 句、index 连续、时间窗合法。
+
+    options 六字段全必填；无 v1 兼容字段。出错时抛人话 ValueError，由调用方展示。
+    """
+    if not isinstance(payload, dict):
+        raise ValueError("这不是 DictBee 句单：根节点应为 JSON 对象")
+    if payload.get("format") != FORMAT_ID:
+        raise ValueError(f'这不是 DictBee 句单：format 应为 "{FORMAT_ID}"（收到 {payload.get("format")!r}）')
+    if not _is_int(payload.get("version")) or payload["version"] != CONTRACT_VERSION:
+        raise ValueError(
+            f"不识别的句单版本：version = {payload.get('version')!r}。"
+            f"当前仅支持 version {CONTRACT_VERSION}，请用配套版本的 CLI 重新生成"
+        )
+
+    generator = _required_dict(payload, "generator", "generator")
+    for key in GENERATOR_FIELDS:
+        _required_string(generator, key, "generator")
+
+    media = _required_dict(payload, "media", "media")
+    _required_string(media, "fileName", "media")
+    for key in ("durationMs", "sizeBytes"):
+        value = media.get(key)
+        if not _is_int(value) or value < 0:
+            raise ValueError(f"media：{key} 缺失或不是 ≥0 的整数（收到 {value!r}）")
+    if media.get("fileHash") is not None and not isinstance(media["fileHash"], str):
+        raise ValueError('media：fileHash 应为字符串（如 "sha256:..."）')
+
+    options = _required_dict(payload, "options", "options")
+    for key, (minimum, rule) in OPTION_BOUNDS.items():
+        _required_option(options, key, minimum, rule)
+    if not isinstance(options.get("dropLowConf"), bool):
+        raise ValueError(f"options：dropLowConf 缺失或必须是布尔值（收到 {options.get('dropLowConf')!r}）")
+
+    sents = payload.get("sentences")
+    if not isinstance(sents, list):
+        raise ValueError("sentences 缺失或不是数组")
     if not sents:
         raise ValueError("句单为空（未识别到任何语音词：可能无音轨或纯静音）")
+    dur = media["durationMs"]
     upper = dur + END_TOLERANCE_MS if dur > 0 else None
     for i, s in enumerate(sents):
+        if not isinstance(s, dict):
+            raise ValueError(f"第 {i} 句应为对象")
+        for key in ("text",):
+            _required_string(s, key, f"第 {i} 句")
+        if s.get("source") not in ("asr", "user"):
+            raise ValueError(f'第 {i} 句：source 应为 "asr" 或 "user"（收到 {s.get("source")!r}）')
+        for key in ("startMs", "endMs"):
+            if not _is_int(s.get(key)):
+                raise ValueError(f"第 {i} 句：{key} 缺失或不是整数（收到 {s.get(key)!r}）")
         if s["index"] != i:
             raise ValueError(f"index 不连续：第 {i} 句 index={s['index']}")
         ok = 0 <= s["startMs"] < s["endMs"] and (upper is None or s["endMs"] <= upper)

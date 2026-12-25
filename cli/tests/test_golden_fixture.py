@@ -12,11 +12,18 @@ FIXTURE = Path(__file__).resolve().parent / "fixtures" / "golden-1mp4.sentences.
 
 
 class GoldenFixtureTest(unittest.TestCase):
-    def test_loads_as_dictbee_sentences_v1(self):
+    def test_loads_as_dictbee_sentences_v2(self):
         data = json.loads(FIXTURE.read_text(encoding="utf-8"))
         self.assertEqual(data["format"], "dictbee.sentences")
-        self.assertEqual(data["version"], 1)
+        self.assertEqual(data["version"], 2)
         self.assertEqual(data["media"]["fileName"], "1.mp4")
+
+    def test_v2_options_and_no_dead_fields(self):
+        data = json.loads(FIXTURE.read_text(encoding="utf-8"))
+        self.assertEqual(set(data["options"]), {
+            "pauseSplitMs", "padStartMs", "maxWords", "maxSec", "minWords", "dropLowConf"
+        })
+        self.assertNotIn("modelDir", data["generator"])
 
     def test_30_sentences_18_user_proofread(self):
         """基线口径：30 句，其中用户校对（source=user）18 句、未改（asr）12 句。"""

@@ -1,130 +1,110 @@
 /**
- * 设置面板渲染层（纯模板，零副作用）：由 screens/settings-panel.ts 调用。
- * 设计稿无对应屏（原型各页 app-bar 的 #settings 锚点），类名以 .set- / .settings-
- * 前缀标注「实现补充」；样式在 styles/screens/settings.css（tokens 复用）。
- *
- * 入口-功能对账（settings store 全字段，收尾批次 A 验收）：
- *   normRules → N2–N9 开关组 + 恢复默认（N1/N10 常开无开关位，§5.1）
- *   loopTimes / loopGapMs → 分段选择｜autoSubmit(D6) → 开关
- *   defaultMode(D9) → 分段（逐词填空 / 整句输入两档可选，默认整句输入）
- *   autoReplay → 开关（判定页读者）｜maskOn → 豁免：全仓无读取方（批次报告）。
+ * 设置面板渲染层（纯模板）：播放 / 判定 / 数据三组；由 settings-panel.ts 调用。
+ * 改动即存；听写中改口径由听写页在下一句生效（不在本层打断）。
  */
 import { resolveRules } from '../core/normalize'
+import { LOOP_GAP_MS, LOOP_TIMES, RATES } from '../core/settings'
 import type { NormRules } from '../core/types'
+import type { SettingsRecord } from '../storage/settings'
 
-/** 设置变更广播事件名（settings-panel 发，dictation/verdict 收） */
-export const SETTINGS_EVENT = 'dictbee:settings'
-
-/** 循环次数档位（0 = ∞，与听写页遮罩面板 .seg 同口径） */
-export const LOOP_TIMES = [1, 2, 3, 0] as const
-/** 循环间停档位（ms，600 = 默认） */
-export const LOOP_GAPS = [300, 600, 1000, 1500] as const
-
-/** 归一化规则开关元数据（N1/N10 常开无开关位，§5.1；名称/示例照 mvp.md 口径） */
+/** 判定四开关元数据：UI 标签按设计稿；N2 是撇号/引号等价。 */
 export const RULE_META: ReadonlyArray<{ key: keyof NormRules; name: string; example: string }> = [
-  { key: 'n2', name: 'N2 弯引号 / 反引号', example: `’ ‘ \` → '；“ ” → "` },
-  { key: 'n3', name: 'N3 缩写展开（默认关）', example: "开启后 don't = do not · 关 = 缩写一体一槽" },
-  { key: 'n4', name: 'N4 缩写展开 · 口语', example: 'gonna = going to · wanna = want to' },
-  { key: 'n5', name: 'N5 填充词剔除', example: 'um / uh / er / ah / hmm' },
-  { key: 'n6', name: 'N6 大小写', example: 'The = the' },
-  { key: 'n7', name: 'N7 标点剥离', example: "词内/词间标点全去，保留 ' 与 -" },
-  { key: 'n8', name: 'N8 连字符', example: 'co-operate = cooperate' },
-  { key: 'n9', name: 'N9 数字等价', example: '2 = two（仅单词对单词）' },
+  { key: 'n6', name: '大小写等价', example: 'The = the' },
+  { key: 'n7', name: '标点剥离', example: 'judge my vow. = judge my vow' },
+  { key: 'n2', name: '撇号等价', example: "don’t = don't · ‘ ’ ` → '" },
+  { key: 'n8', name: '连字符等价', example: 'co-operate = cooperate' },
 ]
 
 const esc = (v: string): string =>
   v.replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch] ?? ch)
 
-/** 开关按钮（role=switch；aria-checked 驱动样式，44px 触屏点击区） */
-function switchHtml(key: string, on: boolean): string {
-  return `<button type="button" class="set-switch" role="switch" aria-checked="${on ? 'true' : 'false'}" data-set-key="${key}"><span class="knob" aria-hidden="true"></span></button>`
+function switchHtml(key: string, on: boolean, disabled = false, label?: string): string {
+  const aria = label ? ` aria-label="${esc(label)}"` : ''
+  const dis = disabled ? ' disabled' : ''
+  return `<button type="button" class="set-switch${on ? ' on' : ''}" role="switch" aria-checked="${on ? 'true' : 'false'}"${aria} data-set-key="${key}"${dis}><span class="knob" aria-hidden="true"></span></button>`
 }
 
-/** 归一化规则开关组（N2–N9，aria-checked 同 settings.normRules） */
-export function ruleRowsHtml(rules: NormRules): string {
+export function ruleRowsHtml(rules: NormRules, strict = false): string {
   return RULE_META.map(
     ({ key, name, example }) => `
       <div class="set-row">
         <div class="set-txt"><b>${esc(name)}</b><small>${esc(example)}</small></div>
-        ${switchHtml(`normRules.${key}`, rules[key] === true)}
+        ${switchHtml(`normRules.${key}`, rules[key] === true, strict, name)}
       </div>`,
   ).join('')
 }
 
-/** 分段选择组（循环次数 / 循环间停；loopTimes 的 0 → ∞） */
-export function segGroupHtml(key: 'loopTimes' | 'loopGapMs', values: readonly number[], current: number): string {
-  const aria = key === 'loopTimes' ? '循环次数' : '循环间停（毫秒）'
+function segGroupHtml(
+  key: 'loopTimes' | 'loopGapMs' | 'rate',
+  values: readonly number[],
+  current: number,
+): string {
+  const aria =
+    key === 'loopTimes' ? '循环档位' : key === 'loopGapMs' ? '循环间停（毫秒）' : '默认速度'
   return `<div class="seg set-seg" role="radiogroup" aria-label="${aria}">${values
     .map((n) => {
-      const label = key === 'loopTimes' && n === 0 ? '∞' : String(n)
-      return `<button type="button" role="radio" aria-checked="${n === current ? 'true' : 'false'}" data-set-key="${key}" data-set-val="${n}" data-nofocus class="${n === current ? 'on' : ''}">${label}${
-        key === 'loopGapMs' ? '<small>ms</small>' : ''
-      }</button>`
+      const label = key === 'loopTimes' && n === 0 ? '∞' : key === 'rate' ? `${n}×` : String(n)
+      const val = key === 'rate' ? n.toFixed(2) : String(n)
+      return `<button type="button" class="tool${n === current ? ' on' : ''}" role="radio" aria-checked="${n === current ? 'true' : 'false'}" data-set-key="${key}" data-set-val="${val}" data-nofocus>${label}</button>`
     })
     .join('')}</div>`
 }
 
-/** 规则开关补丁（纯函数）：翻转副本里的指定位，其余不动 */
-export function applyRulePatch(rules: NormRules, key: keyof NormRules): NormRules {
-  return { ...rules, [key]: !(rules[key] === true) }
-}
-
-/** 浮层壳（controller 建浮层时用；panelHtml 填进 .settings-panel）：dialog 语义 + scrim */
 export function shellHtml(): string {
-  return '<div class="settings-scrim" data-set-act="close" aria-hidden="true"></div><section class="settings-panel" role="dialog" aria-modal="true" aria-labelledby="settings-title"></section>'
+  return '<div class="settings-scrim" data-set-act="close" aria-hidden="true"></div><section class="settings-panel paper-dialog" role="dialog" aria-modal="true" aria-labelledby="settings-title" tabindex="-1"></section>'
 }
 
-/** 整屏面板模板（open() 时按当前记录拼装；纯函数） */
-export function panelHtml(rec: {
-  normRules: Partial<NormRules>
-  loopTimes: number
-  loopGapMs: number
-  autoSubmit: boolean
-  defaultMode: string
-  autoReplay: boolean
-}): string {
+/** 面板模板（open() 时按当前记录拼装；纯函数）。 */
+export function panelHtml(rec: SettingsRecord): string {
   const rules = resolveRules(rec.normRules)
   return `
     <header class="set-head">
       <h2 id="settings-title"><svg><use href="/icons.svg#i-gear"/></svg>设置</h2>
       <button type="button" class="icon-btn" data-set-act="close" aria-label="关闭设置"><svg><use href="/icons.svg#i-x"/></svg></button>
     </header>
+    <p class="dialog-subhead"><b>改动即时保存并生效。</b>听写中调整口径与播放参数时，当前句保持原样，<b>下一句生效</b>。</p>
     <div class="set-body">
-      <section class="set-sec" aria-labelledby="set-h-listen">
-        <h3 id="set-h-listen">听写</h3>
+      <section class="set-sec" aria-labelledby="playback-title">
+        <h3 id="playback-title">播放</h3>
         <div class="set-row">
-          <div class="set-txt"><b>自动交卷</b><small>填满且全对时自动交卷并进入判定（D6）。关掉后需手动点「交卷判定」。</small></div>
-          ${switchHtml('autoSubmit', rec.autoSubmit === true)}
-        </div>
-        <div class="set-row">
-          <div class="set-txt"><b>听写模式</b><small>听写默认模式（D9）。默认整句输入，可切换逐词填空。</small></div>
-          <div class="seg set-seg" role="radiogroup" aria-label="听写模式（D9）">
-            <button type="button" role="radio" aria-checked="${rec.defaultMode === 'cloze' ? 'true' : 'false'}" data-set-key="defaultMode" data-set-val="cloze" data-nofocus class="${rec.defaultMode === 'cloze' ? 'on' : ''}">逐词填空</button>
-            <button type="button" role="radio" aria-checked="${rec.defaultMode === 'free-text' ? 'true' : 'false'}" data-set-key="defaultMode" data-set-val="free-text" data-nofocus class="${rec.defaultMode === 'free-text' ? 'on' : ''}">整句输入</button>
-          </div>
-        </div>
-        <div class="set-row">
-          <div class="set-txt"><b>循环次数</b><small>每句自动重播次数（∞ = 不自动停，遮罩面板可临时改）。</small></div>
+          <div class="set-txt"><b>循环档位</b><small>与屏内控制条同一集合；∞ 表示不自动停止。</small></div>
           ${segGroupHtml('loopTimes', LOOP_TIMES, rec.loopTimes)}
         </div>
         <div class="set-row">
-          <div class="set-txt"><b>循环间停</b><small>两次重播之间的静默间隔。</small></div>
-          ${segGroupHtml('loopGapMs', LOOP_GAPS, rec.loopGapMs)}
+          <div class="set-txt"><b>循环间停</b><small>两次重播之间的静默气口。</small></div>
+          ${segGroupHtml('loopGapMs', LOOP_GAP_MS, rec.loopGapMs)}
         </div>
         <div class="set-row">
-          <div class="set-txt"><b>判定失败自动重播</b><small>判定页判失败后自动重播本句，方便对照改错（可关）。</small></div>
-          ${switchHtml('autoReplay', rec.autoReplay === true)}
+          <div class="set-txt"><b>默认速度</b><small>新进入课程时使用；屏内可临时调整。</small></div>
+          ${segGroupHtml('rate', RATES, rec.rate)}
         </div>
       </section>
-      <section class="set-sec" aria-labelledby="set-h-rules">
-        <h3 id="set-h-rules">判定口径 · 归一化规则</h3>
-        <p class="set-note">答案与你的输入走同一管道：关掉的规则对两侧同时失效，不影响公平判定。N3 缩写展开默认关：缩写按一个词计槽（don't/let's 各 1 槽）；开启后按展开后的词数计（do not = 2 槽）。改动即存并即时生效；听写进行中改规则会按新口径重建当前句槽位。</p>
-        ${ruleRowsHtml(rules)}
-        <div class="set-foot">
-          <button type="button" class="btn btn-sm btn-ghost" data-set-act="reset-rules" data-nofocus>恢复默认规则</button>
-          <span class="set-saved" data-ref="set-saved" role="status" aria-live="polite"></span>
+      <section class="set-sec" aria-labelledby="judge-title">
+        <h3 id="judge-title">判定</h3>
+        <div class="set-row">
+          <div class="set-txt"><b>填满自动判分</b><small>整句填满且全对时自动判分；关闭后手动回车判分。</small></div>
+          ${switchHtml('autoJudge', rec.autoJudge === true, false, '填满自动判分')}
+        </div>
+        ${ruleRowsHtml(rules, rec.strictNorm === true)}
+        <div class="set-row">
+          <div class="set-txt"><b>严格模式</b><small>关闭全部容错等价；大小写、标点、撇号与连字符都必须逐字一致。</small></div>
+          ${switchHtml('strictNorm', rec.strictNorm === true, false, '严格模式')}
+        </div>
+        <p class="effect-note"><svg><use href="/icons.svg#i-clock"/></svg>规则变更下一句生效 · 答案与输入走同一口径</p>
+      </section>
+      <section class="set-sec" aria-labelledby="data-title">
+        <h3 id="data-title">数据</h3>
+        <div class="set-row storage-row">
+          <div class="set-txt">
+            <b>存储状态</b>
+            <small id="storage-status" data-ref="storage-status">正在读取本机存储…</small>
+          </div>
+          <button type="button" class="btn btn-ghost" data-set-act="request-persist" data-nofocus>申请持久化</button>
         </div>
       </section>
-      <p class="set-footnote">改动即存本机浏览器（IndexedDB · settings），刷新与重开浏览器后仍生效。</p>
-    </div>`
+    </div>
+    <footer class="dialog-foot">
+      <span class="note"><span data-ref="set-saved" role="status" aria-live="polite"></span>改动即存本机浏览器 · 刷新后仍生效</span>
+      <button type="button" class="btn btn-primary" data-set-act="close" data-nofocus>完成</button>
+    </footer>`
 }

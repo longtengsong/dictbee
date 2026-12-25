@@ -20,12 +20,20 @@
 const LEAD_ID = 'bar-lead'
 const SLOT_ID = 'bar-slot'
 
+const esc = (value: string): string =>
+  value.replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch] ?? ch)
+
 function el(id: string): HTMLElement | null {
   return typeof document === 'undefined' ? null : document.getElementById(id)
 }
 
 /** 默认槽内容：只有一个 grow（把右侧齿轮推到最右，原型 home.html 同款结构） */
 export const DEFAULT_BAR_CONTENT = '<span class="bar-grow"></span>'
+
+/** 返回键（NAV-004）：屏放进 #bar-lead；点击由壳层统一委托（有历史 back，无历史回 home）。 */
+export function backHtml(label = '返回上一页'): string {
+  return `<a class="icon-btn" data-act="back" role="button" tabindex="0" aria-label="${esc(label)}"><svg aria-hidden="true"><use href="/icons.svg#i-arrow-l" /></svg></a>`
+}
 
 export function setBarLead(html: string): void {
   const node = el(LEAD_ID)
@@ -106,3 +114,38 @@ function ensureBarDelegation(): void {
   delegated = true
   slot.addEventListener('click', onBarSlotClick)
 }
+
+// ---------- 壳层返回键委托（NAV-004） ----------
+
+function onShellBackClick(ev: MouseEvent): void {
+  const target = ev.target as HTMLElement | null
+  const lead = document.getElementById(LEAD_ID)
+  const hit = target?.closest<HTMLElement>('[data-act="back"]')
+  if (!hit || !lead?.contains(hit)) return
+  ev.preventDefault()
+  if (history.length > 1) history.back()
+  else location.hash = '#/home'
+}
+
+function onShellBackKey(ev: KeyboardEvent): void {
+  if (ev.key !== 'Enter' && ev.key !== ' ') return
+  const target = ev.target as HTMLElement | null
+  const lead = document.getElementById(LEAD_ID)
+  const hit = target?.closest<HTMLElement>('[data-act="back"]')
+  if (!hit || !lead?.contains(hit)) return
+  ev.preventDefault()
+  if (history.length > 1) history.back()
+  else location.hash = '#/home'
+}
+
+let backDelegated = false
+
+function ensureBackDelegation(): void {
+  if (typeof document === 'undefined') return // node 单测 import：真实壳层委托由浏览器接线
+  if (backDelegated) return
+  document.addEventListener('click', onShellBackClick)
+  document.addEventListener('keydown', onShellBackKey)
+  backDelegated = true
+}
+
+ensureBackDelegation()

@@ -1,0 +1,118 @@
+/* ============================================================
+   VideoZone · 透明视频容器 + 画面下方居中控制条
+   ============================================================ */
+
+.video-zone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-2);
+  min-height: 0;
+  min-width: 0;
+}
+
+.video-stage {
+  position: relative;
+  width: 100%;
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 0;
+  max-height: clamp(240px, 44vh, 430px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* 有画面：Stage 即 object-fit:contain 的映射盒；无画面：不渲染空占位卡。 */
+.video-zone[data-media="video"] .video-stage video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: transparent;
+}
+
+.video-zone[data-media="audio"] .video-stage { display: none; }
+
+.mask-region {
+  position: absolute;
+  display: none;
+  background: var(--scrim);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.player-controls {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-1);
+  width: 100%;
+  min-height: 36px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.pc-label {
+  margin-right: 2px;
+  color: var(--faint);
+  font-size: var(--fs-11);
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  white-space: nowrap;
+}
+
+.pc-divider { width: 1px; height: 16px; margin: 0 4px; background: var(--hairline); }
+
+.pc-btn {
+  min-height: 36px;
+  min-width: 36px;
+  padding: 0 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border: 1px solid var(--hairline-2);
+  border-radius: var(--r-1);
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--fs-11);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.pc-btn svg { width: 15px; height: 15px; }
+.pc-btn:hover { background: var(--sheet-2); color: var(--ink); }
+.pc-btn.on, .seg button.on { background: var(--ink); border-color: var(--ink); color: var(--paper); }
+
+.seg { display: inline-flex; gap: 2px; }
+.seg button {
+  min-height: 36px;
+  min-width: 34px;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: var(--r-1);
+  color: var(--muted);
+  font-size: var(--fs-11);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.seg button:hover { background: var(--sheet-2); color: var(--ink); }
+.pc-mask { border-color: transparent; color: var(--muted); }
+.video-zone[data-loading="true"] .video-stage::after {
+  content: "";
+  position: absolute;
+  width: 18px;
+  height: 18px;
+  border: 2px solid var(--hairline-2);
+  border-top-color: var(--honey-2);
+  border-radius: 50%;
+  animation: video-zone-loading 0.9s linear infinite;
+}
+
+@keyframes video-zone-loading { to { transform: rotate(360deg); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .video-zone[data-loading="true"] .video-stage::after { animation: none; }
+}

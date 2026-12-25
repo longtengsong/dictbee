@@ -1,137 +1,160 @@
 /**
- * U5 · Home 素材库页（S1）。样式源 design/dictation/home.html（类名照抄，见 styles/screens/home.css）。
- * 数据只经 storage/repo 公开 API（listMedia/getCourse/deleteMedia），不触碰 IndexedDB 内部。
- * 模板与类型在 ./home-view（纯函数）；本文件 = 状态对象 + 显式 render()（§1.1，禁止散落式 DOM 修改）。
- *
- * 课时卡三态（mvp.md §6 U5）：
- *  ① 解析中 —— media 草稿落库、句单未建（set=null）：cli/client 轮询 GET /api/jobs（1s，§7.2），
- *     显示 pct 与「完成后：核对句单或直接听写」；任务尚未入队 → 「等待解析开始」，连续
- *     PARSE_MISS_LIMIT 次仍无对应 job → 「解析失败」+ 重试/删除；CLI 不可达 → 「解析失败」。
- *  ② 待核对 —— set.confirmed=false：核对句单（主）/ 直接听写（#/dictation/:setId）/ 编辑句单三入口。
- *  ③ 进行中/已完成 —— 进度 = passed 句数 / 总句数；继续听写（落点=首个非终态句，FR-5.3）。
- *
- * 轮询生命周期（U8 走查修复 + U5 回归修复）：1s 轮询绑定卡片生命周期，三种情况即停 GET /api/jobs：
- *  a) 路由离开 / 组件卸载 —— router 复用同一个 #view（root.isConnected 恒真，不能作卸载信号），
- *     改以本屏渲染出的 .home-shell 哨兵元素判活：root.replaceChildren 摘除它 → 立即停表，
- *     且在途异步链（refresh/tick）不再回写 DOM（旧实现会把别的屏覆盖回 home）。
- *  b) 卡片消失 —— tick 每次重读卡片（loadCards），解析完成（set 已建）或被删除 → 无解析中卡即停表。
- *  c) 任务丢失 —— 草稿卡连续 PARSE_MISS_LIMIT 次在 /api/jobs 无对应 job → 转解析失败/可删除态，停表。
- *     但「job 从未完成列表消失」≠ 丢失：job 完成即离开 GET /api/jobs（server 只列未完成），
- *     此时解析没人收尾（import 页已关 → /result 无人取、句单永不落库）。修复：applyJobs 每次记住
- *     解析中卡最近一次匹配到的 jobId；tick 发现 job 消失时先按记住的 jobId GET /api/jobs/:id →
- *     phase=done 则取 /result → validate → importCourse 落库，卡转「待核对」；取不到才按 c) 判失败。
+ * Home 素材库控制器：IDB 行 + 本轮 job 轮询推导六态书架卡。
+ * 本屏不持久化 jobId / 状态；knownJobs 只是为“job 完成即离开 /api/jobs”补一次收尾。
  */
-import { CliError, POLL_INTERVAL_MS, cancelJob, getJob, getJobResult, listJobs, serveBase } from '../cli/client'
+import {
+  CliError,
+  POLL_INTERVAL_MS,
+  cancelJob,
+  getJob,
+  getJobResult,
+  listJobs,
+  serveBase,
+  startParse,
+} from '../cli/client'
 import type { JobProgress, UnfinishedJob } from '../cli/client'
 import { validateSentenceJson } from '../core/sentences'
 import { probeStorage } from '../storage/db'
-import { deleteMedia, getCourse, importCourse, listMedia } from '../storage/repo'
+import {
+  deleteMedia,
+  exportSetJson,
+  getCourse,
+  importCourse,
+  listMedia,
+  setMediaMaskRect,
+} from '../storage/repo'
 import type { Course } from '../storage/repo'
-import { currentInstallEntry, takeInstallPrompt } from './a2hs'
-import { exportAndDownload } from './sentences-edit.io'
+import { openMaskDialog } from '../components/mask-dialog'
+import { showUndoToast } from '../components/undo-toast'
 import { template } from './home-view'
 import type { CardModel, FilterKey, HomeState } from './home-view'
 
-const TERMINAL: readonly CardModel['segments'][number]['status'][] = ['passed', 'given-up', 'skipped']
-
-/** 草稿卡连续 N 次轮询在 /api/jobs 无对应 job → 判定任务丢失（等待解析开始 → 解析失败，§4.6） */
+/** 已知任务连续 N 次不在 /api/jobs，且按 id 也取不到 → 判定任务丢失。 */
 export const PARSE_MISS_LIMIT = 5
+const DELETE_UNDO_MS = 5000
 
 const state: HomeState = {
   cards: [],
   filter: 'all',
   cliUp: null,
+  loadError: null,
   storage: { ok: true, persisted: null, usage: '' },
-  latestSetId: '',
-  install: 'hidden',
 }
-let pollTimer: ReturnType<typeof setInterval> | undefined
-/** 最近一次渲染的内容签名：tick 只在卡片/job/CLI 状态真正变化时重绘 */
-let renderSig = ''
-/** 挂载序号：每次 homeView 挂载自增，使上一轮挂载的在途异步链作废 */
-let mountSeq = 0
-/** 本屏哨兵元素（.home-shell）；路由离开（root.replaceChildren）即从文档摘除 → alive() 为假 */
-let shell: HTMLElement | null = null
-/** tick 重入保护（fetch 慢于 1s 间隔时不叠加轮询） */
-let ticking = false
-/** mediaId → 连续无对应 job 的轮询次数（仅解析中卡计数） */
-const parseMisses = new Map<string, number>()
-/** mediaId → 最近一次在 /api/jobs 见到的 jobId：job 完成即离开未完成列表，凭它取结果落库（U5 回归修复） */
-const lastJobs = new Map<string, string>()
 
-// ---------- 数据装载 ----------
+let pollTimer: ReturnType<typeof setInterval> | undefined
+let renderSig = ''
+let mountSeq = 0
+let shell: HTMLElement | null = null
+let lifecycle: AbortController | null = null
+let ticking = false
+/** 本屏渲染过的媒体 Blob URL；路由离开统一释放。 */
+const objectUrls = new Map<string, string>()
+/** mediaId → 本轮已提交/匹配到的 jobId（不进 IDB）。 */
+const knownJobs = new Map<string, string>()
+/** mediaId → 连续无对应 job 的轮询次数。 */
+const parseMisses = new Map<string, number>()
+/** mediaId → 失败原因与详情；刷新重推导，不落库。 */
+const failureReasons = new Map<string, { kind: 'cli' | 'lost' | 'job'; detail: string | null }>()
+/** 删除撤销期间从渲染列表排除；到期才真正级联删除。 */
+const hiddenDeletes = new Set<string>()
+const pendingDeletes = new Map<string, { timer: number; jobId: string }>()
+let deleteToast: ReturnType<typeof showUndoToast> | null = null
+
+// ---------- 数据装载与六态推导 ----------
 
 function toCard(course: Course): CardModel {
   const { media, set, segments } = course
-  const passed = segments.filter((s) => s.status === 'passed').length
   const total = segments.length
-  const next = segments.find((s) => !TERMINAL.includes(s.status)) ?? null
+  const doneCount = segments.filter((s) => s.outcome !== null).length
+  const next = segments.find((s) => s.outcome === null) ?? null
+  const lastActiveAt = Math.max(
+    set?.lastActiveAt ?? 0,
+    segments.reduce((n, s) => Math.max(n, s.lastActiveAt), 0),
+  )
+  const failed = failureReasons.get(media.id) ?? null
+  const known = knownJobs.has(media.id)
+  const parseState: CardModel['state'] = !set
+      ? failed
+      ? 'failed'
+      : state.cliUp === false
+        ? 'waiting'
+        : known
+          ? 'parsing'
+          : 'waiting'
+    : !set.confirmed
+      ? 'pending'
+      : total > 0 && doneCount === total
+        ? 'done'
+        : 'active'
   return {
     media,
     set,
     segments,
-    state: !set ? 'parsing' : !set.confirmed ? 'pending' : total > 0 && passed === total ? 'done' : 'active',
-    passed,
+    state: parseState,
+    doneCount,
     total,
     nextIndex: next ? next.index : null,
-    firstTry: segments.filter((s) => s.firstTryPass === true).length,
-    lastActiveAt: segments.reduce((n, s) => Math.max(n, s.lastActiveAt), 0),
+    firstPass: segments.filter((s) => s.outcome === 'first-pass').length,
+    lastActiveAt,
     job: null,
-    jobLost: false,
+    failure: failed?.kind ?? null,
+    failureDetail: failed?.detail ?? null,
   }
 }
 
-async function loadCards(): Promise<CardModel[]> {
-  const mediaList = await listMedia()
-  return Promise.all(
-    mediaList.map(async (m): Promise<CardModel> => {
-      const course = await getCourse(m.id)
-      return toCard(course ?? { media: m, set: null, segments: [] })
+async function loadCards(): Promise<{ cards: CardModel[]; courseErrors: string[] }> {
+  const rows = (await listMedia()).filter((m) => !hiddenDeletes.has(m.id))
+  const courses = await Promise.all(
+    rows.map(async (media): Promise<Course | { error: string } | null> => {
+      try {
+        return await getCourse(media.id)
+      } catch (error) {
+        return { error: error instanceof Error ? error.message : String(error) }
+      }
     }),
   )
+  const courseErrors = courses
+    .filter((course): course is { error: string } => course !== null && 'error' in course)
+    .map((failed) => failed.error)
+  return {
+    cards: courses
+      .filter((course): course is Course => course !== null && !('error' in course))
+      .map(toCard)
+      .sort((a, b) => b.lastActiveAt - a.lastActiveAt || b.media.createdAt - a.media.createdAt),
+    courseErrors,
+  }
 }
 
-/**
- * 存储状态（批次 B 接线 §3.3 写-读-删探针）：探针真写不进（无痕 / 配额被禁 / 打不开库）→
- * ok=false，存储卡转警示态「本地存储不可用，进度无法保存」；探针通过再看 estimate/persisted。
- */
 async function loadStorage(): Promise<HomeState['storage']> {
-  const probe = await probeStorage()
-  if (!probe.ok) return { ok: false, persisted: null, usage: '本地存储不可用，进度无法保存' }
   try {
-    const persisted =
-      typeof navigator.storage?.persisted === 'function' ? await navigator.storage.persisted() : null
-    const est = typeof navigator.storage?.estimate === 'function' ? await navigator.storage.estimate() : null
-    return { ok: true, persisted, usage: est?.usage != null ? `已用 ${fmtSize(est.usage)}` : '存储可用' }
+    const probe = await probeStorage()
+    if (!probe.ok) return { ok: false, persisted: null, usage: '本地存储不可用，进度无法保存' }
+    const [estimate, persisted] = await Promise.all([
+      navigator.storage?.estimate?.(),
+      navigator.storage?.persisted?.() ?? null,
+    ])
+    const usage = estimate?.usage
+    return {
+      ok: true,
+      persisted,
+      usage:
+        usage != null
+          ? `已用 ${usage >= 1073741824 ? `${(usage / 1073741824).toFixed(1)} GB` : `${Math.max(1, Math.round(usage / 1048576))} MB`}`
+          : '存储可用',
+    }
   } catch {
     return { ok: false, persisted: null, usage: '本地存储不可用，进度无法保存' }
   }
 }
 
-/** 错词本入口落点（批次 B 接线）：最近一次练习的已建课程（复盘页聚合错词本/成绩）；无则 '' */
-function latestSetIdOf(cards: readonly CardModel[]): string {
-  let best: { id: string; at: number } | null = null
-  for (const c of cards) {
-    if (!c.set) continue
-    const at = Math.max(c.set.lastActiveAt, c.lastActiveAt)
-    if (!best || at > best.at) best = { id: c.set.id, at }
-  }
-  return best?.id ?? ''
-}
+// ---------- 挂载判活与轮询 ----------
 
-/** A2HS 入口形态重算：挂载刷新 / prompt 消费后各调一次（事件是一次性的，消费即收起入口） */
-function refreshInstallState(): void {
-  state.install = currentInstallEntry()
-}
-
-const fmtSize = (bytes: number): string =>
-  bytes >= 1073741824 ? `${(bytes / 1073741824).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1048576))} MB`
-
-// ---------- 挂载判活与轮询（GET /api/jobs，§4.6；home「解析中」卡片） ----------
-
-/** 本屏仍挂载中：哨兵元素仍在文档里（路由离开 / 组件卸载后即失效） */
 function alive(): boolean {
   return shell !== null && shell.isConnected
+}
+
+function stale(seq: number): boolean {
+  return seq !== mountSeq || lifecycle?.signal.aborted === true || !alive()
 }
 
 function stopPolling(): void {
@@ -141,15 +164,17 @@ function stopPolling(): void {
   }
 }
 
-/** 轮询绑定卡片生命周期：仅当本屏挂载且存在未判丢的解析中卡时开表，否则停表 */
 function ensurePolling(root: HTMLElement, seq: number): void {
-  const need = seq === mountSeq && alive() && state.cards.some((c) => c.state === 'parsing' && !c.jobLost)
-  if (need && pollTimer === undefined) pollTimer = setInterval(() => void tick(root, seq), POLL_INTERVAL_MS)
-  else if (!need) stopPolling()
+  const need = seq === mountSeq && alive() && state.cards.some((c) => c.state === 'parsing')
+  if (need && pollTimer === undefined) {
+    pollTimer = setInterval(() => void tick(root, seq), POLL_INTERVAL_MS)
+  } else if (!need) {
+    stopPolling()
+  }
 }
 
-/** CLI 不可达 / 端口被占/坏响应 一律按「CLI 不可达」降级（RK9，不抛错白屏） */
 async function fetchJobs(): Promise<UnfinishedJob[] | null> {
+  if (lifecycle?.signal.aborted) return null
   try {
     return await listJobs(serveBase())
   } catch (err) {
@@ -158,7 +183,7 @@ async function fetchJobs(): Promise<UnfinishedJob[] | null> {
   }
 }
 
-/** serve 对 fileName 做过 `[^\w.\- ]+ → _` 清洗（cli/server.py create）；按原名/清洗名/去符号名匹配 */
+/** serve 清洗过 fileName；同名多个 job 取进度最高者。 */
 function matchJob(fileName: string, jobs: readonly UnfinishedJob[]): UnfinishedJob | null {
   const bare = (s: string): string => s.replace(/[^a-z0-9]+/gi, '')
   const keys = new Set([fileName, fileName.replace(/[^\w.\- ]+/g, '_'), bare(fileName)])
@@ -172,59 +197,134 @@ function matchJob(fileName: string, jobs: readonly UnfinishedJob[]): UnfinishedJ
 
 function applyJobs(jobs: readonly UnfinishedJob[] | null): void {
   for (const c of state.cards) {
-    if (c.state !== 'parsing') continue
-    c.job = jobs ? matchJob(c.media.fileName, jobs) : null
-    if (c.job) lastJobs.set(c.media.id, c.job.jobId) // 记住 jobId：job 消失（完成）后凭它取结果
+    if (c.set) continue
+    const knownId = knownJobs.get(c.media.id)
+    const job = jobs ? (knownId ? jobs.find((j) => j.jobId === knownId) ?? null : matchJob(c.media.fileName, jobs)) : null
+    if (!job) {
+      c.job = null
+      continue
+    }
+    if (job.phase === 'cancelled') {
+      c.job = null
+      c.state = 'waiting'
+      c.failure = null
+      knownJobs.delete(c.media.id)
+      parseMisses.delete(c.media.id)
+      continue
+    }
+    if (job.phase === 'error') {
+      c.job = job
+      c.state = 'failed'
+      c.failure = 'job'
+      failureReasons.set(c.media.id, { kind: 'job', detail: null })
+      knownJobs.delete(c.media.id)
+      parseMisses.delete(c.media.id)
+      continue
+    }
+    knownJobs.set(c.media.id, job.jobId)
+    parseMisses.delete(c.media.id)
+    failureReasons.delete(c.media.id)
+    c.job = job
+    c.state = 'parsing'
+    c.failure = null
   }
 }
 
-/** 草稿卡无对应 job 的连续次数记账；超 PARSE_MISS_LIMIT → jobLost（转解析失败/可删除态） */
+function applyCliState(): void {
+  for (const c of state.cards) {
+    if (c.set) continue
+    if (state.cliUp === false && c.failure !== 'lost' && c.failure !== 'job') {
+      c.state = 'waiting'
+      c.failure = 'cli'
+      c.job = null
+      failureReasons.set(c.media.id, { kind: 'cli', detail: '本机 CLI 未连接' })
+    } else if (state.cliUp === true && c.failure === 'cli') {
+      failureReasons.delete(c.media.id)
+      c.failure = null
+      c.state = knownJobs.has(c.media.id) ? 'parsing' : 'waiting'
+    }
+  }
+}
+
+/** job 从未完成列表消失时，先按记住的 id 收终态；取不到才交给 miss 计数。 */
+async function recoverJob(seq: number, card: CardModel): Promise<boolean> {
+  const jobId = knownJobs.get(card.media.id)
+  if (!jobId) return false
+  let progress: JobProgress
+  try {
+    progress = await getJob(serveBase(), jobId)
+  } catch (err) {
+    // 不可达保持任务记账；其余（含 404）交 applyMisses 按连续丢失计数。
+    return false
+  }
+  if (stale(seq)) return false
+  if (progress.phase === 'cancelled') {
+    knownJobs.delete(card.media.id)
+    parseMisses.delete(card.media.id)
+    return true
+  }
+  if (progress.phase === 'error') {
+    failureReasons.set(card.media.id, { kind: 'job', detail: progress.error ?? null })
+    knownJobs.delete(card.media.id)
+    parseMisses.delete(card.media.id)
+    return true
+  }
+  if (progress.phase !== 'done') return false
+  try {
+    const raw = await getJobResult(serveBase(), jobId)
+    if (stale(seq)) return false
+    const validated = validateSentenceJson(raw)
+    if (!validated.ok) throw new Error(validated.errors.join('；'))
+    await importCourse(card.media.id, validated.data)
+    knownJobs.delete(card.media.id)
+    parseMisses.delete(card.media.id)
+    return true
+  } catch (err) {
+    failureReasons.set(card.media.id, {
+      kind: 'job',
+      detail: err instanceof Error ? err.message : String(err),
+    })
+    knownJobs.delete(card.media.id)
+    parseMisses.delete(card.media.id)
+    return true
+  }
+}
+
 function applyMisses(parsing: readonly CardModel[]): void {
   const live = new Set(parsing.map((c) => c.media.id))
   for (const id of parseMisses.keys()) if (!live.has(id)) parseMisses.delete(id)
   for (const c of parsing) {
-    if (c.job) parseMisses.delete(c.media.id)
-    else parseMisses.set(c.media.id, (parseMisses.get(c.media.id) ?? 0) + 1)
-    c.jobLost = (parseMisses.get(c.media.id) ?? 0) > PARSE_MISS_LIMIT
+    if (c.job) {
+      parseMisses.delete(c.media.id)
+      continue
+    }
+    const next = (parseMisses.get(c.media.id) ?? 0) + 1
+    parseMisses.set(c.media.id, next)
+    if (next > PARSE_MISS_LIMIT) {
+      c.state = 'failed'
+      c.failure = 'lost'
+      failureReasons.set(c.media.id, { kind: 'lost', detail: null })
+    }
   }
 }
 
-const uiSig = (): string => JSON.stringify([state.cards, state.cliUp, state.filter])
+const uiSig = (): string => JSON.stringify(state)
 
-/**
- * U5 回归修复：解析中卡的 job 从未完成列表消失 ≠ 任务丢失（可能刚完成，import 页已关没人收尾）。
- * 按记住的 jobId 取终态：GET /api/jobs/:id phase=done → GET /result → validateSentenceJson →
- * importCourse 落库 → 卡转「待核对」。serve 不可达时保留 jobId 待恢复后重试；其余取不到 → false，
- * 照旧按任务丢失记账（PARSE_MISS_LIMIT）。同 mediaId 已建 set → importCourse 走 reimportSet，幂等。
- */
-async function recoverJob(seq: number, c: CardModel): Promise<boolean> {
-  const jobId = lastJobs.get(c.media.id)
-  if (!jobId) return false
-  let st: JobProgress
-  try {
-    st = await getJob(serveBase(), jobId)
-  } catch (err) {
-    if (!(err instanceof CliError && err.kind === 'unavailable')) lastJobs.delete(c.media.id)
-    return false
-  }
-  if (seq !== mountSeq) return false
-  if (st.phase !== 'done') {
-    lastJobs.delete(c.media.id) // error/cancelled：结束即无结果可取，交回任务丢失记账
-    return false
-  }
-  try {
-    const raw = await getJobResult(serveBase(), jobId)
-    if (seq !== mountSeq) return false
-    const vr = validateSentenceJson(raw)
-    if (!vr.ok) throw new Error(vr.errors.join('；'))
-    await importCourse(c.media.id, vr.data)
-    if (seq !== mountSeq) return false
-    lastJobs.delete(c.media.id)
-    return true
-  } catch {
-    lastJobs.delete(c.media.id) // 结果取不到/契约不过/落库失败 → 判失败（卡上有重试/删除出口）
-    return false
-  }
+// ---------- 渲染 ----------
+
+function syncVideos(root: HTMLElement): void {
+  root.querySelectorAll<HTMLVideoElement>('video[data-media-id]').forEach((video) => {
+    const id = video.dataset.mediaId ?? ''
+    if (!id) return
+    let url = objectUrls.get(id)
+    if (!url) {
+      const media = state.cards.find((c) => c.media.id === id)?.media
+      if (!media) return
+      url = URL.createObjectURL(media.blob)
+      objectUrls.set(id, url)
+    }
+    if (video.src !== url) video.src = url
+  })
 }
 
 function render(root: HTMLElement): void {
@@ -232,63 +332,95 @@ function render(root: HTMLElement): void {
   root.innerHTML = template(state)
   shell = root.firstElementChild as HTMLElement
   renderSig = uiSig()
-  root.onclick = (ev) => {
-    const t = ev.target as HTMLElement | null
-    if (!t) return
-    const filter = t.closest<HTMLElement>('[data-filter]')
-    if (filter) {
-      state.filter = (filter.dataset.filter ?? 'all') as FilterKey
-      render(root)
-      return
-    }
-    const del = t.closest<HTMLElement>('[data-del]')
-    if (del) void handleDelete(root, del.dataset.del ?? '', del.dataset.name ?? '', del.dataset.job ?? '')
-    const act = t.closest<HTMLElement>('[data-act]')
-    if (act?.dataset.act === 'install') void handleInstall(root)
-    if (act?.dataset.act === 'export-json') void handleExport(act.dataset.setId ?? '', act.dataset.base ?? '')
-  }
+  syncVideos(root)
 }
 
-/** tick 用：内容没变就不重绘（避免每秒整树重建 DOM） */
 function renderIfChanged(root: HTMLElement): void {
   const sig = uiSig()
-  if (sig === renderSig) return
-  render(root)
+  if (sig !== renderSig) render(root)
 }
 
-/**
- * 侧栏「安装到主屏幕」（批次 B，A2HS）：消费 main.ts 捕获的 beforeinstallprompt → prompt()。
- * 事件一次性：无论接受/取消都置空（refreshInstallState 收起入口）；已装成 standalone 后入口不再出。
- * iOS 引导行没有 data-act（纯信息性），不会走到这里。
- */
-async function handleInstall(root: HTMLElement): Promise<void> {
-  const ev = takeInstallPrompt()
-  if (!ev) return
-  try {
-    await ev.prompt()
-    await ev.userChoice
-  } catch {
-    /* 用户取消 / 浏览器拒绝：事件已消费，入口收起，下次启动满足条件会再触发 */
-  }
-  refreshInstallState()
-  render(root)
+function bindEvents(root: HTMLElement): void {
+  const signal = lifecycle?.signal
+  if (!signal) return
+  root.addEventListener(
+    'click',
+    (ev) => {
+      const target = (ev.target as HTMLElement | null)?.closest<HTMLElement>('[data-filter],[data-act]')
+      if (!target || target.hasAttribute('disabled')) return
+      if (target.dataset.filter) {
+        state.filter = (target.dataset.filter ?? 'all') as FilterKey
+        render(root)
+        return
+      }
+      const mediaId = target.dataset.mediaId ?? ''
+      switch (target.dataset.act) {
+        case 'retry-load':
+          state.loadError = null
+          render(root)
+          void refresh(root, mountSeq)
+          break
+        case 'retry':
+          void handleRetry(root, mediaId)
+          break
+        case 'cancel':
+          void handleCancel(root, mediaId, target.dataset.jobId ?? '')
+          break
+        case 'mask':
+          void handleMask(root, mediaId, target.dataset.title ?? '')
+          break
+        case 'export':
+          void handleExport(target.dataset.setId ?? '', target.dataset.base ?? '')
+          break
+        case 'delete':
+          handleDelete(root, mediaId, target.dataset.title ?? '')
+          break
+      }
+    },
+    { signal },
+  )
 }
+
+// ---------- 动作 ----------
 
 async function refresh(root: HTMLElement, seq: number): Promise<void> {
-  // 库打不开（无痕/存储被禁）时列表按空处理、不停在白壳：原因由存储卡警示态说明（探针口径）
-  const [cards, storage] = await Promise.all([loadCards().catch(() => [] as CardModel[]), loadStorage()])
-  if (seq !== mountSeq) return // 已有更新的挂载接管（快速进出 import 等），旧链作废
+  let cards: CardModel[] = []
+  let loadError: string | null = null
+  try {
+    const loaded = await loadCards()
+    cards = loaded.cards
+    loadError =
+      loaded.courseErrors.length > 0
+        ? `读取 ${loaded.courseErrors.length} 门课程失败：${loaded.courseErrors.join('；')}`
+        : null
+  } catch (error) {
+    loadError = `读取素材库失败：${error instanceof Error ? error.message : String(error)}`
+  }
+  const storage = await loadStorage().catch(() => ({ ok: false, persisted: null, usage: '本地存储不可用，进度无法保存' }))
+  if (stale(seq)) return
   state.cards = cards
+  state.loadError = loadError
   state.storage = storage
-  state.latestSetId = latestSetIdOf(cards)
-  refreshInstallState()
-  parseMisses.clear()
-  if (cards.some((c) => c.state === 'parsing')) {
+  if (cards.some((c) => !c.set)) {
     const jobs = await fetchJobs()
-    if (seq !== mountSeq) return
+    if (stale(seq)) return
     state.cliUp = jobs !== null
+    if (jobs !== null) for (const [id, reason] of failureReasons) if (reason.kind === 'cli') failureReasons.delete(id)
+    try {
+      const loaded = await loadCards()
+      cards = loaded.cards
+      loadError =
+        loaded.courseErrors.length > 0
+          ? `读取 ${loaded.courseErrors.length} 门课程失败：${loaded.courseErrors.join('；')}`
+          : null
+    } catch (error) {
+      loadError = `读取素材库失败：${error instanceof Error ? error.message : String(error)}`
+    }
+    if (stale(seq)) return
+    state.cards = cards
+    state.loadError = loadError
     applyJobs(jobs)
-    if (jobs) applyMisses(cards.filter((c) => c.state === 'parsing'))
+    applyCliState()
   } else {
     state.cliUp = null
     applyJobs(null)
@@ -297,116 +429,255 @@ async function refresh(root: HTMLElement, seq: number): Promise<void> {
   ensurePolling(root, seq)
 }
 
-/**
- * 1s 轮询（§7.2）。生命周期再校验：每 tick 重读卡片（解析完成/被删除的卡不会滞留为「解析中」），
- * 无解析中卡或任务全部判丢 → 停表；路由离开 / 组件卸载 → 停表。
- */
 async function tick(root: HTMLElement, seq: number): Promise<void> {
-  if (seq !== mountSeq || ticking) return
+  if (seq !== mountSeq || ticking || lifecycle?.signal.aborted) return
   if (!alive()) return stopPolling()
   ticking = true
   try {
-    state.cards = await loadCards()
-    if (seq !== mountSeq) return
-    if (!alive()) return stopPolling()
+    if (state.cliUp === true) for (const [id, reason] of failureReasons) if (reason.kind === 'cli') failureReasons.delete(id)
+    try {
+      const loaded = await loadCards()
+      state.cards = loaded.cards
+      state.loadError = loaded.courseErrors.length > 0
+        ? `读取 ${loaded.courseErrors.length} 门课程失败：${loaded.courseErrors.join('；')}`
+        : null
+    } catch (error) {
+      state.loadError = `读取素材库失败：${error instanceof Error ? error.message : String(error)}`
+      renderIfChanged(root)
+      return
+    }
+    if (stale(seq)) return
     const parsing = state.cards.filter((c) => c.state === 'parsing')
     if (parsing.length === 0) {
       parseMisses.clear()
       state.cliUp = null
       applyJobs(null)
-      stopPolling() // 卡片生命周期结束（完成解析/被删除）→ 轮询即止
+      stopPolling()
       renderIfChanged(root)
       return
     }
     const jobs = await fetchJobs()
-    if (seq !== mountSeq) return
-    if (!alive()) return stopPolling()
+    if (stale(seq)) return
     if (jobs === null) {
-      // CLI 暂不可达：展示「解析失败」并保留 1s 重试（CLI 恢复后卡片自愈），不算任务丢失
-      if (state.cliUp !== false) {
-        state.cliUp = false
-        applyJobs(null)
-        renderIfChanged(root)
-      }
+      state.cliUp = false
+      applyCliState()
+      renderIfChanged(root)
       return
     }
     state.cliUp = true
+    try {
+      const loaded = await loadCards()
+      state.cards = loaded.cards
+      state.loadError = loaded.courseErrors.length > 0
+        ? `读取 ${loaded.courseErrors.length} 门课程失败：${loaded.courseErrors.join('；')}`
+        : null
+    } catch (error) {
+      state.loadError = `读取素材库失败：${error instanceof Error ? error.message : String(error)}`
+      renderIfChanged(root)
+      return
+    }
+    if (stale(seq)) return
     applyJobs(jobs)
-    // U5 回归修复：消失的 job 先按记住的 jobId 取结果落库（转「待核对」），取不到才按任务丢失记账
     let recovered = false
-    for (const c of parsing) {
-      if (c.job || c.jobLost) continue
-      if (await recoverJob(seq, c)) recovered = true
-      if (seq !== mountSeq) return
-      if (!alive()) return stopPolling()
+    for (const card of state.cards.filter((c) => !c.job && !c.set && knownJobs.has(c.media.id))) {
+      if (await recoverJob(seq, card)) recovered = true
+      if (stale(seq)) return
     }
     if (recovered) {
-      state.cards = await loadCards() // 落库后 set 已建：重读卡片，解析中列表收窄
-      if (seq !== mountSeq) return
-      if (!alive()) return stopPolling()
+      const loaded = await loadCards()
+      state.cards = loaded.cards
+      state.loadError =
+        loaded.courseErrors.length > 0
+          ? `读取 ${loaded.courseErrors.length} 门课程失败：${loaded.courseErrors.join('；')}`
+          : null
+      if (stale(seq)) return
     }
-    const live = recovered ? state.cards.filter((c) => c.state === 'parsing') : parsing
-    applyMisses(live) // 只记账一次：recovered 卡已不在 live（set 已建），其 miss 计数随之清掉
+    const live = state.cards.filter((c) => c.state === 'parsing')
+    applyMisses(live)
     renderIfChanged(root)
-    if (!live.some((c) => !c.jobLost)) stopPolling() // 任务全部判丢 → 不再无限轮询
+    ensurePolling(root, seq)
   } finally {
     ticking = false
   }
 }
 
-export function homeView(root: HTMLElement): void {
-  mountSeq++
-  const seq = mountSeq
-  stopPolling()
-  parseMisses.clear()
-  // 同步立壳哨兵：路由离开 = router 对常驻 #view 做 replaceChildren，会摘掉它 → alive() 失效即停表；
-  // 同时挡住旧挂载在途 refresh 误写后续路由的屏（旧实现只查 root.isConnected，恒真）。
-  root.innerHTML = '<div class="home-shell"></div>'
-  shell = root.firstElementChild as HTMLElement
-  void refresh(root, seq)
+async function handleRetry(root: HTMLElement, mediaId: string): Promise<void> {
+  if (!mediaId || hiddenDeletes.has(mediaId)) return
+  const course = await getCourse(mediaId).catch(() => null)
+  if (!course || course.set || hiddenDeletes.has(mediaId) || stale(mountSeq)) return
+  parseMisses.delete(mediaId)
+  failureReasons.delete(mediaId)
+  try {
+    const { jobId } = await startParse(serveBase(), course.media.blob, course.media.fileName)
+    knownJobs.set(mediaId, jobId)
+  } catch (err) {
+    if (err instanceof CliError && err.kind === 'unavailable') {
+      state.cliUp = false
+    } else {
+      failureReasons.set(mediaId, {
+        kind: 'job',
+        detail: err instanceof Error ? err.message : String(err),
+      })
+      state.cliUp = true
+    }
+  }
+  await refresh(root, mountSeq)
 }
 
-// ---------- 渲染与交互（render 内联于上方） ----------
+async function handleCancel(root: HTMLElement, mediaId: string, jobId = ''): Promise<void> {
+  const id = jobId || knownJobs.get(mediaId) || ''
+  knownJobs.delete(mediaId)
+  parseMisses.delete(mediaId)
+  failureReasons.delete(mediaId)
+  const card = state.cards.find((c) => c.media.id === mediaId)
+  if (card && !card.set) {
+    card.job = null
+    card.state = 'waiting'
+    card.failure = null
+    render(root)
+  }
+  if (id) void cancelJob(serveBase(), id).catch(() => {})
+  await refresh(root, mountSeq)
+}
 
-/**
- * 卡片「⬇ 导出」（素材库直接导出句单）：复用句单编辑页的 exportAndDownload（同一 exportSetJson
- * 契约 + 同 .sentences.json 命名），baseName 口径与该页 doExport 一致（媒体文件名去扩展名，
- * 由模板算好随 data-base 带上）。下载纯前端动作，不改状态不重绘；素材库无错误横幅，
- * 契约校验失败（RepoError）静默吞掉（编辑页导出路径有 showError 面板兜底同类失败）。
- */
+async function handleMask(root: HTMLElement, mediaId: string, title: string): Promise<void> {
+  if (!mediaId) return
+  const course = await getCourse(mediaId).catch(() => null)
+  const video = root.querySelector<HTMLVideoElement>(`video[data-media-id="${CSS.escape(mediaId)}"]`)
+  if (!course || !video) return
+  await openMaskDialog({
+    video,
+    mediaId,
+    title: title || course.media.fileName,
+    initial: course.media.maskRect ?? null,
+    save: (rect) => setMediaMaskRect(mediaId, rect),
+    onDone: () => void refresh(root, mountSeq),
+  })
+}
+
+function triggerDownload(blob: Blob, fileName: string): void {
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = fileName
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
 async function handleExport(setId: string, base: string): Promise<void> {
   if (!setId) return
   try {
-    await exportAndDownload(setId, base || 'sentences')
+    const json = await exportSetJson(setId)
+    triggerDownload(
+      new Blob([JSON.stringify(json, null, 2)], { type: 'application/json' }),
+      `${base || 'sentences'}.sentences.json`,
+    )
   } catch {
-    /* 句单契约校验/落库读取出错：无横幅出口，静默（句单编辑页可正常导出时走那边的错误面板） */
+    showUndoToast({ message: '导出失败：请稍后重试', durationMs: 5000 })
   }
 }
 
-/**
- * 删除课程（二次确认 → 级联，§3.2 不变量走 repo.deleteMedia）。
- * 可用性修复（用户反馈「导入的视频应该允许删除」——功能一直在，28px 图标入口发现不了）：
- *  - 确认文案明确级联后果：视频引用/句单/听写记录一并清除；视频文件本身不受影响（仍在本地）；
- *  - 解析中卡删除先 cancelJob 停掉本机解析任务（serve 不可达 / job 已结束 409·404 均 CliError →
- *    吞掉照删，不挡删除），并清掉该卡的 miss/jobId 记账，避免残留恢复链。
- */
-async function handleDelete(root: HTMLElement, mediaId: string, name: string, jobId = ''): Promise<void> {
-  if (!mediaId) return
-  if (
-    !confirm(
-      `删除课程「${name}」？删除后该课视频引用、句单、听写记录将一并清除（视频文件本身不受影响，仍在你电脑上），不可恢复。`,
-    )
-  )
+/** 删除 = 视觉先移除 + 5 秒后才级联写库；撤销只清 timer。路由离开不撤销 timer。 */
+function handleDelete(root: HTMLElement, mediaId: string, title: string): void {
+  if (!mediaId || pendingDeletes.has(mediaId) || hiddenDeletes.has(mediaId)) return
+  const jobId = knownJobs.get(mediaId) ?? ''
+  hiddenDeletes.add(mediaId)
+  state.cards = state.cards.filter((c) => c.media.id !== mediaId)
+  render(root)
+  const timer = window.setTimeout(() => void finalizeDelete(mediaId), DELETE_UNDO_MS)
+  pendingDeletes.set(mediaId, { timer, jobId })
+  deleteToast?.dismiss()
+  deleteToast = showUndoToast({
+    message: `已删除「${title}」`,
+    undoLabel: '撤销',
+    durationMs: DELETE_UNDO_MS,
+    onUndo: async () => {
+      const entry = pendingDeletes.get(mediaId)
+      if (!entry || stale(mountSeq)) return
+      window.clearTimeout(entry.timer)
+      pendingDeletes.delete(mediaId)
+      hiddenDeletes.delete(mediaId)
+      await refresh(root, mountSeq)
+    },
+  })
+}
+
+async function finalizeDelete(mediaId: string): Promise<void> {
+  const entry = pendingDeletes.get(mediaId)
+  if (!entry) return
+  if (entry.jobId) void cancelJob(serveBase(), entry.jobId).catch(() => {})
+  pendingDeletes.delete(mediaId)
+  hiddenDeletes.delete(mediaId)
+  parseMisses.delete(mediaId)
+  failureReasons.delete(mediaId)
+  knownJobs.delete(mediaId)
+  const url = objectUrls.get(mediaId)
+  if (url) {
+    URL.revokeObjectURL(url)
+    objectUrls.delete(mediaId)
+  }
+  const currentRoot = document.getElementById('view')
+  try {
+    await deleteMedia(mediaId)
+  } catch (error) {
+    if (entry.jobId) knownJobs.set(mediaId, entry.jobId)
+    showUndoToast({
+      message: `删除失败：${error instanceof Error ? error.message : String(error)}`,
+      durationMs: 5000,
+    })
+    if (currentRoot && !stale(mountSeq)) await refresh(currentRoot, mountSeq)
     return
-  if (jobId && state.cliUp !== false) {
+  }
+  if (!stale(mountSeq) && currentRoot) {
     try {
-      await cancelJob(serveBase(), jobId)
-    } catch (err) {
-      if (!(err instanceof CliError)) throw err // 409（job 已结束）/ 不可达 → 吞掉；其余照常抛
+      const loaded = await loadCards()
+      state.cards = loaded.cards
+      state.loadError =
+        loaded.courseErrors.length > 0
+          ? `读取 ${loaded.courseErrors.length} 门课程失败：${loaded.courseErrors.join('；')}`
+          : null
+      render(currentRoot)
+    } catch (error) {
+      state.loadError = `读取素材库失败：${error instanceof Error ? error.message : String(error)}`
+      render(currentRoot)
     }
   }
-  parseMisses.delete(mediaId)
-  lastJobs.delete(mediaId)
-  await deleteMedia(mediaId)
-  await refresh(root, mountSeq)
+}
+
+// ---------- 生命周期 ----------
+
+function releaseObjectUrls(): void {
+  for (const url of objectUrls.values()) URL.revokeObjectURL(url)
+  objectUrls.clear()
+}
+
+export function homeView(root: HTMLElement): void {
+  mountSeq++
+  const seq = mountSeq
+  deleteToast?.dismiss()
+  deleteToast = null
+  stopPolling()
+  lifecycle?.abort()
+  lifecycle = new AbortController()
+  lifecycle.signal.addEventListener('abort', releaseObjectUrls, { once: true })
+  releaseObjectUrls()
+  parseMisses.clear()
+  state.filter = 'all'
+  state.cliUp = null
+  state.loadError = null
+  renderSig = ''
+  root.innerHTML = '<div class="home-shell"></div>'
+  shell = root.firstElementChild as HTMLElement
+  bindEvents(root)
+  window.addEventListener(
+    'hashchange',
+    () => {
+      deleteToast?.dismiss()
+      deleteToast = null
+    },
+    { signal: lifecycle!.signal },
+  )
+  void refresh(root, seq)
 }

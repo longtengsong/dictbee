@@ -16,8 +16,12 @@ from pathlib import Path
 from dictbee_cli.server import JobManager, make_server, parse_multipart
 
 FAKE_PAYLOAD = {
-    "format": "dictbee.sentences", "version": 1,
-    "media": {"durationMs": 1000},
+    "format": "dictbee.sentences", "version": 2,
+    "generator": {"tool": "test", "toolVersion": "0", "engine": "faster-whisper",
+                  "model": "small", "language": "en", "device": "cpu", "computeType": "int8"},
+    "media": {"fileName": "a.mp4", "durationMs": 1000, "sizeBytes": 8},
+    "options": {"pauseSplitMs": 900, "padStartMs": 150, "maxWords": 30, "maxSec": 20,
+                "minWords": 3, "dropLowConf": True},
     "sentences": [{"index": 0, "startMs": 0, "endMs": 500, "text": "hi", "source": "asr"}],
 }
 
@@ -27,7 +31,7 @@ MP_BODY = (
     b"Content-Type: video/mp4\r\n\r\n"
     b"\x00\x01binary\xff\xfe\x0d\x0aDATA\r\n"
     b"--XBOUND\r\n"
-    b'Content-Disposition: form-data; name="gapMs"\r\n\r\n'
+    b'Content-Disposition: form-data; name="pauseSplitMs"\r\n\r\n'
     b"700\r\n"
     b"--XBOUND\r\n"
     b'Content-Disposition: form-data; name="maxWords"\r\n\r\n'
@@ -40,7 +44,7 @@ class MultipartTest(unittest.TestCase):
     def test_parse_file_and_params(self):
         parts = parse_multipart("multipart/form-data; boundary=XBOUND", MP_BODY)
         self.assertEqual(parts["file"], ("les1.mp4", b"\x00\x01binary\xff\xfe\x0d\x0aDATA"))
-        self.assertEqual(parts["gapMs"], (None, b"700"))
+        self.assertEqual(parts["pauseSplitMs"], (None, b"700"))
         self.assertEqual(parts["maxWords"], (None, b"25"))
 
     def test_missing_boundary_raises(self):
@@ -52,7 +56,7 @@ class JobLifecycleTest(unittest.TestCase):
     def setUp(self):
         self.mgr = JobManager(tmp_root=Path(self.enterContext(
             tempfile.TemporaryDirectory())))
-        self.job = self.mgr.create("a.mp4", b"\x00data", {"gapMs": "600"})
+        self.job = self.mgr.create("a.mp4", b"\x00data", {})
         self.mgr.model_name = "small"
 
     def test_queued_then_status_shape(self):
@@ -108,29 +112,30 @@ class JobLifecycleTest(unittest.TestCase):
 
 
 class JobArgsGuardTest(unittest.TestCase):
-    """断句参数下界（maxWords ≥ 1 / gapMs > 0）：非法值入队前即拒，不留孤儿临时文件。"""
+    """断句参数下界（maxWords ≥ 1 / maxSec > 0）：非法值入队前即拒，不留孤儿临时文件。"""
 
     def setUp(self):
         self.mgr = JobManager(tmp_root=Path(self.enterContext(
             tempfile.TemporaryDirectory())))
 
     def test_job_args_rejects_out_of_bounds(self):
-        for params in ({"maxWords": "0"}, {"maxWords": "-1"}, {"gapMs": "0"}, {"gapMs": "-5"},
-                       {"pauseSplitMs": "0"}, {"pauseSplitMs": "-5"}, {"pauseSplitMs": "abc"},
+        for params in ({"maxWords": "0"}, {"maxWords": "-1"}, {"maxSec": "0"}, {"maxSec": "-5"},
+                       {"minWords": "0"}, {"pauseSplitMs": "0"}, {"pauseSplitMs": "-5"}, {"pauseSplitMs": "abc"},
                        {"padStartMs": "-1"}, {"padStartMs": "abc"}):
             with self.assertRaises(ValueError):
                 self.mgr._job_args(params)
 
     def test_job_args_defaults_pass(self):
         a = self.mgr._job_args({})
-        self.assertEqual((a.gap_ms, a.pause_split_ms, a.max_words), (600, 900, 30))
-        # A1/B1 新参缺省：句首气口 150，prompt/hotwords 不传（None，行为与历史一致）
+        self.assertEqual((a.pause_split_ms, a.pad_start_ms, a.max_words), (900, 150, 30))
+        self.assertEqual((a.max_sec, a.min_words, a.drop_low_conf), (20, 3, True))
+        self.assertFalse(hasattr(a, "gap_ms"))
         self.assertEqual(a.pad_start_ms, 150)
         self.assertIsNone(a.initial_prompt)
         self.assertIsNone(a.hotwords)
 
     def test_create_rejects_bad_params_without_tmp_file(self):
-        for params in ({"maxWords": "0"}, {"gapMs": "-5"}, {"maxWords": "abc"},
+        for params in ({"maxWords": "0"}, {"maxSec": "0"}, {"maxWords": "abc"},
                        {"pauseSplitMs": "0"}, {"pauseSplitMs": "abc"}):
             with self.assertRaises(ValueError):
                 self.mgr.create("a.mp4", b"\x00data", params)
@@ -154,6 +159,11 @@ class JobArgsGuardTest(unittest.TestCase):
         self.assertEqual(blank.args.pad_start_ms, 150)  # 空串回默认
         self.assertIsNone(blank.args.initial_prompt)
         self.assertIsNone(blank.args.hotwords)
+
+    def test_gap_ms_form_field_is_ignored(self):
+        """v2 不读 gapMs；旧客户端若仍发送该字段，忽略而非入兼容分支。"""
+        job = self.mgr.create("gap.mp4", b"\x00data", {"gapMs": "600"})
+        self.assertFalse(hasattr(job.args, "gap_ms"))
 
 
 class HttpLayerTest(unittest.TestCase):
@@ -187,7 +197,7 @@ class HttpLayerTest(unittest.TestCase):
         self.assertEqual(cm.exception.code, 404)
 
     def test_parse_without_file_400(self):
-        body = (b"--B\r\nContent-Disposition: form-data; name=\"gapMs\"\r\n\r\n600\r\n--B--\r\n")
+        body = (b"--B\r\nContent-Disposition: form-data; name=\"pauseSplitMs\"\r\n\r\n900\r\n--B--\r\n")
         req = urllib.request.Request(self.base + "/api/parse", data=body, method="POST",
                                      headers={"Content-Type": "multipart/form-data; boundary=B"})
         try:
@@ -207,8 +217,8 @@ class HttpLayerTest(unittest.TestCase):
             self.assertEqual(e.code, 400)
 
     def test_parse_out_of_bounds_split_params_400(self):
-        """maxWords=0/负数、gapMs 非正 → 400 人话错误（不会入队卡死 worker）。"""
-        for field, val in (("maxWords", "0"), ("maxWords", "-1"), ("gapMs", "0"), ("gapMs", "-5"),
+        """maxWords=0/负数、maxSec 非正 → 400 人话错误（不会入队卡死 worker）。"""
+        for field, val in (("maxWords", "0"), ("maxWords", "-1"), ("maxSec", "0"), ("maxSec", "-5"),
                            ("pauseSplitMs", "0"), ("pauseSplitMs", "-1")):
             body = (
                 b"--B\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.mp4\"\r\n\r\n"

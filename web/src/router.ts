@@ -1,6 +1,6 @@
 /**
- * hash 路由（§1.3）：#/home #/import #/dictation #/verdict #/review/:setId。
- * hash 路由避免静态站 404 回退配置；未知路由回 #/home。
+ * hash 路由：#/home #/import #/dictation #/sentences #/review。
+ * hash 路由避免静态站 404 回退配置；未知路由（含旧判定屏深链）回 #/home。
  */
 
 export type RouteParams = Record<string, string>

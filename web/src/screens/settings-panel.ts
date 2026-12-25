@@ -1,25 +1,22 @@
 /**
- * 设置面板控制器（收尾批次 A · P0）：顶栏齿轮的死链出口（原 href="#/home"）收编为真
- * 设置面板 —— 右侧滑入浮层（role=dialog），样式复用 tokens / app.css 公共件，深浅色随系统。
- * 模板纯函数在 ./settings-view（可单测）；样式在 styles/screens/settings.css。
- *
- * 数据面只走 storage 公开 API（getSettings / setSetting），改动即写 settings store；
- * 写入后广播 SETTINGS_EVENT（CustomEvent，detail=完整记录），挂载中的听写/判定屏监听生效：
- * 听写 = 循环参数即时重设 + 归一化规则重建当前句槽位；判定 = autoReplay 即时生效。
+ * 设置面板控制器：顶栏齿轮打开书口浮层；弹层键盘/焦点语义统一走 openLayer。
+ * 数据面只走 storage 公开 API（getSettings / setSetting）；写入后广播 SETTINGS_EVENT。
  */
 import '../styles/screens/settings.css'
-import { DEFAULT_NORM_RULES, resolveRules } from '../core/normalize'
 import type { NormRules } from '../core/types'
+import type { PlaybackRate } from '../storage/settings'
 import { getSettings, setSetting } from '../storage/repo'
 import type { SettingsRecord } from '../storage/repo'
-import { SETTINGS_EVENT, applyRulePatch, panelHtml, shellHtml } from './settings-view'
+import { SETTINGS_EVENT } from '../core/settings'
+import { panelHtml, shellHtml } from './settings-view'
+import { openLayer, type LayerHandle } from '../components/dialog'
 
 // ---------- 控制器（浮层只建一份；gear 触发） ----------
 
 let root: HTMLDivElement | null = null
 let rec: SettingsRecord | null = null
 let savedTimer = 0
-let lastFocus: HTMLElement | null = null
+let settingsLayer: LayerHandle | null = null
 
 function panelEl(): HTMLElement | null {
   return root?.querySelector<HTMLElement>('.settings-panel') ?? null
@@ -30,61 +27,104 @@ function broadcast(): void {
   window.dispatchEvent(new CustomEvent(SETTINGS_EVENT, { detail: { ...rec, normRules: { ...rec.normRules } } }))
 }
 
-/** 控件态就地同步（不整面板重渲染，避免焦点/滚动丢失） */
+/** 控件态就地同步（不整面板重渲染，避免焦点/滚动丢失）。 */
 function syncControls(): void {
   if (!root || !rec) return
-  const rules = resolveRules(rec.normRules)
+  const strict = rec.strictNorm === true
   for (const el of Array.from(root.querySelectorAll<HTMLElement>('[data-set-key]'))) {
     const key = el.dataset.setKey ?? ''
-    const on = key.startsWith('normRules.')
-      ? rules[key.slice(10) as keyof NormRules] === true
-      : key === 'autoSubmit'
-        ? rec.autoSubmit === true
-        : key === 'autoReplay'
-          ? rec.autoReplay === true
-          : key === 'defaultMode'
-            ? rec.defaultMode === el.dataset.setVal
-            : key === 'loopTimes'
-              ? rec.loopTimes === Number(el.dataset.setVal)
-              : key === 'loopGapMs'
-                ? rec.loopGapMs === Number(el.dataset.setVal)
-                : false
+    const ruleKey = key.startsWith('normRules.') ? (key.slice(10) as keyof NormRules) : null
+    let on = false
+    if (ruleKey) {
+      on = rec.normRules[ruleKey] === true
+      el.toggleAttribute('disabled', strict)
+    } else if (key === 'autoJudge') {
+      on = rec.autoJudge === true
+    } else if (key === 'strictNorm') {
+      on = strict
+    } else if (key === 'loopTimes' || key === 'loopGapMs') {
+      on = rec[key] === Number(el.dataset.setVal)
+    } else if (key === 'rate') {
+      on = rec.rate === Number(el.dataset.setVal)
+    }
     el.setAttribute('aria-checked', on ? 'true' : 'false')
     el.classList.toggle('on', on)
   }
 }
 
 function flashSaved(): void {
+  showStatus('已保存 ✓')
+}
+
+function showStatus(message: string): void {
   const el = root?.querySelector<HTMLElement>('[data-ref="set-saved"]')
   if (!el) return
-  el.textContent = '已保存 ✓'
   window.clearTimeout(savedTimer)
+  el.textContent = message
   savedTimer = window.setTimeout(() => {
-    el.textContent = ''
+    if (el.textContent === message) el.textContent = ''
   }, 1400)
 }
 
-/** 单点写入：算新值 → setSetting 即存 → 内存记录同步 → 广播 → 控件同步 + 已保存角标 */
+function formatMb(bytes?: number): string {
+  if (typeof bytes !== 'number' || !Number.isFinite(bytes)) return '未知'
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+}
+
+async function refreshStorage(): Promise<void> {
+  const el = root?.querySelector<HTMLElement>('[data-ref="storage-status"]')
+  if (!el) return
+  if (typeof navigator === 'undefined' || !navigator.storage) {
+    el.textContent = '本机浏览器不支持存储状态读取'
+    return
+  }
+  try {
+    const [persisted, estimate] = await Promise.all([
+      navigator.storage.persisted?.() ?? Promise.resolve(false),
+      navigator.storage.estimate?.() ?? Promise.resolve({}),
+    ])
+    el.textContent = `IndexedDB 正常 · 已用 ${formatMb(estimate.usage)} / 配额约 ${formatMb(estimate.quota)} · ${persisted ? '持久化已开启' : '未持久化'}`
+  } catch (err) {
+    el.textContent = `存储状态读取失败：${err instanceof Error ? err.message : String(err)}`
+  }
+}
+
+/** 单点写入：算新值 → setSetting 即存 → 内存记录同步 → 广播 → 控件同步。 */
 async function handleToggle(key: string, el: HTMLElement): Promise<void> {
   if (!rec) return
-  if (key.startsWith('normRules.')) {
-    const rk = key.slice(10) as keyof NormRules
-    rec.normRules = applyRulePatch(resolveRules(rec.normRules), rk)
-    await setSetting('normRules', { ...rec.normRules })
-  } else if (key === 'loopTimes' || key === 'loopGapMs') {
-    const v = Number(el.dataset.setVal ?? '')
-    if (!Number.isFinite(v)) return
-    if (key === 'loopTimes') rec.loopTimes = v
-    else rec.loopGapMs = v
-    await setSetting(key, v)
-  } else if (key === 'defaultMode') {
-    rec.defaultMode = el.dataset.setVal === 'free-text' ? 'free-text' : 'cloze'
-    await setSetting('defaultMode', rec.defaultMode)
-  } else if (key === 'autoSubmit' || key === 'autoReplay') {
-    const v = !(rec[key] === true)
-    rec[key] = v
-    await setSetting(key, v)
-  } else {
+  const previous = { ...rec, normRules: { ...rec.normRules } }
+  try {
+    if (key.startsWith('normRules.')) {
+      const rk = key.slice(10) as keyof NormRules
+      rec.normRules = { ...rec.normRules, [rk]: !(rec.normRules[rk] === true) }
+      await setSetting('normRules', { ...rec.normRules })
+    } else if (key === 'autoJudge' || key === 'strictNorm') {
+      rec[key] = !(rec[key] === true)
+      await setSetting(key, rec[key])
+    } else if (key === 'loopTimes' || key === 'loopGapMs') {
+      const v = Number(el.dataset.setVal)
+      if (Number.isFinite(v)) {
+        if (key === 'loopTimes') {
+          rec.loopTimes = v as typeof rec.loopTimes
+          await setSetting('loopTimes', rec.loopTimes)
+        } else {
+          rec.loopGapMs = v as typeof rec.loopGapMs
+          await setSetting('loopGapMs', rec.loopGapMs)
+        }
+      }
+    } else if (key === 'rate') {
+      const v = Number(el.dataset.setVal)
+      if (v === 0.75 || v === 1 || v === 1.25) {
+        rec.rate = v as PlaybackRate
+        await setSetting('rate', rec.rate)
+      }
+    } else {
+      return
+    }
+  } catch (error) {
+    rec = previous
+    syncControls()
+    showStatus(`保存失败：${error instanceof Error ? error.message : String(error)}`)
     return
   }
   broadcast()
@@ -92,49 +132,24 @@ async function handleToggle(key: string, el: HTMLElement): Promise<void> {
   flashSaved()
 }
 
-function close(): void {
-  if (!root) return
-  root.classList.remove('open')
-  root.addEventListener(
-    'transitionend',
-    () => {
-      if (root && !root.classList.contains('open')) root.hidden = true
-    },
-    { once: true },
-  )
-  document.getElementById('settings-btn')?.setAttribute('aria-expanded', 'false')
-  lastFocus?.focus()
-  lastFocus = null
-}
-
 async function open(): Promise<void> {
   if (!root) return
-  lastFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
-  rec = await getSettings() // 打开即拉全量（含 normRules 补全），控件以存储为准
+  const gear = document.getElementById('settings-btn')
+  rec = await getSettings()
   panelEl()!.innerHTML = panelHtml(rec)
-  root.hidden = false
-  requestAnimationFrame(() => root!.classList.add('open')) // 下一帧再挂过渡类，侧滑动画成立
+  syncControls()
+  settingsLayer = openLayer(root, {
+    initialFocus: panelEl() ?? undefined,
+    returnFocusTo: gear,
+    onClose: () => {
+      root?.classList.remove('open')
+      settingsLayer = null
+      document.getElementById('settings-btn')?.setAttribute('aria-expanded', 'false')
+    },
+  })
+  requestAnimationFrame(() => root?.classList.add('open'))
   document.getElementById('settings-btn')?.setAttribute('aria-expanded', 'true')
-  panelEl()?.querySelector<HTMLElement>('button:not([disabled])')?.focus()
-}
-
-/** 简易焦点圈：Tab 循环在面板内（dialog 焦点陷阱） */
-function trapTab(ev: KeyboardEvent): void {
-  const panel = panelEl()
-  if (!panel) return
-  const items = Array.from(panel.querySelectorAll<HTMLElement>('button:not([disabled]), [href], input')).filter(
-    (el) => el.offsetParent !== null || el === document.activeElement,
-  )
-  if (items.length === 0) return
-  const first = items[0]
-  const last = items[items.length - 1]
-  if (ev.shiftKey && document.activeElement === first) {
-    ev.preventDefault()
-    last.focus()
-  } else if (!ev.shiftKey && document.activeElement === last) {
-    ev.preventDefault()
-    first.focus()
-  }
+  void refreshStorage()
 }
 
 export function initSettingsPanel(): void {
@@ -147,7 +162,7 @@ export function initSettingsPanel(): void {
   document.body.appendChild(root)
 
   gear.addEventListener('click', () => {
-    if (root!.classList.contains('open')) close()
+    if (settingsLayer) settingsLayer.close('cancel')
     else void open()
   })
 
@@ -155,26 +170,17 @@ export function initSettingsPanel(): void {
     const t = (ev.target as HTMLElement | null)?.closest<HTMLElement>('[data-set-act],[data-set-key]')
     if (!t) return
     const act = t.dataset.setAct
-    if (act === 'close') return close()
-    if (act === 'reset-rules') {
-      if (!rec) return
-      rec.normRules = { ...DEFAULT_NORM_RULES }
-      void setSetting('normRules', { ...rec.normRules }).then(() => {
-        broadcast()
-        syncControls()
-        flashSaved()
+    if (act === 'close') return settingsLayer?.close('ok')
+    if (act === 'request-persist') {
+      void navigator.storage?.persist?.().then((granted) => {
+        void refreshStorage()
+        showStatus(granted ? '已开启持久化存储' : '浏览器暂未授予持久化（多次使用后通常会放行）')
+      }).catch((error) => {
+        showStatus(`持久化申请失败：${error instanceof Error ? error.message : String(error)}`)
       })
       return
     }
     if (t.dataset.setKey && !t.hasAttribute('disabled')) void handleToggle(t.dataset.setKey, t)
   })
 
-  root.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Escape') {
-      ev.stopPropagation()
-      close()
-    } else if (ev.key === 'Tab') {
-      trapTab(ev)
-    }
-  })
 }

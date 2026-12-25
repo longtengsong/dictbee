@@ -2,33 +2,31 @@
 <html lang="zh-CN">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#FAFAF9" />
-    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#141416" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#F2EBDC" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#171411" />
     <link rel="icon" href="/bee.svg" type="image/svg+xml" />
-    <link rel="manifest" href="/manifest.webmanifest" />
     <title>DictBee · 英语听写训练</title>
   </head>
   <body>
-    <!-- U1 壳：.app/.app-bar 类名出自 design/dictation/app.css，逐字未改。
-         收尾批次 A（单 app-bar 统一）：全站只有这一条顶栏（原型 design/dictation/*.html
-         的 app-bar 结构），各屏的「返回 + 面包屑 + 进度 + 动作」经 screens/app-bar.ts
-         写进两个槽位，屏内不再自绘第二条顶栏：
-         - #bar-lead（brand 前）：返回键等前导件（原型 app-bar 里 back 在 brand 之前）
-         - #bar-slot（brand 后，display:contents）：bar-crumb / bar-grow / bar-progress / chip / 动作 -->
+    <!-- U1 壳：方向 B 纸页教材。屏层经 app-bar 槽位注入返回键与面包屑/进度/动作。 -->
     <div class="app">
       <header class="app-bar">
         <nav id="bar-lead" class="bar-lead" aria-label="页面前导"></nav>
         <a class="brand" href="#/home">
-          <svg><use href="/icons.svg#i-bee" /></svg>DictBee<small>英语听写训练</small>
+          <span class="brand-mark"><svg aria-hidden="true"><use href="/icons.svg#i-bee" /></svg></span>
+          <span class="brand-word">DictBee</span>
+          <span class="brand-sub">英语听写训练</span>
         </a>
         <div id="bar-slot" class="bar-slot"></div>
         <div class="bar-actions">
-          <button class="icon-btn" type="button" id="settings-btn" aria-label="设置" aria-haspopup="dialog" aria-expanded="false"><svg><use href="/icons.svg#i-gear" /></svg></button>
+          <button class="icon-btn" type="button" id="settings-btn" aria-label="设置" aria-haspopup="dialog" aria-expanded="false">
+            <svg aria-hidden="true"><use href="/icons.svg#i-gear" /></svg>
+          </button>
         </div>
       </header>
       <div class="app-main">
-        <main id="view" style="flex: 1; min-width: 0; overflow-y: auto"></main>
+        <main id="view"></main>
       </div>
     </div>
     <script type="module" src="/src/main.ts"></script>

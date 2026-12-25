@@ -1,445 +1,1128 @@
 #!/usr/bin/env node
 /**
- * DictBee 自验收 E2E：Chromium headless + CDP（零 npm 依赖）。
- * 种子数据直接写 IndexedDB（不依赖视频解析耗时），交互走真实 CDP Input 事件，
- * 断言看 DOM + IndexedDB + 导航。覆盖 A~I 九组 45+ 用例。
+ * DictBee 界面重设计 E2E：Chromium headless-shell + CDP（零 npm 依赖）。
+ *
+ * 覆盖新交互：单一整句判分、内联判定横幅 + 5 秒撤销、六态书架、三档复盘、
+ * 勾选重练、新设置面板、遮挡区两入口。种子直接写 IndexedDB v2；键盘用真实
+ * CDP Input 通道。批次 2 的导入 / 句单只做加载冒烟，不测编辑交互。
  */
 import { spawn } from 'node:child_process';
-import { writeFileSync, mkdirSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 
 const CHROME = process.env.CHROME_BIN ?? '/Users/longtengsong/Library/Caches/ms-playwright/chromium_headless_shell-1223/chrome-headless-shell-mac-arm64/chrome-headless-shell';
-const PORT = 9223, BASE = 'http://127.0.0.1:5180';
+const PORT = 9223;
+const BASE = 'http://127.0.0.1:5180';
 const OUT = new URL('./shots/', import.meta.url).pathname;
 mkdirSync(OUT, { recursive: true });
 
-// ── CDP 基础设施 ──
-const proc = spawn(CHROME, ['--headless','--no-first-run','--disable-gpu',`--remote-debugging-port=${PORT}`,'--window-size=1180,820','about:blank'],{stdio:'ignore'});
-for (let i=0;i<40;i++){try{const r=await fetch(`http://127.0.0.1:${PORT}/json/version`);if(r.ok)break}catch{}await new Promise(r=>setTimeout(r,250))}
-const targets = await fetch(`http://127.0.0.1:${PORT}/json/list`).then(r=>r.json());
-const ws = new WebSocket(targets.find(t=>t.type==='page').webSocketDebuggerUrl);
-await new Promise((res,rej)=>{ws.addEventListener('open',res);ws.addEventListener('error',()=>rej(new Error('WS error')))});
-let msgId=0;const pend=new Map();const consoleErrors=[];
-ws.addEventListener('message',ev=>{const m=JSON.parse(ev.data);
-  if(m.id&&pend.has(m.id)){pend.get(m.id)(m);pend.delete(m.id)}
-  if(m.method==='Runtime.exceptionThrown')consoleErrors.push(m.params.exceptionDetails?.exception?.description??'JS exception');
-  if(m.method==='Log.entryAdded'&&m.params.entry.level==='error')consoleErrors.push(m.params.entry.text);
+// ---------- CDP harness ----------
+const proc = spawn(CHROME, [
+  '--headless', '--no-first-run', '--disable-gpu', '--disable-features=TranslateUI',
+  `--remote-debugging-port=${PORT}`, '--window-size=1180,820', 'about:blank',
+], { stdio: 'ignore' });
+
+let ready = false;
+for (let i = 0; i < 60 && !ready; i++) {
+  try { ready = (await fetch(`http://127.0.0.1:${PORT}/json/version`)).ok; }
+  catch { await new Promise(r => setTimeout(r, 250)); }
+}
+if (!ready) throw new Error('CDP 启动超时');
+const targets = await fetch(`http://127.0.0.1:${PORT}/json/list`).then(r => r.json());
+const ws = new WebSocket(targets.find(t => t.type === 'page').webSocketDebuggerUrl);
+await new Promise((resolve, reject) => {
+  ws.addEventListener('open', resolve, { once: true });
+  ws.addEventListener('error', () => reject(new Error('CDP WebSocket 连接失败')), { once: true });
 });
-const send=(method,params={})=>{const i=++msgId;ws.send(JSON.stringify({id:i,method,params}));return new Promise((res,rej)=>pend.set(i,({result,error})=>error?rej(new Error(error.message)):res(result)))};
-const evl=async expr=>{const r=await send('Runtime.evaluate',{expression:expr,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw new Error(r.exceptionDetails.exception?.description??'JS error');return r.result?.value};
-const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-const nav=async(hash,ms=1500)=>{await send('Page.navigate',{url:BASE+'/'+hash});await sleep(ms)};
-// 同 origin 同路径只换 hash 的 navigate 不整页重载（LESSONS E8）→ 两次进同一听写页之间先 about:blank 再进，
-// 否则旧页的输入缓冲/模式状态会带进下一组（C1 首跑实测 'quicker' 残留）。
-const reloadNav=async(hash,ms=2000)=>{await send('Page.navigate',{url:'about:blank'});await sleep(200);await nav(hash,ms)};
-const shot=async name=>{const r=await send('Page.captureScreenshot',{format:'png'});writeFileSync(`${OUT}${name}.png`,Buffer.from(r.data,'base64'));};
-// CDP 真实打字
-async function typeText(text){await send('Input.insertText',{text});}
-async function pressKey(key,code,vk=0){await send('Input.dispatchKeyEvent',{type:'keyDown',key,code,windowsVirtualKeyCode:vk});await send('Input.dispatchKeyEvent',{type:'keyUp',key,code,windowsVirtualKeyCode:vk});}
-const SPACE=()=>pressKey(' ','Space',32);
-const ENTER=()=>pressKey('Enter','Enter',13);
-const BACKSPACE=()=>pressKey('Backspace','Backspace',8);
-await send('Page.enable');await send('Runtime.enable');await send('Log.enable');
 
-// ── 测试框架 ──
-const results=[];
-const T=(name,ok,detail='')=>{results.push({name,ok,detail});console.log(`  ${ok?'✅':'❌'} ${name}${detail?` — ${String(detail).slice(0,100)}`:''}`)};
-async function section(name){console.log(`\n━━━ ${name} ━━━`)}
+let msgId = 0;
+const pending = new Map();
+const jsExceptions = [];
+const jsLogErrors = [];
+const networkErrors = [];
+let jobStub = null;
 
-// 种子数据（导航到 origin 后执行，否则 IDB 权限拒绝）
-async function seed(){
-  return await evl(`(async()=>{
-    const open=()=>new Promise((res,rej)=>{const r=indexedDB.open('dictbee',1);r.onupgradeneeded=()=>{const d=r.result;if(!d.objectStoreNames.contains('media'))d.createObjectStore('media',{keyPath:'id'}).createIndex('createdAt','createdAt');if(!d.objectStoreNames.contains('sets')){const s=d.createObjectStore('sets',{keyPath:'id'});s.createIndex('mediaId','mediaId')}if(!d.objectStoreNames.contains('segments')){const s=d.createObjectStore('segments',{keyPath:'id'});s.createIndex('setId','setId');s.createIndex('status','status')}if(!d.objectStoreNames.contains('attempts')){const s=d.createObjectStore('attempts',{keyPath:'id'});s.createIndex('segmentId','segmentId');s.createIndex('at','at')}if(!d.objectStoreNames.contains('settings'))d.createObjectStore('settings',{keyPath:'key'})};r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});
-    const db=await open();
-    const tx=(stores,mode,fn)=>new Promise((res,rej)=>{const t=db.transaction(stores,mode);Promise.resolve(fn(t)).then(()=>{t.oncomplete=res},rej)});
-    const put=(t,store,val)=>new Promise((res,rej)=>{const r=t.objectStore(store).put(val);r.onsuccess=res;r.onerror=()=>rej(r.error)});
-    const mid='e2e-media-1';
-    const sents=[
-      {index:0,startMs:0,endMs:3000,text:'The quick brown fox jumps.',source:'asr'},
-      {index:1,startMs:3000,endMs:6000,text:'Lazy dogs sleep all day.',source:'asr'},
-      {index:2,startMs:6000,endMs:9000,text:'I have 2 cats and 1 dog.',source:'asr'},
-      {index:3,startMs:9000,endMs:12000,text:"Don't stop believing.",source:'user'},
-    ];
-    const blob=new Blob(['fake-video-for-e2e'],{type:'video/mp4'});
-    await tx(['media','sets','segments','settings'],'readwrite',async t=>{
-      await put(t,'media',{id:mid,fileName:'e2e-test.mp4',kind:'video',mime:'video/mp4',durationMs:12000,sizeBytes:blob.size,blob,createdAt:Date.now()});
-      await put(t,'sets',{id:mid,mediaId:mid,format:'dictbee.sentences',version:1,generator:{tool:'e2e-seed',toolVersion:'0.0.1',engine:'test',model:'none',language:'en',device:'cpu',computeType:'int8'},options:{gapMs:600,maxWords:30,maxSec:20,minWords:3},sentenceCount:sents.length,confirmed:false,createdAt:Date.now(),lastActiveAt:Date.now()});
-      for(const s of sents) await put(t,'segments',{id:mid+':'+s.index,setId:mid,mediaId:mid,index:s.index,startMs:s.startMs,endMs:s.endMs,text:s.text,textSource:s.source,boundaryAdjusted:false,status:'unstarted',attemptsCount:0,hintsUsed:0,lastActiveAt:0});
-      await put(t,'settings',{key:'defaultMode',value:'cloze'}); // 强制 cloze 模式
-    });
-    db.close();return mid;
+ws.addEventListener('message', ev => {
+  const m = JSON.parse(ev.data);
+  if (m.id && pending.has(m.id)) {
+    const { resolve, reject } = pending.get(m.id);
+    pending.delete(m.id);
+    m.error ? reject(new Error(m.error.message ?? 'CDP error')) : resolve(m.result);
+    return;
+  }
+  if (m.method === 'Runtime.exceptionThrown') {
+    jsExceptions.push(m.params.exceptionDetails?.exception?.description
+      ?? m.params.exceptionDetails?.text ?? 'JS exception');
+  }
+  if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error') {
+    const text = m.params.entry.text ?? '';
+    if (m.params.entry.source === 'javascript' || /uncaught|referenceerror|typeerror|syntaxerror/i.test(text)) {
+      jsLogErrors.push(text);
+    } else {
+      networkErrors.push(text);
+    }
+  }
+  if (m.method === 'Fetch.requestPaused' && jobStub !== null
+      && m.params.request.url.startsWith('http://127.0.0.1:8765/api/jobs')) {
+    const body = Buffer.from(JSON.stringify(jobStub)).toString('base64');
+    send('Fetch.fulfillRequest', {
+      requestId: m.params.requestId,
+      responseCode: 200,
+      responsePhrase: 'OK',
+      responseHeaders: [
+        { name: 'content-type', value: 'application/json' },
+        { name: 'access-control-allow-origin', value: '*' },
+        { name: 'access-control-allow-headers', value: 'content-type' },
+        { name: 'access-control-allow-methods', value: 'GET,POST,OPTIONS' },
+      ],
+      body,
+    }).catch(() => {});
+    return;
+  }
+  if (m.method === 'Fetch.requestPaused') {
+    send('Fetch.continueRequest', { requestId: m.params.requestId }).catch(() => {});
+  }
+});
+
+const send = (method, params = {}) => {
+  const id = ++msgId;
+  ws.send(JSON.stringify({ id, method, params }));
+  return new Promise((resolve, reject) => pending.set(id, { resolve, reject }));
+};
+const evl = async expression => {
+  const r = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+  if (r.exceptionDetails) {
+    throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text ?? 'JS error');
+  }
+  return r.result?.value;
+};
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const nav = async (hash, ms = 1200) => {
+  await send('Page.navigate', { url: `${BASE}/${hash}` });
+  await sleep(ms);
+};
+const reloadNav = async (hash, ms = 1800) => {
+  await send('Page.navigate', { url: 'about:blank' });
+  await sleep(220);
+  await nav(hash, ms);
+};
+const shot = async name => {
+  await evl(`(() => {
+    if (!document.getElementById('e2e-no-animation')) {
+      const s = document.createElement('style');
+      s.id = 'e2e-no-animation';
+      s.textContent = '*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}';
+      document.head.appendChild(s);
+    }
   })()`);
+  const r = await send('Page.captureScreenshot', { format: 'png' });
+  writeFileSync(`${OUT}${name}.png`, Buffer.from(r.data, 'base64'));
+};
+const typeText = async text => {
+  if (text) await send('Input.insertText', { text });
+};
+const pressKey = async (key, code, vk = 0) => {
+  await send('Input.dispatchKeyEvent', { type: 'keyDown', key, code, windowsVirtualKeyCode: vk });
+  await send('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode: vk });
+};
+const TAB = () => pressKey('Tab', 'Tab', 9);
+const ESC = () => pressKey('Escape', 'Escape', 27);
+const SPACE = () => pressKey(' ', 'Space', 32);
+const ENTER = () => pressKey('Enter', 'Enter', 13);
+const BACKSPACE = () => pressKey('Backspace', 'Backspace', 8);
+const focusInput = async () => {
+  await evl(`document.querySelector('.slot-input-field')?.focus()`);
+  await sleep(120);
+};
+const query = expression => evl(`(() => { ${expression} })()`);
+const queryAsync = expression => evl(`(async () => { ${expression} })()`);
+const rect = selector => query(`
+  const el = document.querySelector(${JSON.stringify(selector)});
+  if (!el) return null;
+  const r = el.getBoundingClientRect();
+  return { left: r.left, top: r.top, width: r.width, height: r.height };
+`);
+const setViewport = async (width, height) => {
+  await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+  await sleep(450);
+};
+const clearViewport = async () => {
+  await send('Emulation.clearDeviceMetricsOverride');
+  await sleep(450);
+};
+
+await send('Page.enable');
+await send('Runtime.enable');
+await send('Log.enable');
+await send('Emulation.setDeviceMetricsOverride', {
+  width: 1180, height: 820, deviceScaleFactor: 1, mobile: false,
+});
+
+// ---------- tiny assertions ----------
+const results = [];
+const groupCounts = new Map();
+let currentGroup = 'A';
+const T = (name, ok, detail = '') => {
+  groupCounts.set(currentGroup, (groupCounts.get(currentGroup) ?? 0) + 1);
+  results.push({ group: currentGroup, name, ok, detail });
+  console.log(`  ${ok ? '✅' : '❌'} ${name}${detail ? ` — ${String(detail).slice(0, 240)}` : ''}`);
+};
+const section = name => {
+  currentGroup = name;
+  console.log(`\n━━━ ${name} ━━━`);
+};
+
+// ---------- IndexedDB helpers ----------
+const idb = body => evl(`(async () => { ${body} })()`);
+const dbCounts = () => idb(`
+  const db = await new Promise((resolve, reject) => {
+    const req = indexedDB.open('dictbee', 2);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+  const names = { media: 'media', sets: 'sets', segments: 'segments', attempts: 'attempts', settings: 'settings' };
+  const counts = {};
+  for (const [key, store] of Object.entries(names)) {
+    counts[key] = await new Promise((resolve, reject) => {
+      const req = db.transaction(store, 'readonly').objectStore(store).count();
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  }
+  db.close();
+  return counts;
+`);
+const readRows = store => idb(`
+  const db = await new Promise((resolve, reject) => {
+    const req = indexedDB.open('dictbee', 2);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+  const rows = await new Promise((resolve, reject) => {
+    const req = db.transaction(${JSON.stringify(store)}, 'readonly').objectStore(${JSON.stringify(store)}).getAll();
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+  db.close();
+  return rows;
+`);
+
+// ---------- deterministic v2 seed ----------
+const generator = {
+  tool: 'dictbee-cli', toolVersion: '0.1.0', engine: 'whisper',
+  model: 'small', language: 'en', device: 'cpu', computeType: 'int8',
+};
+const options = {
+  pauseSplitMs: 900, padStartMs: 150, maxWords: 30,
+  maxSec: 20, minWords: 3, dropLowConf: true,
+};
+const courses = [
+  {
+    id: 'e2e-media-waiting', fileName: 'e2e-waiting-course.mp4', kind: 'video', mime: 'video/mp4',
+    durationMs: 3000, sizeBytes: 1024, confirmed: null, segments: [], outcomes: [], attempts: [],
+  },
+  {
+    id: 'e2e-media-pending', fileName: 'e2e-pending-course.m4a', kind: 'audio', mime: 'audio/mp4',
+    durationMs: 4000, sizeBytes: 2048, confirmed: false,
+    segments: ['Open the door.', 'Close the gate.', 'Turn on the light.'],
+    outcomes: [null, null, null], attempts: [],
+  },
+  {
+    id: 'e2e-media-active', fileName: 'e2e-active-course.webm', kind: 'video', mime: 'video/webm',
+    durationMs: 6000, sizeBytes: 8192, confirmed: true,
+    segments: [
+      'Listen to the sound.',
+      'The quick brown fox jumps.',
+      'She sells sea shells.',
+      'The quick brown fox jumps.',
+      'Time flies.',
+    ],
+    outcomes: ['first-pass', 'rewritten-pass', 'failed', null, null],
+    attempts: [
+      { seg: 0, seq: 1, outcome: 'first-pass', words: [[0, 'listen', 'correct'], [1, 'to', 'correct'], [2, 'the', 'correct'], [3, 'sound', 'correct']] },
+      { seg: 1, seq: 1, outcome: 'failed', words: [[0, 'the', 'correct'], [1, 'quick', 'correct'], [2, 'brwn', 'wrong'], [3, 'fox', 'correct'], [4, 'jumps', 'correct']] },
+      { seg: 1, seq: 2, outcome: 'rewritten-pass', words: [[0, 'the', 'correct'], [1, 'quick', 'correct'], [2, 'brown', 'correct'], [3, 'fox', 'correct'], [4, 'jumps', 'correct']] },
+      { seg: 2, seq: 1, outcome: 'failed', words: [[0, 'she', 'correct'], [1, 'sels', 'wrong'], [2, 'sea', 'correct'], [3, 'shells', 'correct']] },
+    ],
+  },
+  {
+    id: 'e2e-media-long', fileName: 'e2e-long-course.webm', kind: 'video', mime: 'video/webm',
+    durationMs: 6000, sizeBytes: 8192, confirmed: true, lastActiveAtOffset: 800,
+    segments: [
+      'The quick brown fox jumps over lazy dogs while small cats run away today',
+      'Time flies.',
+    ],
+    outcomes: [null, null], attempts: [],
+  },
+  {
+    id: 'e2e-media-done', fileName: 'e2e-done-course.m4a', kind: 'audio', mime: 'audio/mp4',
+    durationMs: 5000, sizeBytes: 4096, confirmed: true,
+    segments: ['Good morning.', 'Have a nice day.'],
+    outcomes: ['first-pass', 'rewritten-pass'],
+    attempts: [
+      { seg: 0, seq: 1, outcome: 'first-pass', words: [[0, 'good', 'correct'], [1, 'morning', 'correct']] },
+      { seg: 1, seq: 1, outcome: 'failed', words: [[0, 'have', 'correct'], [1, 'a', 'correct'], [2, 'nice', 'correct'], [3, 'day', 'correct']] },
+      { seg: 1, seq: 2, outcome: 'rewritten-pass', words: [[0, 'have', 'correct'], [1, 'a', 'correct'], [2, 'nice', 'correct'], [3, 'day', 'correct']] },
+    ],
+  },
+];
+
+const seedV2 = () => evl(`(async () => {
+  const open = () => new Promise((resolve, reject) => {
+    const req = indexedDB.open('dictbee', 2);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      for (const old of Array.from(db.objectStoreNames)) db.deleteObjectStore(old);
+      db.createObjectStore('media', { keyPath: 'id' });
+      const sets = db.createObjectStore('sets', { keyPath: 'id' });
+      sets.createIndex('mediaId', 'mediaId');
+      const segments = db.createObjectStore('segments', { keyPath: 'id' });
+      segments.createIndex('setId', 'setId');
+      const attempts = db.createObjectStore('attempts', { keyPath: 'id' });
+      attempts.createIndex('segmentId', 'segmentId');
+      db.createObjectStore('settings', { keyPath: 'key' });
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+  const db = await open();
+  const makeWav = async () => {
+    const rate = 8000, count = Math.round(rate * 0.2);
+    const buffer = new ArrayBuffer(44 + count * 2);
+    const view = new DataView(buffer);
+    const ascii = (offset, value) => { for (let i = 0; i < value.length; i++) view.setUint8(offset + i, value.charCodeAt(i)); };
+    ascii(0, 'RIFF'); view.setUint32(4, 36 + count * 2, true); ascii(8, 'WAVE');
+    ascii(12, 'fmt '); view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+    view.setUint32(24, rate, true); view.setUint32(28, rate * 2, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+    ascii(36, 'data'); view.setUint32(40, count * 2, true);
+    for (let i = 0; i < count; i++) view.setInt16(44 + i * 2, Math.round(Math.sin(i / 12) * 8000), true);
+    return new Blob([buffer], { type: 'audio/wav' });
+  };
+  const makeVideo = async () => {
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = 96; canvas.height = 64;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#221c14'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = '#f2ebdc'; ctx.font = '16px sans-serif'; ctx.fillText('E2E', 30, 36);
+      const stream = canvas.captureStream(15);
+      const chunks = [];
+      const rec = new MediaRecorder(stream);
+      const stopped = new Promise(resolve => { rec.onstop = resolve; });
+      rec.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
+      rec.start();
+      await new Promise(r => setTimeout(r, 180));
+      rec.stop();
+      await stopped;
+      if (chunks.length === 0) throw new Error('empty recorder blob');
+      return new Blob(chunks, { type: rec.mimeType || 'video/webm' });
+    } catch {
+      return new Blob([new Uint8Array([26, 69, 223, 163])], { type: 'video/webm' });
+    }
+  };
+  const audio = await makeWav();
+  const video = await makeVideo();
+  const fakeVideo = new Blob([new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112])], { type: 'video/mp4' });
+  const courses = ${JSON.stringify(courses)};
+  const now = Date.now();
+  const mediaRows = courses.map(c => ({
+    id: c.id,
+    fileName: c.fileName,
+    kind: c.kind,
+    mime: c.kind === 'audio' ? 'audio/wav' : c.mime,
+    durationMs: c.durationMs,
+    sizeBytes: c.sizeBytes,
+    blob: c.kind === 'audio' ? audio : (c.id === 'e2e-media-active' ? video : fakeVideo),
+    createdAt: now - c.id.length * 1000,
+  }));
+  const setRows = courses.filter(c => c.confirmed !== null).map(c => ({
+    id: c.id, mediaId: c.id, format: 'dictbee.sentences', version: 2,
+    generator: ${JSON.stringify(generator)}, options: ${JSON.stringify(options)},
+    sentenceCount: c.segments.length, confirmed: c.confirmed,
+    createdAt: now - 1000, lastActiveAt: now - (c.lastActiveAtOffset ?? 500),
+  }));
+  const segmentRows = [];
+  const attemptRows = [];
+  for (const c of courses) {
+    c.segments.forEach((text, index) => {
+      const id = c.id + ':' + index;
+      segmentRows.push({
+        id, setId: c.id, mediaId: c.id, index,
+        startMs: index * 1000, endMs: (index + 1) * 1000,
+        text, textSource: 'asr', boundaryAdjusted: false,
+        confidence: 0.93, outcome: c.outcomes[index],
+        lastActiveAt: now - (c.lastActiveAtOffset ? 700 : 400),
+      });
+      for (const a of c.attempts.filter(a => a.seg === index)) {
+        attemptRows.push({
+          id: id + '#' + a.seq, segmentId: id, seq: a.seq, outcome: a.outcome,
+          wordAttempts: a.words.map(([slotIndex, input, final]) => ({ slotIndex, input, final })),
+          extraCount: 0, elapsedMs: 4000 + a.seq * 250, at: now - a.seq * 1000,
+        });
+      }
+    });
+  }
+  const settingRows = [{ key: 'autoJudge', value: false }];
+  const tx = db.transaction(['media', 'sets', 'segments', 'attempts', 'settings'], 'readwrite');
+  const stores = ['media', 'sets', 'segments', 'attempts', 'settings'].map(n => tx.objectStore(n));
+  stores.forEach(store => store.clear());
+  const putAll = (store, rows) => rows.map(row => new Promise((resolve, reject) => {
+    const req = store.put(row);
+    req.onsuccess = resolve; req.onerror = () => reject(req.error);
+  }));
+  await Promise.all([
+    ...putAll(stores[0], mediaRows), ...putAll(stores[1], setRows),
+    ...putAll(stores[2], segmentRows), ...putAll(stores[3], attemptRows),
+    ...putAll(stores[4], settingRows),
+  ]);
+  await new Promise((resolve, reject) => {
+    tx.oncomplete = resolve; tx.onerror = () => reject(tx.error); tx.onabort = () => reject(tx.error);
+  });
+  const result = {
+    version: db.version,
+    stores: Array.from(db.objectStoreNames),
+    counts: {
+      media: mediaRows.length, sets: setRows.length,
+      segments: segmentRows.length, attempts: attemptRows.length, settings: settingRows.length,
+    },
+    videoType: video.type,
+  };
+  db.close();
+  return result;
+})()`);
+
+// ---------- boot and seed ----------
+const startedAtMs = Date.now();
+try {
+  await nav('#/home', 1000);
+  const seeded = await seedV2();
+  await reloadNav('#/home', 1800);
+  console.log(`seed: v${seeded.version} stores=${seeded.stores.join(',')} rows=${JSON.stringify(seeded.counts)} video=${seeded.videoType}`);
+
+  // ---------- A 启动路由 ----------
+  section('A 启动路由');
+  T('A1 #view 壳容器存在', await query(`return !!document.getElementById('view')`));
+  T('A2 首页 title = DictBee · 素材库', await evl('document.title') === 'DictBee · 素材库', await evl('document.title'));
+  const routeChecks = [
+    ['#/home', 'DictBee · 素材库'],
+    ['#/import', 'DictBee · 新建课程'],
+    ['#/sentences/e2e-media-pending', 'DictBee · 句单核对'],
+    ['#/dictation/e2e-media-active', 'DictBee · 听写'],
+    ['#/review/e2e-media-active', 'DictBee · 复盘'],
+  ];
+  for (const [hash, expected] of routeChecks) {
+    await nav(hash, 900);
+    const title = await evl('document.title');
+    T(`A3 路由 ${hash} title = ${expected}`, title === expected, title);
+  }
+  await nav('#/e2e-not-a-route', 700);
+  T('A4 未知路由回 #/home', await evl('location.hash') === '#/home', await evl('location.hash'));
+  await nav('#/verdict/e2e-media-active/e2e-media-active:0', 700);
+  T('A5 旧深链 #/verdict/:x/:y 回 #/home', await evl('location.hash') === '#/home', await evl('location.hash'));
+  await nav('#/home', 800);
+
+  // ---------- B 种子 + 六态素材库 ----------
+  section('B 种子 + 素材库');
+  const storesNow = await idb(`
+    const db = await new Promise((resolve, reject) => { const r = indexedDB.open('dictbee', 2); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
+    const out = Array.from(db.objectStoreNames); db.close(); return out;
+  `);
+  T('B1 DB v2 五个 store 齐全', ['media', 'sets', 'segments', 'attempts', 'settings'].every(s => storesNow.includes(s)), storesNow.join(','));
+  const firstSegment = (await readRows('segments')).find(r => r.id === 'e2e-media-active:0');
+  T('B1 segments 行带 outcome 三态事实源', !!firstSegment && Object.hasOwn(firstSegment, 'outcome'), firstSegment && firstSegment.outcome);
+  const cardInfo = await query(`
+    return [...document.querySelectorAll('article.course')].map(c => ({
+      id: c.dataset.mediaId, state: c.dataset.state,
+      name: c.querySelector('h2')?.textContent ?? '',
+    }));
+  `);
+  T('B2 课程卡带 data-media-id 与文件名', cardInfo?.length === 5 && cardInfo.every(c => c.id && c.name), JSON.stringify(cardInfo));
+  const stateOf = id => cardInfo?.find(c => c.id === id)?.state;
+  T('B3a waiting 态：仅 media 草稿', stateOf('e2e-media-waiting') === 'waiting', stateOf('e2e-media-waiting'));
+  T('B3b pending 态：句单未确认', stateOf('e2e-media-pending') === 'pending', stateOf('e2e-media-pending'));
+  T('B3c active 态：部分 outcome 非空', stateOf('e2e-media-active') === 'active', stateOf('e2e-media-active'));
+  T('B3d done 态：全部 outcome 非空', stateOf('e2e-media-done') === 'done', stateOf('e2e-media-done'));
+  await send('Fetch.enable', { patterns: [{ urlPattern: 'http://127.0.0.1:8765/api/jobs', requestStage: 'Response' }] });
+  jobStub = [{ jobId: 'e2e-job', fileName: 'e2e-waiting-course.mp4', phase: 'transcribe', pct: 37 }];
+  await reloadNav('#/home', 1600);
+  T('B3e parsing 态：/api/jobs 桩转写中', await query(`return document.querySelector('article.course[data-media-id="e2e-media-waiting"]')?.dataset.state`) === 'parsing');
+  T('B3f parsing chip 显示 37%', await query(`return document.querySelector('article.course[data-media-id="e2e-media-waiting"] .chip')?.textContent?.includes('37%')`));
+  jobStub = [{ jobId: 'e2e-job', fileName: 'e2e-waiting-course.mp4', phase: 'error', pct: 37 }];
+  await reloadNav('#/home', 1600);
+  T('B3g failed 态：CLI job error 桩', await query(`return document.querySelector('article.course[data-media-id="e2e-media-waiting"]')?.dataset.state`) === 'failed');
+  jobStub = null;
+  await send('Fetch.disable');
+  await reloadNav('#/home', 1600);
+  const resume = await query(`
+    const a = document.querySelector('.resume a');
+    return { href: a?.getAttribute('href') ?? null, text: a?.textContent ?? '' };
+  `);
+  T('B4 续读带直达 active 第 4 句', resume?.href === '#/dictation/e2e-media-active' && /继续 · 第 4 句/.test(resume.text), JSON.stringify(resume));
+  const maskBtn = await query(`
+    const b = document.querySelector('article.course[data-media-id="e2e-media-active"] [data-act="mask"]');
+    return { exists: !!b, mask: b?.dataset.mask ?? null };
+  `);
+  T('B5 素材卡遮挡入口存在且未设为 false', maskBtn?.exists === true && maskBtn.mask === 'false', JSON.stringify(maskBtn));
+  await query(`document.querySelector('article.course[data-media-id="e2e-media-waiting"] [data-act="delete"]')?.click()`);
+  await sleep(250);
+  T('B6a 删除后卡片立即消失', !(await query(`return !!document.querySelector('article.course[data-media-id="e2e-media-waiting"]')`)));
+  T('B6b 删除出现 .undo-toast', await query(`return !!document.querySelector('.undo-toast')`));
+  await query(`document.querySelector('.undo-toast .undo-toast-btn')?.click()`);
+  await sleep(350);
+  T('B6c 5 秒内撤销后卡片恢复', await query(`return !!document.querySelector('article.course[data-media-id="e2e-media-waiting"]')`));
+  await query(`document.querySelector('article.course[data-media-id="e2e-media-waiting"] [data-act="delete"]')?.click()`);
+  await sleep(5400);
+  await reloadNav('#/home', 1400);
+  T('B6d 超时后刷新卡片不再恢复', !(await query(`return !!document.querySelector('article.course[data-media-id="e2e-media-waiting"]')`)));
+
+  // ---------- C0 槽位零重排 ----------
+  section('C0 槽位零重排');
+  await reloadNav('#/dictation/e2e-media-active/e2e-media-active:3', 1800);
+  const boot = await query(`
+    const input = document.querySelector('.slot-input-field');
+    const slots = [...document.querySelectorAll('.slots > .slot')];
+    return { inputFocused: document.activeElement === input, slots: slots.length, cur: document.querySelector('.slot-cur')?.dataset.cur ?? null };
+  `);
+  T('C0-1 听写页进入并聚焦槽位输入', !!boot && boot.inputFocused && boot.slots === 5 && boot.cur === '0', JSON.stringify(boot));
+  const fontSize = await query(`return parseFloat(getComputedStyle(document.querySelector('.slots > .slot')).fontSize)`);
+  const expected3 = Number.isFinite(fontSize) ? Math.max(3 * 0.82 * fontSize, 1.1 * fontSize) + 8 : null;
+  const actual0 = await rect('.slots > .slot:first-child');
+  T('C0-2 当前槽宽 = calc(max(var(--n)*0.82em, 1.1em) + 8px)', !!actual0 && !!expected3 && Math.abs(actual0.width - expected3) <= 0.5,
+    `actual=${actual0?.width?.toFixed(2)} expected=${expected3?.toFixed(2)} fs=${fontSize}`);
+  const width1 = await query(`
+    const slots = document.querySelector('.slots');
+    if (!slots) return null;
+    const s = document.createElement('span');
+    s.className = 'slot slot--w';
+    s.style.setProperty('--n', '1');
+    slots.appendChild(s);
+    const w = s.getBoundingClientRect().width;
+    s.remove();
+    return w;
+  `);
+  const expected1 = Number.isFinite(fontSize) ? 1.1 * fontSize + 8 : null;
+  T('C0-2b --n:1 槽触 1.1em 地板：width = 1.1*fs + 8px（±0.5px）',
+    !!width1 && !!expected1 && Math.abs(width1 - expected1) <= 0.5,
+    `actual=${width1?.toFixed(2)} expected=${expected1?.toFixed(2)} fs=${fontSize}`);
+  const curTw = await query(`
+    const tw = document.querySelector('.slot-cur .tw');
+    if (!tw) return null;
+    const cs = getComputedStyle(tw);
+    return { sl: tw.scrollLeft, sw: tw.scrollWidth, cw: tw.clientWidth, ox: cs.overflowX, ws: cs.whiteSpace };
+  `);
+  T('C0-3 .tw 无滚动条：overflow hidden + nowrap', !!curTw && curTw.ox === 'hidden' && curTw.ws === 'nowrap', JSON.stringify(curTw));
+  await focusInput();
+  const lefts = [];
+  const widths = [];
+  for (const ch of 'quicker') {
+    await typeText(ch);
+    await sleep(70);
+    const r = await rect('.slots > .slot:first-child');
+    if (r) { lefts.push(r.left); widths.push(r.width); }
+  }
+  const drift = lefts.length === 7 ? Math.max(...lefts) - Math.min(...lefts) : Number.POSITIVE_INFINITY;
+  T('C0-4 7 字母进 3 字槽：首槽左缘漂移 ≤1px', drift <= 1, lefts.map(v => v.toFixed(2)).join(' → '));
+  T('C0-5 逐字期间槽宽恒定', widths.length === 7 && Math.max(...widths) - Math.min(...widths) <= 0.5, widths.map(v => v.toFixed(2)).join(' → '));
+  await shot('C0-slots');
+  const typingTail = await query(`
+    const tw = document.querySelector('.slot-cur .tw');
+    if (!tw) return null;
+    return { sl: tw.scrollLeft, sw: tw.scrollWidth, cw: tw.clientWidth, text: tw.textContent };
+  `);
+  T('C0-6 超宽内容已滚到尾部（scrollLeft + clientWidth ≈ scrollWidth）',
+    !!typingTail && typingTail.sw > typingTail.cw && Math.abs(typingTail.sl + typingTail.cw - typingTail.sw) <= 1, JSON.stringify(typingTail));
+  const probeWide = word => query(`
+    const slots = document.querySelector('.slots');
+    if (!slots) return null;
+    const s = document.createElement('span');
+    s.className = 'slot slot-cur';
+    s.style.setProperty('--n', String(${JSON.stringify(word)}.length));
+    s.innerHTML = '<span class="tw"><span class="typing">${word}</span><span class="caret"></span></span>';
+    slots.appendChild(s);
+    const tw = s.querySelector('.tw');
+    tw.scrollLeft = tw.scrollWidth;
+    const caret = s.querySelector('.caret').getBoundingClientRect();
+    const box = tw.getBoundingClientRect();
+    const out = { sl: tw.scrollLeft, sw: tw.scrollWidth, cw: tw.clientWidth, caretRight: caret.right, twRight: box.right };
+    s.remove();
+    return out;
+  `);
+  for (const word of ['mom', 'my', 'bomb']) {
+    const p = await probeWide(word);
+    T(`C0-7 宽字母短词 ${word} 不裁切`, !!p && p.sl === 0 && p.caretRight <= p.twRight + 0.5, JSON.stringify(p));
+  }
+  const beforeCommit = await Promise.all([
+    rect('.slots > .slot:first-child'),
+    query(`return document.querySelector('.slots').getBoundingClientRect().width`),
+    query(`return document.querySelector('.slots > .slot').getBoundingClientRect().height`),
+  ]);
+  await SPACE();
+  await sleep(350);
+  const afterCommit = await Promise.all([
+    rect('.slots > .slot:first-child'),
+    query(`return document.querySelector('.slots').getBoundingClientRect().width`),
+    query(`return document.querySelector('.slots > .slot').getBoundingClientRect().height`),
+  ]);
+  T('C0-8 交词前后首槽左缘静止', beforeCommit[0] && afterCommit[0] && Math.abs(beforeCommit[0].left - afterCommit[0].left) <= 1,
+    `${beforeCommit[0]?.left?.toFixed(2)} → ${afterCommit[0]?.left?.toFixed(2)}`);
+  T('C0-9 交词前后槽区宽 / 行高静止', Math.abs(beforeCommit[1] - afterCommit[1]) <= 1 && Math.abs(beforeCommit[2] - afterCommit[2]) <= 1,
+    `${beforeCommit[1]?.toFixed(2)}/${beforeCommit[2]?.toFixed(2)} → ${afterCommit[1]?.toFixed(2)}/${afterCommit[2]?.toFixed(2)}`);
+  await ENTER();
+  await sleep(350);
+  const checkedSlot = await query(`
+    const slots = [...document.querySelectorAll('.slots > .slot')];
+    return slots.map(s => ({ cls: s.className, width: s.getBoundingClientRect().width }));
+  `);
+  const checkWidthStable = checkedSlot?.[0]?.width !== undefined && Math.abs(checkedSlot[0].width - widths.at(-1)) <= 0.5;
+  T('C0-10 检查态不改槽宽', checkWidthStable, JSON.stringify(checkedSlot));
+
+  // ---------- C0-11 / A07：长句三档不裁切 + 页面不滚 ----------
+  const viewports = [[1180, 820], [1440, 900], [1920, 1080]];
+  for (const [width, height] of viewports) {
+    await setViewport(width, height);
+    await reloadNav('#/home', 1600);
+    const homePageSize = await query(`
+      return {
+        sw: document.documentElement.scrollWidth, sh: document.documentElement.scrollHeight,
+        iw: window.innerWidth, ih: window.innerHeight,
+      };
+    `);
+    section('A07 三档无页面滚动');
+    T(`A07-${width}×${height} home 无页面滚动`,
+      homePageSize?.sw <= homePageSize?.iw && homePageSize?.sh <= homePageSize?.ih,
+      JSON.stringify(homePageSize));
+
+    await reloadNav('#/dictation/e2e-media-long', 1800);
+    const dictPageSize = await query(`
+      return {
+        sw: document.documentElement.scrollWidth, sh: document.documentElement.scrollHeight,
+        iw: window.innerWidth, ih: window.innerHeight,
+      };
+    `);
+    T(`A07-${width}×${height} dictation 无页面滚动`,
+      dictPageSize?.sw <= dictPageSize?.iw && dictPageSize?.sh <= dictPageSize?.ih,
+      JSON.stringify(dictPageSize));
+
+    section('C0 槽位零重排');
+    const longMeasure = await query(`
+      const host = document.querySelector('.slots-host');
+      const slotsEl = document.querySelector('.slots');
+      const slots = [...document.querySelectorAll('.slot')];
+      if (!host || !slotsEl || slots.length === 0) return null;
+      const hostRect0 = host.getBoundingClientRect();
+      const slotsRect0 = slotsEl.getBoundingClientRect();
+      const initial = slots.map(s => {
+        const r = s.getBoundingClientRect();
+        return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, relTop: r.top - slotsRect0.top };
+      });
+      const tops = [...new Set(initial.map(x => Math.round(x.relTop)))];
+      const visibility = [];
+      for (const slot of slots) {
+        const before = slot.getBoundingClientRect();
+        host.scrollTop += before.top - host.getBoundingClientRect().top;
+        const hr = host.getBoundingClientRect();
+        const r = slot.getBoundingClientRect();
+        visibility.push({
+          left: r.left, right: r.right, top: r.top, bottom: r.bottom,
+          hostLeft: hr.left, hostRight: hr.right, hostTop: hr.top, hostBottom: hr.bottom,
+          visible: r.left >= hr.left - 1 && r.right <= hr.right + 1 && r.top >= hr.top - 1 && r.bottom <= hr.bottom + 1,
+        });
+      }
+      return {
+        count: slots.length,
+        host: {
+          left: hostRect0.left, right: hostRect0.right, top: hostRect0.top, bottom: hostRect0.bottom,
+          clientHeight: host.clientHeight, scrollHeight: host.scrollHeight, scrollTop: host.scrollTop,
+        },
+        slots: { scrollWidth: slotsEl.scrollWidth, clientWidth: slotsEl.clientWidth },
+        tops,
+        minLeft: Math.min(...initial.map(x => x.left)),
+        maxRight: Math.max(...initial.map(x => x.right)),
+        maxBottom: Math.max(...initial.map(x => x.bottom)),
+        visibility,
+      };
+    `);
+    T(`C0-11a ${width}×${height} 长句渲染 14 槽`, longMeasure?.count === 14, JSON.stringify({ count: longMeasure?.count }));
+    T(`C0-11b ${width}×${height} 每个槽滚到后落在 .slots-host 可视区`,
+      longMeasure?.visibility?.length === 14 && longMeasure.visibility.every(v => v.visible),
+      JSON.stringify({
+        host: longMeasure?.host,
+        minLeft: longMeasure?.minLeft,
+        maxRight: longMeasure?.maxRight,
+        maxBottom: longMeasure?.maxBottom,
+        invisible: longMeasure?.visibility?.filter(v => !v.visible).length ?? 14,
+      }));
+    T(`C0-11c ${width}×${height} .slots 无横向溢出`,
+      !!longMeasure && longMeasure.slots.scrollWidth <= longMeasure.slots.clientWidth + 1,
+      JSON.stringify(longMeasure?.slots));
+    T(`C0-11d ${width}×${height} 长句至少两行`, longMeasure?.tops?.length >= 2, JSON.stringify(longMeasure?.tops));
+  }
+  await clearViewport();
+  await setViewport(1180, 820);
+
+  // ---------- C1 + D：整句键盘与内联判定 ----------
+  section('C1 整句键盘');
+  await reloadNav('#/dictation/e2e-media-active/e2e-media-active:3', 1800);
+  const typingDom = await query(`
+    return {
+      thumb: !!document.querySelector('.thumb-zone'),
+      state: document.querySelector('main.dict-page')?.dataset.state,
+      typingBar: getComputedStyle(document.querySelector('.shortcuts--typing')).display,
+      checkedBar: getComputedStyle(document.querySelector('.shortcuts--checked')).display,
+    };
+  `);
+  T('C1-1 无 .thumb-zone / 拇指三钮', !typingDom?.thumb && !(await query(`return !!document.querySelector('[data-act="check"],[data-act="rewrite"],[data-act="next-seg"]')`)), JSON.stringify(typingDom));
+  T('C1-2 打字态键位提示条可见', typingDom?.state === 'typing' && typingDom.typingBar !== 'none' && typingDom.checkedBar === 'none', JSON.stringify(typingDom));
+  await shot('C1-typing');
+  await focusInput();
+  await typeText('The cat');
+  await sleep(180);
+  await ENTER();
+  await sleep(350);
+  const check1 = await query(`
+    const banner = document.querySelector('[data-ref="result-banner"]');
+    return {
+      state: document.querySelector('main.dict-page')?.dataset.state,
+      bannerHidden: banner?.hidden, bannerText: banner?.textContent?.replace(/\\s+/g, ' ').trim(),
+      undoHidden: document.querySelector('[data-act="undo-judge"]')?.hidden,
+      typingBar: getComputedStyle(document.querySelector('.shortcuts--typing')).display,
+      checkedBar: getComputedStyle(document.querySelector('.shortcuts--checked')).display,
+    };
+  `);
+  T('C1-3 回车 = 判分，页面进入 checking', check1?.state === 'checking', JSON.stringify(check1));
+  T('C1-4 检查态键位提示条切换', check1?.typingBar === 'none' && check1?.checkedBar !== 'none', JSON.stringify(check1));
+  await shot('C1-checking');
+  const beforeUndoJudge = await query(`
+    const banner = document.querySelector('[data-ref="result-banner"]');
+    return { state: document.querySelector('main.dict-page')?.dataset.state, bannerHidden: banner?.hidden };
+  `);
+  await query(`document.querySelector('[data-act="undo-judge"]')?.click()`);
+  await sleep(350);
+  const undoClicked = await query(`
+    return {
+      state: document.querySelector('main.dict-page')?.dataset.state,
+      value: document.querySelector('.slot-input-field')?.value,
+      cur: document.querySelector('.slot-cur')?.dataset.cur,
+      bannerHidden: document.querySelector('[data-ref="result-banner"]')?.hidden,
+    };
+  `);
+  T('D1 撤销判定入口恢复判分前内容', undoClicked?.state === 'typing' && undoClicked.value === 'The cat' && undoClicked.cur === '0' && undoClicked.bannerHidden === true, JSON.stringify({ before: beforeUndoJudge, after: undoClicked }));
+  await ENTER();
+  await sleep(350);
+  await BACKSPACE();
+  await sleep(350);
+  const restoreState = await query(`
+    const cur = document.querySelector('.slot-cur');
+    return {
+      state: document.querySelector('main.dict-page')?.dataset.state,
+      value: document.querySelector('.slot-input-field')?.value,
+      cur: cur?.dataset.cur, typing: cur?.querySelector('.typing')?.textContent,
+      bad: !!cur?.classList.contains('slot-bad'),
+    };
+  `);
+  T('C1-5 检查态退格回打字态并定位首错词', restoreState?.state === 'typing' && restoreState.value === 'cat' && restoreState.cur === '1' && restoreState.typing === 'cat' && !!restoreState.bad, JSON.stringify(restoreState));
+  await ENTER();
+  await sleep(350);
+  const undoVisible = await query(`return document.querySelector('[data-act="undo-judge"]')?.hidden === false`);
+  await sleep(5300);
+  const undoAfterFive = await query(`return document.querySelector('[data-act="undo-judge"]')?.hidden`);
+  T('D2 撤销入口 5 秒后消失', undoVisible === true && undoAfterFive === true, `before=${undoVisible} after=${undoAfterFive}`);
+  await reloadNav('#/dictation/e2e-media-active/e2e-media-active:3', 1800);
+  await focusInput();
+  await typeText('Time');
+  await sleep(180);
+  await SPACE();
+  await sleep(300);
+  await query(`document.querySelector('.slots > .slot[data-act="slot-rewrite"]')?.click()`);
+  await sleep(300);
+  const rewrite = await query(`
+    const cur = document.querySelector('.slot-cur');
+    return { cur: cur?.dataset.cur, value: document.querySelector('.slot-input-field')?.value, typing: cur?.querySelector('.typing')?.textContent };
+  `);
+  T('C1-7 点已填槽回改并同步 input.value', rewrite?.cur === '0' && rewrite.value === 'time' && rewrite.typing === 'time', JSON.stringify(rewrite));
+  await typeText('Time');
+  await sleep(150);
+  await SPACE();
+  await sleep(250);
+
+  await reloadNav('#/dictation/e2e-media-active/e2e-media-active:3', 1800);
+  await focusInput();
+  const stageRect = await rect('.video-stage');
+  if (stageRect) {
+    const cx = Math.round(stageRect.left + stageRect.width / 2);
+    const cy = Math.round(stageRect.top + stageRect.height / 2);
+    await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: cx, y: cy, button: 'left', clickCount: 1 });
+    await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: cx, y: cy, button: 'left', clickCount: 1 });
+    await sleep(350);
+  }
+  const afterStageClick = await query(`
+    const active = document.activeElement;
+    const input = document.querySelector('.slot-input-field');
+    const root = document.querySelector('.slot-input');
+    return {
+      activeClass: active?.className ?? active?.tagName,
+      stillInput: active === input || !!root?.contains(active),
+      value: input?.value,
+    };
+  `);
+  await typeText('x');
+  await sleep(250);
+  const afterStageType = await query(`
+    const input = document.querySelector('.slot-input-field');
+    return { value: input?.value, typing: document.querySelector('.slot-cur .typing')?.textContent };
+  `);
+  T('C1-9 点视频画面不夺焦，随后输入仍进缓冲',
+    afterStageClick?.stillInput === true && afterStageType?.value === 'x' && afterStageType?.typing === 'x',
+    JSON.stringify({ afterStageClick, afterStageType }));
+
+  section('D 内联判定');
+  await reloadNav('#/dictation/e2e-media-active/e2e-media-active:3', 1800);
+  await focusInput();
+  await typeText('The');
+  await sleep(180);
+  await SPACE();
+  await sleep(250);
+  await typeText('catt');
+  await sleep(180);
+  await SPACE();
+  await sleep(250);
+  await typeText('brown');
+  await sleep(150);
+  await SPACE();
+  await sleep(250);
+  await typeText('fox');
+  await sleep(150);
+  await SPACE();
+  await sleep(250);
+  await typeText('jumps');
+  await sleep(150);
+  await SPACE();
+  await sleep(350);
+  await ENTER();
+  await sleep(350);
+  const failedBanner = await query(`
+    const banner = document.querySelector('[data-ref="result-banner"]');
+    return { state: document.querySelector('main.dict-page')?.dataset.state, hidden: banner?.hidden, cls: banner?.className, text: banner?.textContent?.replace(/\\s+/g, ' ').trim(), undo: document.querySelector('[data-act="undo-judge"]')?.hidden };
+  `);
+  const attemptsBeforeNext = (await readRows('attempts')).filter(r => r.segmentId === 'e2e-media-active:3').length;
+  const progBefore = await query(`
+    const bar = document.querySelector('#bar-slot');
+    return { done: bar?.querySelector('[data-ref="bar-done"]')?.textContent, width: document.querySelector('[data-ref="prog"]')?.style?.width };
+  `);
+  T('D3 判分不落库：检查态 attempts 行数不变', failedBanner?.state === 'checking' && attemptsBeforeNext === 0, `attempts=${attemptsBeforeNext} state=${JSON.stringify(failedBanner)}`);
+  T('D4 判分前进度仍 3/5', progBefore?.done === '3' && progBefore?.width === '60%', JSON.stringify(progBefore));
+  await ENTER();
+  await sleep(900);
+  const afterNext = await query(`
+    return {
+      hash: location.hash, segNo: document.querySelector('[data-ref="seg-no"]')?.textContent,
+      bannerHidden: document.querySelector('[data-ref="result-banner"]')?.hidden,
+      done: document.querySelector('#bar-slot [data-ref="bar-done"]')?.textContent,
+      width: document.querySelector('[data-ref="prog"]')?.style?.width,
+    };
+  `);
+  T('C1-6 检查态回车 = 下一句，横幅清空', afterNext?.segNo === '5' && afterNext.bannerHidden === true, JSON.stringify(afterNext));
+  T('D5 下一句落库后进度同步 4/5', afterNext?.done === '4' && afterNext?.width === '80%', JSON.stringify(afterNext));
+  const seg3Rows = (await readRows('attempts')).filter(r => r.segmentId === 'e2e-media-active:3');
+  const seg3 = (await readRows('segments')).find(r => r.id === 'e2e-media-active:3');
+  T('D6 下一句后 attempts +1 且 outcome 更新', seg3Rows.length === 1 && seg3?.outcome === 'failed' && seg3Rows[0]?.outcome === 'failed', JSON.stringify({ rows: seg3Rows.length, outcome: seg3?.outcome }));
+  await focusInput();
+  await typeText('Time flies.');
+  await sleep(180);
+  await ENTER();
+  await sleep(350);
+  const passBanner = await query(`
+    const banner = document.querySelector('[data-ref="result-banner"]');
+    return { hidden: banner?.hidden, cls: banner?.className, text: banner?.textContent?.replace(/\\s+/g, ' ').trim(), undo: document.querySelector('[data-act="undo-judge"]')?.hidden };
+  `);
+  T('D7 通过横幅带对/错/漏计数', passBanner?.hidden === false && /通过/.test(passBanner.text) && /对 2/.test(passBanner.text) && /错 0/.test(passBanner.text) && /漏 0/.test(passBanner.text), JSON.stringify(passBanner));
+  const attemptsSeg4Before = (await readRows('attempts')).filter(r => r.segmentId === 'e2e-media-active:4').length;
+  T('D8 通过判分仍未落库', attemptsSeg4Before === 0, `attempts=${attemptsSeg4Before}`);
+  await query(`document.querySelector('[data-act="undo-judge"]')?.click()`);
+  await sleep(250);
+  const passUndo = await query(`
+    return { state: document.querySelector('main.dict-page')?.dataset.state, value: document.querySelector('.slot-input-field')?.value };
+  `);
+  T('D9 通过判定也可撤销回打字态', passUndo?.state === 'typing' && passUndo.value === 'Time flies.', JSON.stringify(passUndo));
+  await reloadNav('#/dictation/e2e-media-active/e2e-media-active:4', 1800);
+  await focusInput();
+  await typeText('Time flies.');
+  await sleep(180);
+  await ENTER();
+  await sleep(350);
+  let passReady = await query(`
+    return { state: document.querySelector('main.dict-page')?.dataset.state, focused: document.activeElement?.className, banner: !document.querySelector('[data-ref="result-banner"]')?.hidden };
+  `);
+  if (passReady?.state !== 'checking') {
+    await focusInput();
+    await ENTER();
+    await sleep(350);
+    passReady = await query(`
+      return { state: document.querySelector('main.dict-page')?.dataset.state, focused: document.activeElement?.className, banner: !document.querySelector('[data-ref="result-banner"]')?.hidden };
+    `);
+  }
+  T('D10a 通过判分进入检查态', passReady?.state === 'checking', JSON.stringify(passReady));
+  await focusInput();
+  await ENTER();
+  await sleep(1200);
+  const finalHash = await evl('location.hash');
+  const seg4Rows = (await readRows('attempts')).filter(r => r.segmentId === 'e2e-media-active:4');
+  const seg4 = (await readRows('segments')).find(r => r.id === 'e2e-media-active:4');
+  T('D10 最后一句下一句后落库并转复盘', finalHash === '#/review/e2e-media-active' && seg4Rows.length === 1 && seg4?.outcome === 'first-pass', JSON.stringify({ hash: finalHash, rows: seg4Rows.length, outcome: seg4?.outcome }));
+
+  section('C1 整句键盘');
+  await reloadNav('#/dictation/e2e-media-long/e2e-media-long:0', 1800);
+  await focusInput();
+  await typeText('The');
+  await sleep(180);
+  await ENTER();
+  await sleep(350);
+  const beforeSpaceNext = await query(`
+    return {
+      state: document.querySelector('main.dict-page')?.dataset.state,
+      segNo: document.querySelector('[data-ref="seg-no"]')?.textContent,
+      bannerHidden: document.querySelector('[data-ref="result-banner"]')?.hidden,
+    };
+  `);
+  await SPACE();
+  await sleep(900);
+  const afterSpaceNext = await query(`
+    return {
+      state: document.querySelector('main.dict-page')?.dataset.state,
+      segNo: document.querySelector('[data-ref="seg-no"]')?.textContent,
+      bannerHidden: document.querySelector('[data-ref="result-banner"]')?.hidden,
+    };
+  `);
+  T('C1-10 检查态空格 = 下一句',
+    beforeSpaceNext?.state === 'checking' && afterSpaceNext?.segNo === '2' && afterSpaceNext?.bannerHidden === true,
+    JSON.stringify({ before: beforeSpaceNext, after: afterSpaceNext }));
+
+  // ---------- I′ 遮挡区两入口 ----------
+  section('I′ 遮挡区');
+  await reloadNav('#/dictation/e2e-media-active/e2e-media-active:0', 1800);
+  await query(`document.querySelector('[data-control="mask"]')?.click()`);
+  await sleep(600);
+  const dictationMask = await queryAsync(`
+    const btn = document.querySelector('[data-control="mask"]');
+    btn?.click();
+    await new Promise(r => setTimeout(r, 700));
+    const dialog = document.querySelector('.mask-dialog[role="dialog"]');
+    return { btn: !!btn, dialog: !!dialog, bodyHas: !!document.body.querySelector('.mask-dialog'), role: dialog?.getAttribute('role') };
+  `);
+  T('I′-1 听写控制条打开同一遮挡弹窗', dictationMask?.dialog === true, JSON.stringify(dictationMask));
+  await shot('I-prime-mask-dictation');
+  await query(`document.querySelector('[data-mask="cancel"]')?.click()`);
+  await sleep(500);
+  await nav('#/home', 1200);
+  const cardMask = await queryAsync(`
+    const btn = document.querySelector('article.course[data-media-id="e2e-media-active"] [data-act="mask"]');
+    btn?.click();
+    await new Promise(r => setTimeout(r, 900));
+    const dialog = document.querySelector('.mask-dialog[role="dialog"]');
+    return { btn: !!btn, dialog: !!dialog, role: dialog?.getAttribute('role'), editor: !!document.querySelector('.mask-dialog .mask-editor') };
+  `);
+  const editorReady = await query(`
+    const editor = document.querySelector('.mask-dialog .mask-editor');
+    const save = document.querySelector('.mask-dialog [data-mask="save"]');
+    const video = document.querySelector('.mask-dialog video');
+    return { ready: !!editor, saveDisabled: save?.disabled, vw: video?.videoWidth ?? 0 };
+  `);
+  T('I′-2 素材卡入口打开同一弹窗且编辑器就绪', cardMask?.dialog === true && editorReady?.ready === true && editorReady.saveDisabled === false && editorReady.vw > 0, JSON.stringify({ cardMask, editorReady }));
+  if (editorReady?.ready && editorReady.saveDisabled === false) {
+    const stageRect = await rect('.mask-dialog .mask-editor');
+    const cx = Math.round(stageRect.left + stageRect.width / 2);
+    const cy = Math.round(stageRect.top + stageRect.height / 2);
+    await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: cx, y: cy, button: 'left', clickCount: 1 });
+    await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: cx, y: cy, button: 'left', clickCount: 1 });
+    await sleep(200);
+    await query(`document.querySelector('.mask-dialog [data-mask="save"]')?.click()`);
+    await sleep(900);
+    T('I′-3 保存后 media.maskRect 落库', await query(`return !!document.querySelector('.undo-toast')`) && ((await readRows('media')).find(r => r.id === 'e2e-media-active')?.maskRect ?? null) !== null);
+    await reloadNav('#/dictation/e2e-media-active/e2e-media-active:0', 1800);
+    T('I′-4 听写页遮挡层出现', await query(`return document.querySelector('.mask-region')?.style?.display`) === 'block', await query(`return document.querySelector('.mask-region')?.style?.display`));
+    await query(`document.querySelector('[data-control="mask"]')?.click()`);
+    await sleep(600);
+    await query(`document.querySelector('.mask-dialog [data-mask="clear"]')?.click()`);
+    await sleep(900);
+    T('I′-5 清除后不再遮挡', ((await readRows('media')).find(r => r.id === 'e2e-media-active')?.maskRect ?? null) === null && await query(`return document.querySelector('.mask-region')?.style?.display`) === 'none');
+  }
+
+  // ---------- E 复盘 ----------
+  section('E 复盘');
+  await reloadNav('#/review/e2e-media-active', 1800);
+  const review0 = await query(`
+    return {
+      first: document.querySelector('.t-first')?.style?.width,
+      rewritten: document.querySelector('.t-rewritten')?.style?.width,
+      failed: document.querySelector('.t-failed')?.style?.width,
+      tiers: [...document.querySelectorAll('.tier')].map(x => x.textContent.replace(/\\s+/g, ' ').trim()),
+      wordRows: [...document.querySelectorAll('.word-row')].map(a => ({ word: a.querySelector('.word')?.textContent, href: a.getAttribute('href'), segId: a.dataset.segId })),
+      retryRows: [...document.querySelectorAll('.retry-row')].map(r => ({ segId: r.querySelector('input')?.dataset.segId, checked: r.querySelector('input')?.checked })),
+      selected: document.querySelector('[data-ref="retry-selected"]')?.textContent?.replace(/\\s+/g, ' ').trim(),
+    };
+  `);
+  T('E1 三档堆叠条占比正确', review0?.first === '40%' && review0?.rewritten === '20%' && review0?.failed === '40%', JSON.stringify(review0));
+  T('E2 三档计数 2/1/2', /一次过.*2/.test(review0?.tiers?.join(' ') ?? '') && /重写后过.*1/.test(review0?.tiers?.join(' ') ?? '') && /未通过.*2/.test(review0?.tiers?.join(' ') ?? ''), JSON.stringify(review0?.tiers));
+  const brownRow = review0?.wordRows?.find(r => r.word === 'brown');
+  T('E3 错词整行跳回出处句', brownRow?.href === '#/dictation/e2e-media-active/e2e-media-active%3A1' && brownRow.segId === 'e2e-media-active:1', JSON.stringify(brownRow));
+  T('E4 重练列表含三个候选且默认全选', review0?.retryRows?.length === 3 && review0.retryRows.every(r => r.checked) && review0.selected === '重练选中（3）', JSON.stringify(review0?.retryRows));
+  await shot('E-review');
+  await query(`document.querySelector('.retry-row input[data-seg-id="e2e-media-active:1"]').checked = false`);
+  await query(`document.querySelector('.retry-row input[data-seg-id="e2e-media-active:1"]').dispatchEvent(new Event('change', { bubbles: true }))`);
+  await query(`document.querySelector('.retry-row input[data-seg-id="e2e-media-active:3"]').checked = false`);
+  await query(`document.querySelector('.retry-row input[data-seg-id="e2e-media-active:3"]').dispatchEvent(new Event('change', { bubbles: true }))`);
+  await query(`
+    const input = document.querySelector('.retry-row input[data-seg-id="e2e-media-active:4"]');
+    if (input) { input.checked = false; input.dispatchEvent(new Event('change', { bubbles: true })); }
+  `);
+  await sleep(250);
+  const selectedOnly = await query(`return document.querySelector('[data-ref="retry-selected"]')?.textContent?.replace(/\\s+/g, ' ').trim()`);
+  T('E5 勾选列表可只保留选中句', selectedOnly === '重练选中（1）', selectedOnly);
+  await query(`document.querySelector('[data-ref="retry-selected"]')?.click()`);
+  await sleep(1100);
+  const seg1AfterRetry = (await readRows('segments')).find(r => r.id === 'e2e-media-active:1');
+  const seg2AfterRetry = (await readRows('segments')).find(r => r.id === 'e2e-media-active:2');
+  const attemptsSeg1 = (await readRows('attempts')).filter(r => r.segmentId === 'e2e-media-active:1');
+  const attemptsSeg2 = (await readRows('attempts')).filter(r => r.segmentId === 'e2e-media-active:2');
+  T('E6 重练只重置选中句', seg1AfterRetry?.outcome === 'rewritten-pass' && attemptsSeg1.length === 2 && seg2AfterRetry?.outcome === null && attemptsSeg2.length === 0,
+    JSON.stringify({ seg1: seg1AfterRetry?.outcome, seg1Attempts: attemptsSeg1.length, seg2: seg2AfterRetry?.outcome, seg2Attempts: attemptsSeg2.length }));
+  const continueChip = await query(`
+    const a = document.querySelector('#bar-slot a[href^="#/dictation/"]');
+    return { href: a?.getAttribute('href'), text: a?.textContent?.replace(/\\s+/g, ' ').trim() };
+  `);
+  T('E7 继续听写 · 剩 1 句', continueChip?.href === '#/dictation/e2e-media-active' && /继续听写 · 剩 1 句/.test(continueChip.text), JSON.stringify(continueChip));
+  T('E8 危险区清除按钮存在', await query(`return !!document.querySelector('[data-danger="clear-scores"]')`) === true);
+  const countsBeforeClear = await dbCounts();
+  await query(`document.querySelector('[data-danger="clear-scores"]')?.click()`);
+  await sleep(250);
+  const armed = await query(`
+    const b = document.querySelector('[data-danger="clear-scores"]');
+    return { armed: b?.classList.contains('armed') ?? false, text: b?.textContent ?? '' };
+  `);
+  const countsAfterFirst = await dbCounts();
+  T('E9 清成绩首次点击只变红不执行', armed.armed === true && /确认清除/.test(armed.text) && JSON.stringify(countsAfterFirst) === JSON.stringify(countsBeforeClear), JSON.stringify({ armed, before: countsBeforeClear, after: countsAfterFirst }));
+  await query(`document.querySelector('[data-danger="clear-scores"]')?.click()`);
+  await sleep(1200);
+  const allSegments = await readRows('segments');
+  const activeSegments = allSegments.filter(r => r.setId === 'e2e-media-active');
+  const activeAttempts = (await readRows('attempts')).filter(r => r.segmentId.startsWith('e2e-media-active:'));
+  T('E10 二次点击清除全部成绩', activeSegments.length === 5 && activeSegments.every(r => r.outcome === null) && activeAttempts.length === 0, JSON.stringify({ outcomes: activeSegments.map(r => r.outcome), attempts: activeAttempts.length }));
+  await shot('E-review-after-clear');
+
+  // ---------- G 设置 ----------
+  section('G 设置');
+  await query(`document.getElementById('settings-btn')?.click()`);
+  await sleep(500);
+  const settingsDom = await query(`
+    const panel = document.querySelector('.settings-panel');
+    return {
+      open: !!panel, role: panel?.getAttribute('role'), activeIn: panel?.contains(document.activeElement),
+      loop: [...panel.querySelectorAll('[data-set-key="loopTimes"]')].map(b => b.dataset.setVal),
+      gaps: [...panel.querySelectorAll('[data-set-key="loopGapMs"]')].map(b => b.dataset.setVal),
+      rates: [...panel.querySelectorAll('[data-set-key="rate"]')].map(b => b.dataset.setVal),
+      rules: [...panel.querySelectorAll('[data-set-key^="normRules."]')].length,
+      hasMode: /听写模式|defaultMode/.test(panel.textContent ?? ''),
+      text: panel.textContent?.slice(0, 120),
+    };
+  `);
+  T('G1 齿轮打开 role=dialog', settingsDom?.open === true && settingsDom.role === 'dialog', JSON.stringify(settingsDom));
+  T('G2 播放档位完整：1/2/3/5/∞、300/600/1000/1500、0.75/1/1.25',
+    settingsDom?.loop?.join(',') === '1,2,3,5,0' && settingsDom?.gaps?.join(',') === '300,600,1000,1500' && settingsDom?.rates?.join(',') === '0.75,1.00,1.25', JSON.stringify(settingsDom));
+  T('G3 判定组四规则开关且无听写模式项', settingsDom?.rules === 4 && settingsDom?.hasMode === false, JSON.stringify({ rules: settingsDom?.rules, hasMode: settingsDom?.hasMode }));
+  const settingsHighlight = await query(`
+    const panel = document.querySelector('.settings-panel');
+    return ['loopTimes', 'loopGapMs', 'rate'].map(key => {
+      const buttons = [...panel.querySelectorAll('[data-set-key="' + key + '"]')];
+      return {
+        key,
+        onChecked: buttons.filter(b => b.classList.contains('on') && b.getAttribute('aria-checked') === 'true').length,
+        checked: buttons.filter(b => b.getAttribute('aria-checked') === 'true').length,
+      };
+    });
+  `);
+  T('G9 设置面板打开即高亮：三组各恰 1 个 on 且 aria-checked=true',
+    settingsHighlight?.length === 3 && settingsHighlight.every(g => g.onChecked === 1 && g.checked === 1),
+    JSON.stringify(settingsHighlight));
+  await shot('G-settings');
+  const focusPath = [];
+  for (let i = 0; i < 8; i++) {
+    await TAB();
+    await sleep(60);
+    focusPath.push(await query(`return document.querySelector('.settings-panel').contains(document.activeElement)`));
+  }
+  T('G4 Tab 焦点陷阱不出弹层', focusPath.length === 8 && focusPath.every(Boolean), focusPath.join(','));
+  await query(`document.querySelector('[data-set-key="strictNorm"]')?.click()`);
+  await sleep(250);
+  const strictState = await query(`
+    return {
+      strict: document.querySelector('[data-set-key="strictNorm"]')?.getAttribute('aria-checked'),
+      disabledRules: [...document.querySelectorAll('[data-set-key^="normRules."]')].filter(b => b.disabled).length,
+    };
+  `);
+  T('G5 严格模式开启后四开关 disabled', strictState?.strict === 'true' && strictState.disabledRules === 4, JSON.stringify(strictState));
+  const strictRows = await readRows('settings');
+  T('G6 改动即存 settings.strictNorm', strictRows.some(r => r.key === 'strictNorm' && r.value === true), JSON.stringify(strictRows.find(r => r.key === 'strictNorm')));
+  await query(`document.querySelector('[data-set-key="strictNorm"]')?.click()`);
+  await sleep(250);
+  await query(`document.querySelector('[data-set-key="autoJudge"]')?.click()`);
+  await sleep(250);
+  const autoRows = await readRows('settings');
+  T('G7 填满自动判分开关改动即存', autoRows.some(r => r.key === 'autoJudge' && r.value === true), JSON.stringify(autoRows.find(r => r.key === 'autoJudge')));
+  await ESC();
+  await sleep(350);
+  const afterEsc = await query(`
+    return {
+      open: !!document.querySelector('.settings-panel.open'),
+      expanded: document.getElementById('settings-btn')?.getAttribute('aria-expanded'),
+      activeGear: document.activeElement === document.getElementById('settings-btn'),
+      activeTag: document.activeElement?.tagName,
+    };
+  `);
+  T('G8 Esc 关闭并还原焦点到齿轮', afterEsc?.open === false && afterEsc.expanded === 'false' && afterEsc.activeGear === true, JSON.stringify(afterEsc));
+
+  // ---------- I Console + 批 2 冒烟 ----------
+  section('I Console');
+  await nav('#/import', 1000);
+  T('I1 #/import 可加载无异常', await evl('document.title') === 'DictBee · 新建课程', await evl('document.title'));
+  await nav('#/sentences/e2e-media-pending', 1000);
+  T('I2 #/sentences/:setId 可加载无异常', await evl('document.title') === 'DictBee · 句单核对', await evl('document.title'));
+  await shot('I-import-smoke');
+  T('I3 全程无 JS 异常', jsExceptions.length === 0 && jsLogErrors.length === 0, [...jsExceptions, ...jsLogErrors].join(' | ').slice(0, 240));
+
+  // ---------- H 持久化 ----------
+  section('H 持久化');
+  const beforeReloadCounts = await dbCounts();
+  await nav('#/home', 1200);
+  const beforeCards = await query(`
+    return [...document.querySelectorAll('article.course')].map(c => c.dataset.mediaId).sort();
+  `);
+  await nav('#/home', 700);
+  await reloadNav('#/home', 1600);
+  const afterReloadCounts = await dbCounts();
+  const afterCards = await query(`
+    return [...document.querySelectorAll('article.course')].map(c => c.dataset.mediaId).sort();
+  `);
+  T('H1 刷新后素材卡仍在', JSON.stringify(beforeCards) === JSON.stringify(afterCards) && afterCards.length === 4, JSON.stringify({ before: beforeCards, after: afterCards }));
+  T('H2 刷新后 segments / attempts / settings 行数不变', JSON.stringify(beforeReloadCounts) === JSON.stringify(afterReloadCounts), JSON.stringify({ before: beforeReloadCounts, after: afterReloadCounts }));
+  await shot('H-home');
+
+  const passed = results.filter(r => r.ok).length;
+  const failed = results.filter(r => !r.ok);
+  const groups = [...groupCounts.entries()].map(([group, count]) => `${group}:${count}`).join(' ');
+  console.log('\n════════ E2E summary ════════');
+  console.log(`Ran ${results.length} cases · ${passed} passed · ${failed.length} failed · groups ${groups} · ${((Date.now() - startedAtMs) / 1000).toFixed(1)}s`);
+  if (failed.length) {
+    console.log('\nFailed cases:');
+    failed.forEach(r => console.log(`❌ [${r.group}] ${r.name}\n   detail: ${r.detail}`));
+  }
+  if (networkErrors.length) console.log(`Network/console noise (not asserted): ${networkErrors.slice(0, 5).join(' | ')}`);
+} catch (err) {
+  console.error('\nFATAL E2E ERROR');
+  console.error(err?.stack ?? err);
+  if (jsExceptions.length) console.error('JS exceptions:', jsExceptions.join(' | '));
+  process.exitCode = 1;
+} finally {
+  try { ws.close(); } catch { /* already closed */ }
+  proc.kill('SIGTERM');
 }
 
-// ═══════════════════════════════════════════════════
-await section('A · 应用启动与路由');
-await nav('/',2000);
-T('A1 #view 容器存在', !!(await evl('document.getElementById("view")')));
-T('A2 title 含 DictBee', /DictBee/.test(await evl('document.title')), await evl('document.title'));
-for(const [hash,title] of [['#/home','素材库'],['#/import','新建课程']]){
-  await nav(hash,800);
-  T(`A3 路由 ${hash} → title「${title}」`, (await evl('document.title'))===`DictBee · ${title}`, await evl('document.title'));
-}
-await nav('/#/nonexistent',800);
-T('A4 未知路由回退 home', (await evl('location.hash'))==='#/home');
-
-// ═══════════════════════════════════════════════════
-await section('B · 种子 + 素材库');
-const seedResult = await seed();
-T('B1 种子课程写入 IndexedDB', seedResult==='e2e-media-1', seedResult);
-await nav('#/home',1500); // 从种子后的 origin 导航 → home 重新 loadCards
-const cardText=await evl('document.querySelector(".home-shell")?.textContent??""');
-T('B2 home 卡片显示「e2e-test」（文件名去扩展）', /e2e-test/.test(cardText), cardText.slice(0,60));
-T('B3 home 卡片显示「待核对」', /待核对/.test(cardText));
-await shot('B-home');
-
-// ═══════════════════════════════════════════════════
-await section('C0 · 听写 · 槽位零重排（整句模式 · iPad 竖屏 768×1024 视口）');
-// 用户口径：「每个词的 input 框固定，但不能出现滚动条，如果输入超出宽度，隐藏左侧即可」→ 打字期间整行槽位零重排。
-// 整句（free-text）模式输入不自动交词、缓冲可远超槽宽，最贴近用户实际漂移场景（旧实现本用例实测：
-// 首槽左缘 330.5→301.4 漂移 29px、槽宽 30→88px 随打字撑宽；总管另测 55→31→67 + 第 7 字行换行）。
-// 视口用设备度量覆盖模拟 iPad 竖屏，用例结束即清除；
-// 本组不交卷不落 attempts，不动 C 组（cloze）的前置状态。
-await send('Emulation.setDeviceMetricsOverride',{width:768,height:1024,deviceScaleFactor:2,mobile:true});
-const putSetting=(key,value)=>evl(`(async()=>{
-      const open=()=>new Promise((res,rej)=>{const r=indexedDB.open('dictbee',1);r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});
-      const db=await open();
-      await new Promise((res,rej)=>{const t=db.transaction(['settings'],'readwrite');t.objectStore('settings').put({key:${JSON.stringify(key)},value:${JSON.stringify(value)}});t.oncomplete=res;t.onerror=()=>rej(t.error)});
-      db.close();return 'ok';
-    })()`);
-T('C0-1 切整句模式（settings.defaultMode=free-text 直写 IDB）', (await putSetting('defaultMode','free-text'))==='ok');
-await nav('#/dictation/e2e-media-1/e2e-media-1:0',2000); // 直达首句（The quick brown fox jumps.）
-const rect=async sel=>evl(`(()=>{const r=document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect();return {left:r.left,width:r.width}})()`);
-const twInfo=()=>evl(`(()=>{const tw=document.querySelector('.slot-cur .tw');if(!tw)return null;const cs=getComputedStyle(tw);
-      const c=document.querySelector('.slot-cur .caret')?.getBoundingClientRect();const t=tw.getBoundingClientRect();
-      return {sw:tw.scrollWidth,cw:tw.clientWidth,sl:tw.scrollLeft,ox:cs.overflowX,ws:cs.whiteSpace,text:tw.textContent,
-        caretRight:c?.right??null,caretLeft:c?.left??null,twLeft:t.left,twRight:t.right}})()`);
-T('C0-2 整句模式就位：首句第 1 槽为当前槽（The，--n:3），打字区在 .tw 裁切层内且初始为空',
-  (await evl(`document.querySelector('.slot-cur')?.getAttribute('data-cur')`))==='0' &&
-  (await evl(`document.querySelector('.slot-cur')?.style.getPropertyValue('--n')`))==='3' &&
-  (await twInfo())?.text==='');
-// 公式探针：在真实 .slots 里造同词长空槽量宽（样式表真算），测完即移除
-const refWidth=async n=>evl(`(()=>{const s=document.createElement('span');s.className='slot slot--w';s.style.setProperty('--n','${n}');
-      document.querySelector('.slots').appendChild(s);const w=s.getBoundingClientRect().width;s.remove();return w})()`);
-const formulaWidth=await refWidth(3);
-const r0=await rect('.slots > :first-child');
-T('C0-3 当前槽宽 = 同词长空槽公式宽（--n:3，±0.5px）：固定宽不随打字内容变', Math.abs(r0.width-formulaWidth)<=0.5, `cur=${r0.width.toFixed(1)} ref=${formulaWidth.toFixed(1)}`);
-// 公式数值契约：width = max(n×0.82em, 1.1em) + 8px（em = 槽字号，.dict-host .slot --fs-24 = 24px）。
-// --n:1 触 1.1em 地板（1.1em > 0.82em），--n:3 走 n×0.82em 线性段：两点一起钉死系数 0.82 / 地板 1.1 / 留白 8px
-// （旧公式 0.62em+8px：--n:3 = 3×0.62×24+8 = 52.6px；新公式 = max(3×0.82×24, 1.1×24)+8 = 67.0px）。
-const fs=await evl(`parseFloat(getComputedStyle(document.querySelector('.slots > :first-child')).fontSize)`);
-const w1=await refWidth(1);
-const expWidth=n=>Math.max(n*0.82*fs,1.1*fs)+8;
-T('C0-3b 公式数值：--n:1 触 1.1em 地板、--n:3 走 n×0.82em 线性段（+8px 留白，±0.5px）',
-  Math.abs(w1-expWidth(1))<=0.5 && Math.abs(formulaWidth-expWidth(3))<=0.5,
-  `fs=${fs} w1=${w1.toFixed(1)}/exp ${expWidth(1).toFixed(1)} w3=${formulaWidth.toFixed(1)}/exp ${expWidth(3).toFixed(1)}`);
-await evl(`document.querySelector('.slot-input').focus()`);
-await sleep(200);
-const word='quicker'; // 7 字母打进 3 字符槽 The
-const lefts=[],widths=[];
-for(const ch of word){
-  await send('Input.insertText',{text:ch}); // 逐字真实输入通道（每次只插 1 字，逐字量首槽位置）
-  await sleep(60);
-  const r=await rect('.slots > :first-child');
-  lefts.push(r.left);widths.push(r.width);
-}
-const drift=Math.max(...lefts)-Math.min(...lefts);
-T(`C0-4 逐字输入「${word}」：首槽左缘全程恒定（漂移 ≤0.5px；旧实现实测漂移 29px）`, drift<=0.5, lefts.map(x=>x.toFixed(1)).join('→'));
-T('C0-5 首槽宽度全程恒定 = 公式宽（±0.5px）', Math.max(...widths)-Math.min(...widths)<=0.5 && Math.abs(widths.at(-1)-formulaWidth)<=0.5, widths.map(x=>x.toFixed(1)).join('→'));
-const tail=await twInfo();
-T('C0-6 超宽输入已滚到尾部：scrollLeft+clientWidth ≈ scrollWidth（±1px），末字母可见', !!tail && tail.sw>tail.cw && Math.abs(tail.sl+tail.cw-tail.sw)<=1, JSON.stringify(tail));
-T('C0-7 无滚动条：.tw overflow-x=hidden + nowrap，槽区无横向溢出', !!tail && tail.ox==='hidden' && tail.ws==='nowrap' &&
-  (await evl(`(()=>{const w=document.querySelector('.slots-wrap');return w.scrollWidth<=w.clientWidth+1})()`)), tail?`${tail.ox}/${tail.ws}`:'no .tw');
-T('C0-8 光标在 .tw 可视区内（贴右缘可见，不被裁掉）', !!tail && tail.caretRight!==null && tail.caretRight<=tail.twRight+1 && tail.caretLeft>=tail.twLeft-1, JSON.stringify(tail&&{caretRight:tail.caretRight,caretLeft:tail.caretLeft,twLeft:tail.twLeft,twRight:tail.twRight}));
-// ---- 槽宽统一留宽 + 居中（用户决策：「宽度留宽、居中展示，整句长度不来回变」）----
-// 宽字母短词不裁切：公式 0.82em/字要盖住 Iowan Old Style 里最宽的 m/w（用户点名 my / mom / bomb）。
-// 探针：在真实 .slots 里造同款当前槽（--n = 词长），按 scrollSlotTail 口径把 .tw 滚到 scrollWidth：
-// 词放得下 → scrollWidth == clientWidth → scrollLeft 仍 0、光标右缘不出 .tw 右缘；放不下 → 左侧被裁（scrollLeft>0）。
-const probeWide=async word=>evl(`(()=>{const s=document.createElement('span');s.className='slot slot-cur';s.style.setProperty('--n','${word.length}');
-      s.innerHTML='<span class="tw"><span class="typing">${word}</span><span class="caret"></span></span><i class="mark">进行中</i>';
-      document.querySelector('.slots').appendChild(s);const tw=s.querySelector('.tw');tw.scrollLeft=tw.scrollWidth;
-      const c=s.querySelector('.caret').getBoundingClientRect(),t=tw.getBoundingClientRect();
-      const out={sl:tw.scrollLeft,sw:tw.scrollWidth,cw:tw.clientWidth,cr:c.right,tr:t.right,w:s.getBoundingClientRect().width};
-      s.remove();return out})()`);
-for(const word of ['my','mom','bomb']){
-  const p=await probeWide(word);
-  T(`C0-8b 宽字母词「${word}」（--n:${word.length}）正确拼写不裁切：.tw scrollLeft=0 且光标右缘 ≤ .tw 右缘`, p.sl===0 && p.cr<=p.tr+0.5, JSON.stringify(p));
-}
-// 整句布局静止：从进入到交词，首槽左缘 / 行数 / .slots 宽全程不变——所有槽态同一公式，
-// 当前打字槽 → 已填中性槽（min-width 兜同一公式）宽度不跳、居中行不再重居中。整页重进拿干净态（旧页 'quicker' 缓冲残留）。
-await reloadNav('#/dictation/e2e-media-1/e2e-media-1:0');
-const layout=()=>evl(`(()=>{const ss=[...document.querySelectorAll('.slots > .slot')];const first=ss[0].getBoundingClientRect();
-      const rows=new Set(ss.map(s=>Math.round(s.getBoundingClientRect().top)));const w=document.querySelector('.slots');
-      return {left:first.left,rows:rows.size,sw:w.scrollWidth,cw:w.clientWidth}})()`);
-await evl(`document.querySelector('.slot-input').focus()`);
-await sleep(200);
-const L0=await layout(); // 进入态：槽 0 当前（空）
-await typeText('mom');await sleep(150); // 真实键入 3 字母进 3 字符槽（宽字母：最贴近裁切边界）
-const L1=await layout(); // 打字中：缓冲在 .tw 内，槽宽不变
-const momTw=await twInfo();
-T('C0-8c 真实键入宽字母词「mom」进 3 字符槽：不裁切（.tw scrollLeft=0、光标右缘 ≤ .tw 右缘）', !!momTw && momTw.sl===0 && momTw.caretRight!==null && momTw.caretRight<=momTw.twRight+0.5, JSON.stringify(momTw));
-const slotInfo=()=>evl(`(()=>{const s=document.querySelector('.slots > :first-child');return {cls:s.className,n:s.style.getPropertyValue('--n'),text:s.textContent,w:s.getBoundingClientRect().width}})()`);
-await SPACE();await sleep(300); // 交词 → 槽 0 变中性已填槽
-const L2=await layout();
-const c0=await slotInfo();
-T('C0-8d 交词后槽 0 = 中性已填槽（带 --n:3），宽度仍 = 公式宽（±0.5px）：当前槽→已填槽宽度不跳', c0.cls==='slot' && c0.n==='3' && c0.text==='mom' && Math.abs(c0.w-formulaWidth)<=0.5, JSON.stringify(c0));
-await typeText('bomb');await sleep(100);await SPACE();await sleep(300); // 槽 1（quick，--n:5）
-await typeText('my');await sleep(100);await SPACE();await sleep(300); // 槽 2（brown，--n:5）
-await SPACE();await sleep(300); // 槽 3（fox）跳过
-const L3=await layout();
-const slotStates=await evl(`[...document.querySelectorAll('.slots > .slot')].map(s=>({cls:s.className,n:s.style.getPropertyValue('--n'),w:+s.getBoundingClientRect().width.toFixed(1)}))`);
-const sameLayout=(a,b)=>Math.abs(a.left-b.left)<=0.5 && a.rows===b.rows && Math.abs(a.sw-b.sw)<=0.5;
-T('C0-8e 交词前后布局静止（3 词 + 1 跳过）：首槽左缘 / 行数 / .slots 宽全程不变', [L1,L2,L3].every(L=>sameLayout(L0,L)),
-  `进入 ${JSON.stringify(L0)} → 打字 ${JSON.stringify(L1)} → 交词 ${JSON.stringify(L2)} → 3词+跳过 ${JSON.stringify(L3)}`);
-const stateChecks=[];
-for(const s of slotStates){const ref=await refWidth(Number(s.n));stateChecks.push({cls:s.cls,n:s.n,w:s.w,ref:+ref.toFixed(1),ok:Math.abs(s.w-ref)<=0.5})}
-// 首句 5 槽：中性已填 ×3（mom/bomb/my）、槽 3 跳过虚线、槽 4（jumps）为当前打字槽——五种态各按自己的 --n 落同一公式
-T('C0-8f 3 词 + 跳过后各槽态（中性已填 ×3 / 跳过虚线 / 当前打字槽）宽度都 = 各自 --n 公式宽（所有槽态同一公式）',
-  stateChecks.length===5 && stateChecks.every(s=>s.ok) && slotStates.slice(0,3).every(s=>s.cls==='slot') &&
-  /slot-miss/.test(slotStates[3].cls) && /slot-cur/.test(slotStates[4].cls), JSON.stringify(stateChecks));
-await shot('C0-slots');
-await send('Emulation.clearDeviceMetricsOverride');
-T('C0-9 设备度量覆盖已清除（视口回到 1180 宽，不影响后续用例）', (await evl('window.innerWidth'))!==768, await evl('window.innerWidth'));
-T('C0-10 恢复 cloze 模式（C 组前置：settings.defaultMode=cloze）', (await putSetting('defaultMode','cloze'))==='ok');
-
-// ═══════════════════════════════════════════════════
-await section('C1 · 听写 · 整句模式无拇指区（三钮已删，操作全走键盘）');
-// 用户口径：整句模式拇指区不再有 检查/重写/下一句 三钮，拇指条整个隐藏、作答卡吃掉这块高度；
-// 逐词（cloze）模式不受影响。本组两种模式各进一次听写页量 .session 网格行高（真实布局守卫），
-// 键盘用例只走 判分→重写（不落 attempts、不前进，不动 C/D 组前置状态）；结束恢复 cloze。
-// 模式切换走 IDB 直写 + 整页重载：与 C0 同一 URL 再 navigate 只换 hash 不重载（LESSONS L8），
-// 必须先 about:blank 再进，否则旧页的输入缓冲/模式状态会带进本组（首跑实测 'quicker' 残留）。
-const gridRows=()=>evl(`(()=>{const s=document.querySelector('.session');if(!s)return null;
-      return getComputedStyle(s).gridTemplateRows.split(' ').map(v=>parseFloat(v))})()`);
-const thumbInfo=()=>evl(`(()=>{const tz=document.querySelector('.thumb-zone');const s=document.querySelector('.session');if(!tz||!s)return null;
-      const vis=getComputedStyle(tz).display!=='none'&&tz.getBoundingClientRect().height>0;
-      const acts=[...tz.querySelectorAll('[data-act]')].map(b=>b.dataset.act);
-      return {vis,noThumb:s.classList.contains('no-thumb'),acts,
-        threeBtn:!!document.querySelector('[data-act=check],[data-act=rewrite],[data-act=next-seg],[data-ref=check-btn],[data-ref=rewrite-btn],[data-ref=next-btn]'),
-        barShown:!document.querySelector('[data-ref=shortcut-bar]')?.hidden}})()`);
-T('C1-1 切整句模式（settings.defaultMode=free-text 直写 IDB）', (await putSetting('defaultMode','free-text'))==='ok');
-await reloadNav('#/dictation/e2e-media-1/e2e-media-1:0');
-const ftInfo=await thumbInfo();
-const ftRows=await gridRows();
-T('C1-2 整句模式：.session 挂 no-thumb、.thumb-zone 不可见、无 检查/重写/下一句 三钮、键位提示条展示',
-  !!ftInfo && ftInfo.noThumb && !ftInfo.vis && !ftInfo.threeBtn && ftInfo.barShown, JSON.stringify(ftInfo));
-T('C1-3 整句模式：.session 两行网格（无拇指区第三行 auto）', Array.isArray(ftRows)&&ftRows.length===2, JSON.stringify(ftRows));
-// 键盘入口（三钮已删）：输入首词 + 回车 = 判分 → 检查态；退格 = 重写 → 回编辑态（真实 CDP 键盘通道）
-await evl(`document.querySelector('.slot-input').focus()`);
-await sleep(200);
-await typeText('The');
-await sleep(150);
-await ENTER();
-await sleep(300);
-const chk=await evl(`(()=>{const i=document.querySelector('.slot-input');return {ro:i.readOnly,label:i.getAttribute('aria-label'),hint:document.querySelector('[data-ref=shortcut-bar]')?.textContent??''}})()`);
-T('C1-4 回车 = 判分：输入框锁定、aria 切到「已检查 · 空格/回车下一句，退格重写」、提示条同口径',
-  chk.ro && /已检查/.test(chk.label) && /下一句/.test(chk.hint) && /重写/.test(chk.hint), JSON.stringify(chk));
-await BACKSPACE();
-await sleep(300);
-const rw=await evl(`(()=>{const i=document.querySelector('.slot-input');return {ro:i.readOnly,label:i.getAttribute('aria-label'),value:i.value}})()`);
-const rwCur=await evl(`document.querySelector('.slot-cur')?.getAttribute('data-cur')`);
-T('C1-5 退格 = 重写：解锁回编辑态、aria 回填空文案、定位首个未过槽（第 2 槽 → data-cur=1）',
-  !rw.ro && !/已检查/.test(rw.label) && rwCur==='1', JSON.stringify({...rw,cur:rwCur}));
-// ---- 整句回退编辑态（真实键盘；用户口径：「退格回上一词 → 上一词真正进入输入缓冲，退格删一字、敲字追加、空格重交」）----
-// 整页重进拿干净态（旧页检查态/缓冲残留）；槽内存的是归一化 token（默认规则小写），退回缓冲的也是它。
-await reloadNav('#/dictation/e2e-media-1/e2e-media-1:0');
-await evl(`document.querySelector('.slot-input').focus()`);
-await sleep(200);
-await typeText('The');await sleep(150);await SPACE();await sleep(300);
-const committed0=await evl(`(()=>{const s=document.querySelector('.slots > :first-child');return {text:s.textContent,cur:document.querySelector('.slot-cur')?.getAttribute('data-cur'),v:document.querySelector('.slot-input').value}})()`);
-T('C1-5b 整句：The + 空格 → 槽 0 已填 the、光标到槽 1、输入缓冲清空', committed0.text==='the'&&committed0.cur==='1'&&committed0.v==='', JSON.stringify(committed0));
-const editState=()=>evl(`(()=>{const i=document.querySelector('.slot-input');const cur=document.querySelector('.slot-cur');return {v:i.value,typing:cur?.querySelector('.typing')?.textContent??null,cur:cur?.getAttribute('data-cur')??null,s:!!cur?.querySelector('s'),bad:/slot-bad/.test(cur?.className??'')}})()`);
-await BACKSPACE();await sleep(300); // 缓冲空 + ⌫ = 回上一词
-const ret=await editState();
-T('C1-5c ⌫ 回上一词 = 回退编辑态：inputEl.value 同步为 the、.typing 显示 the、槽 0 回当前位、无 <s> 删除线/无 slot-bad',
-  ret.v==='the'&&ret.typing==='the'&&ret.cur==='0'&&!ret.s&&!ret.bad, JSON.stringify(ret));
-await BACKSPACE();await sleep(200); // 缓冲非空 → 浏览器默认删一字（组件不拦）→ th
-const del=await editState();
-T('C1-5d ⌫ 删一字：缓冲 th 且 .typing 同步显示 th', del.v==='th'&&del.typing==='th'&&del.cur==='0', JSON.stringify(del));
-await typeText('en');await sleep(200); // 敲字追加 → then
-const app=await editState();
-T('C1-5e 敲字追加：缓冲 then 且 .typing 同步显示 then', app.v==='then'&&app.typing==='then', JSON.stringify(app));
-await SPACE();await sleep(300); // 空格重交
-const resub=await evl(`(()=>{const s=document.querySelector('.slots > :first-child');return {text:s.textContent,cur:document.querySelector('.slot-cur')?.getAttribute('data-cur'),v:document.querySelector('.slot-input').value}})()`);
-T('C1-5f 空格重交：槽 0 文本改为 then、光标回槽 1、缓冲清空', resub.text==='then'&&resub.cur==='1'&&resub.v==='', JSON.stringify(resub));
-// 点已填槽回改同款（真实 click 冒泡到组件的 slots-host 委托）：先填槽 1，再点槽 0 → 旧词进缓冲、槽 1 保留
-await typeText('quick');await sleep(100);await SPACE();await sleep(300);
-await evl(`document.querySelector('.slots > :first-child').click()`);await sleep(300);
-const clicked=await editState();
-T('C1-5g 点已填槽回改：点槽 0 → inputEl.value=then、.typing 显示 then、槽 0 回当前位、无 <s>/slot-bad',
-  clicked.v==='then'&&clicked.typing==='then'&&clicked.cur==='0', JSON.stringify(clicked));
-const kept=await evl(`document.querySelectorAll('.slots > .slot')[1]?.textContent??''`);
-T('C1-5h 点槽回改不动其它已填槽（槽 1 文本 quick 保留）', kept==='quick', JSON.stringify(kept));
-await shot('C1-freetext');
-// 同视口切回逐词模式量行高：整句模式作答带应多吃到原拇指条那一行
-T('C1-6 切回逐词模式量对照（settings.defaultMode=cloze）', (await putSetting('defaultMode','cloze'))==='ok');
-await reloadNav('#/dictation/e2e-media-1/e2e-media-1:0');
-const czInfo=await thumbInfo();
-const czRows=await gridRows();
-const bandFt=ftRows?.[1], bandCz=czRows?.[1], thumbRow=czRows?.[2];
-T('C1-7 作答卡带高度：整句模式 ≥ 逐词模式（吃掉拇指条那一行，±3px）',
-  bandFt>bandCz && Math.abs(bandFt-bandCz-thumbRow)<=3, `整句 ${bandFt?.toFixed(1)} / 逐词 ${bandCz?.toFixed(1)} / 拇指行 ${thumbRow?.toFixed(1)}`);
-T('C1-8 逐词模式对照：.thumb-zone 可见、submit/h2/h3/peek 四钮在、.session 无 no-thumb',
-  !!czInfo && czInfo.vis && !czInfo.noThumb && ['submit','h2','h3','peek'].every(a=>czInfo.acts.includes(a)) && !czInfo.threeBtn, JSON.stringify(czInfo));
-
-// ═══════════════════════════════════════════════════
-await section('C · 听写 · 逐词填空（cloze 强制模式）');
-await nav('#/dictation/e2e-media-1',2000);
-T('C1 听写页 title', /听写/.test(await evl('document.title')), await evl('document.title'));
-T('C2 槽位宿主存在', !!(await evl('document.querySelector("[data-ref=slots-host]")')));
-const slotCount=await evl('document.querySelectorAll(".slot").length');
-T('C3 首句槽位数 = 5', slotCount===5, slotCount);
-T('C4 拇指区 H2/H3/H4/交卷/变速/重播 全存在',
-  !!(await evl('document.querySelector("[data-act=h2]")')) &&
-  !!(await evl('document.querySelector("[data-act=h3]")')) &&
-  !!(await evl('document.querySelector("[data-act=peek]")')) &&
-  !!(await evl('document.querySelector("[data-act=submit]")')) &&
-  !!(await evl('document.querySelector("[data-act=speed]")')) &&
-  !!(await evl('document.querySelector("[data-act=replay]")')));
-T('C5 区域遮挡层存在、全屏遮罩面板已删（无 maskRect = 不遮挡）',
-  !!(await evl('document.querySelector(".mask-region")')) && !(await evl('document.querySelector(".player-card > .mask")')));
-T('C5b 未设置遮挡区 → .mask-region 不显示（display:none，画面不被遮挡）', (await evl(`getComputedStyle(document.querySelector('.mask-region')).display`))==='none');
-const inputEl='.slot-input';
-T('C6 slot-input 存在且非 readOnly', !!(await evl(`document.querySelector("${inputEl}")`)) && !(await evl(`document.querySelector("${inputEl}").readOnly`)));
-const cThumb=await thumbInfo();
-T('C6b 逐词模式拇指区保留：.thumb-zone 可见、四钮在、.session 无 no-thumb（整句改动不波及逐词）',
-  !!cThumb && cThumb.vis && !cThumb.noThumb && ['submit','h2','h3','peek'].every(a=>cThumb.acts.includes(a)), JSON.stringify(cThumb));
-
-// C7: 输入 The + 空格 → slot-ok
-await evl(`document.querySelector("${inputEl}").focus()`);
-await sleep(200);
-await typeText('The');
-await sleep(150);
-await SPACE();
-await sleep(300);
-let classes=await evl('[...document.querySelectorAll(".slot")].map(s=>s.className).join("|")');
-T('C7 输入 The + 空格 → slot-ok', /slot-ok/.test(classes), classes);
-let curIdx=await evl('document.querySelector(".slot-cur")?.getAttribute("data-cur")');
-T('C8 空格后前进到槽 1', curIdx==='1', `cur=${curIdx}`);
-
-// C9: 错词 → slot-bad
-await typeText('wrong');
-await sleep(150);
-await SPACE();
-await sleep(300);
-classes=await evl('[...document.querySelectorAll(".slot")].map(s=>s.className).join("|")');
-T('C9 错词 wrong → slot-bad（当前槽显红）', /slot-cur.*slot-bad|slot-bad.*slot-cur/.test(classes)||/slot-bad/.test(classes), classes);
-curIdx=await evl('document.querySelector(".slot-cur")?.getAttribute("data-cur")');
-T('C10 错词后前进到槽 2', curIdx==='2', `cur=${curIdx}`);
-
-// C11: 空格跳过 → slot-miss
-await SPACE();
-await sleep(300);
-classes=await evl('[...document.querySelectorAll(".slot")].map(s=>s.className).join("|")');
-T('C11 空格跳过 → slot-miss', /slot-miss/.test(classes), classes);
-
-// C12: H2 首字母 → 预填
-const h2Letter=await evl(`(()=>{document.querySelector("[data-act=h2]").click();return document.querySelector("${inputEl}")?.value??""})()`);
-await sleep(300);
-T('C12 H2 首字母 → 输入框预填 1 字母', h2Letter.length===1, `"${h2Letter}"`);
-
-// C13: H3 揭示 → slot-ok + H3 mark
-await evl(`document.querySelector("${inputEl}").value='';document.querySelector("${inputEl}").dispatchEvent(new Event('input',{bubbles:true}))`);
-await sleep(100);
-await evl('document.querySelector("[data-act=h3]").click()');
-await sleep(300);
-classes=await evl('[...document.querySelectorAll(".slot")].map(s=>s.className).join("|")');
-T('C13 H3 揭示 → 槽标记（slot-ok + H3）', /slot-ok/.test(classes), classes);
-const h3Mark=await evl('[...document.querySelectorAll(".slot")].map(s=>s.innerHTML).join("|")');
-T('C14 H3 mark 标签可见', /H3|H2/.test(h3Mark), h3Mark.slice(-50));
-
-// C15: 填满剩余 → 交卷（有错词时二次确认）
-// 当前句答案 "The quick brown fox jumps." 槽：The|quick|brown|fox|jumps
-// 槽0=The✓, 槽1=wrong✗, 槽2=跳过, 槽3=H3揭示✓, 槽4=待填
-await evl(`document.querySelector("${inputEl}")?.focus()`);
-await typeText('jumps');
-await sleep(300); // jumps 5 字 = 槽宽 5 → 自动交词
-await sleep(300);
-// 手动交卷 → 可能有确认条（有错词/跳过）
-await evl('document.querySelector("[data-act=submit]")?.click()');
-await sleep(500);
-// 确认条出现 → 点「仍要交卷」
-const confirmVisible = await evl('!!document.querySelector("[data-act=submit-force]")');
-if (confirmVisible) await evl('document.querySelector("[data-act=submit-force]").click()');
-await sleep(2500);
-const hashAfter=await evl('location.hash');
-T('C15 交卷（含确认条）→ 跳转判定页', /#\/verdict\//.test(hashAfter), hashAfter);
-await shot('C-dictation');
-
-// ═══════════════════════════════════════════════════
-await section('D · 判定页');
-T('D1 判定页 title', /判定/.test(await evl('document.title')), await evl('document.title'));
-const vText=await evl('document.body?.textContent??""');
-T('D2 答案文本可见', /The quick brown fox/.test(vText));
-const vSlots=await evl('document.querySelectorAll(".slot").length');
-T('D3 槽位回顾渲染 ≥5', vSlots>=5, vSlots);
-T('D4 判定横幅（通过/带错/放弃）', /通过|带错|放弃/.test(vText));
-T('D5 「答案有错」入口', !!(await evl('document.querySelector("[data-act=toggle-edit]")')));
-T('D6 重播/继续按钮存在', !!(await evl("!!document.querySelector('[data-act=replay],a[href*=dictation]')"))); // 听写页 next-seg 钮已删（整句改键盘），判定页只认 replay/继续链接
-await shot('D-verdict');
-// D7 下一句
-const nextLink=await evl(`document.querySelector('a[href*="dictation"]')?.getAttribute('href')??''`);
-if(nextLink){ await nav(nextLink,1500); T('D7 下一句导航回听写', /dictation/.test(await evl('location.hash'))); }
-
-// ═══════════════════════════════════════════════════
-await section('E · 复盘页');
-await nav('#/review/e2e-media-1',1500);
-T('E1 复盘 title', /复盘/.test(await evl('document.title')), await evl('document.title'));
-const rvText=await evl('document.body?.textContent??""');
-T('E2 成绩分布可见', /成绩分布/.test(rvText));
-T('E3 一次过率', /一次过率/.test(rvText));
-T('E4 错词本区', /错词本/.test(rvText));
-T('E5 存储状态可见', /存储/.test(rvText));
-await shot('E-review');
-
-// ═══════════════════════════════════════════════════
-await section('F · 句单编辑');
-await nav('#/sentences/e2e-media-1',1500);
-T('F1 句单 title', /句单/.test(await evl('document.title')), await evl('document.title'));
-const senText=await evl('document.body?.textContent??""');
-T('F2 列表含 4 句', /Lazy dogs sleep all day/.test(senText)&&/The quick brown fox/.test(senText)&&/Don't stop believing/.test(senText));
-T('F3 拆句/并句/导出/确认按钮', !!(await evl("!!document.querySelector('[data-act=split],[data-act=merge],[data-act=export],[data-act=confirm],[data-act=confirm-set]')")));
-await shot('F-sentences');
-
-// ═══════════════════════════════════════════════════
-await section('G · 设置');
-await nav('#/home',800);
-await evl('document.getElementById("settings-btn")?.click()');
-await sleep(600);
-T('G1 设置面板打开', !!(await evl("!!document.querySelector('.settings-panel')")));
-const toggles=await evl(`document.querySelectorAll('[class*=toggle],[role=switch],input[type=checkbox]').length`);
-T('G2 开关控件 >0', toggles>0, toggles);
-const modeText=await evl('document.body?.textContent??""');
-T('G3 听写模式选择可见（逐词/整句）', /逐词填空|整句/.test(modeText));
-await shot('G-settings');
-await evl('document.getElementById("settings-btn")?.click()');await sleep(300);
-
-// ═══════════════════════════════════════════════════
-await section('H · 持久化（刷新）');
-await send('Page.navigate',{url:BASE+'/#/home'});await sleep(2500);
-const afterReload=await evl('document.querySelector(".home-shell")?.textContent??""');
-T('H1 刷新后课程卡仍在', /e2e-test/.test(afterReload), afterReload.slice(0,40));
-const dbCheck=await evl(`(async()=>{
-      const open=()=>new Promise((res,rej)=>{const r=indexedDB.open('dictbee',1);r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});
-      const db=await open();
-      const getAll=(store)=>new Promise((res,rej)=>{const t=db.transaction([store],'readonly');const r=t.objectStore(store).getAll();r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});
-      const segs=await getAll('segments');
-      const atts=await getAll('attempts');
-      const setts=await getAll('settings');
-      db.close();
-      return JSON.stringify({segs:segs.length,atts:atts.length,setts:setts.length});
-    })()`);
-T('H2 segments/attempts/settings 持久', JSON.parse(dbCheck).segs===4, dbCheck);
-
-// ═══════════════════════════════════════════════════
-await section('I · 全程 Console');
-const realErrors=consoleErrors.filter(e=>!/favicon|manifest|net::|Autofocus|A form field|storage.*estimate|Blob.*not.*found|video.*error/i.test(e));
-T('I1 无 JS 异常（过滤网络/资源类）', realErrors.length===0, realErrors.slice(0,3).join(' | '));
-
-// ── 汇总 ──
-const pass=results.filter(r=>r.ok).length;
-console.log(`\n${'═'.repeat(50)}`);
-console.log(`  自验收结果：${pass}/${results.length} 通过`);
-console.log(`${'═'.repeat(50)}`);
-results.filter(r=>!r.ok).forEach(r=>console.log(`  ❌ ${r.name}\n     ${r.detail}`));
-ws.close();proc.kill('SIGTERM');
-process.exit(pass===results.length?0:1);
+if (results.length && results.some(r => !r.ok)) process.exitCode = 1;

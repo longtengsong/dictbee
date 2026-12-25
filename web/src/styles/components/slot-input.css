@@ -1,0 +1,172 @@
+/* 整句判分槽位输入。槽宽 / 居中 / 滚尾三条是 CSS 契约（L5）：
+   1. 槽底宽 = max(var(--n) * 0.82em, 1.1em) + 8px；所有槽态同一外框宽度；
+   2. 槽组 safe center + wrap；槽宽固定保证换行/检查态零重排；
+   3. 打字文本放在 overflow:hidden 的 .tw 内，由组件 render 后滚尾。
+   检查态只换墨色，不改 width。 */
+.slot-input {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.slot-input-field {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  left: -8px;
+  opacity: 0;
+  border: 0;
+  padding: 0;
+  pointer-events: none;
+}
+
+.slot-input .slots {
+  display: flex;
+  align-items: flex-end;
+  justify-content: safe center;
+  flex-wrap: wrap;
+  gap: 18px 12px;
+  width: 100%;
+  min-height: 54px;
+  padding: 12px 0 6px;
+  overflow: visible;
+}
+
+.slot-input .slot {
+  position: relative;
+  display: inline-flex;
+  align-items: flex-end;
+  justify-content: center;
+  box-sizing: border-box;
+  width: calc(max(var(--n) * 0.82em, 1.1em) + 8px);
+  min-width: calc(max(var(--n) * 0.82em, 1.1em) + 8px);
+  text-align: center;
+  min-height: 44px;
+  padding: 0 2px 6px;
+  border-bottom: 1.5px solid var(--hairline-3);
+  font-family: var(--font-book);
+  font-size: 28px;
+  line-height: 1.15;
+  letter-spacing: 0.005em;
+  color: var(--ink);
+  white-space: nowrap;
+  font-variant-ligatures: none;
+}
+
+.slot-input .slot--w,
+.slot-input .slot-cur {
+  width: calc(max(var(--n) * 0.82em, 1.1em) + 8px);
+}
+
+.slot-input .slot[data-act="slot-rewrite"] {
+  cursor: pointer;
+}
+.slot-input .slot[data-act="slot-rewrite"]:hover {
+  background: color-mix(in srgb, var(--sheet-3) 70%, transparent);
+}
+.slot-input .slot[data-act="slot-rewrite"]:focus-visible {
+  outline: 2px solid var(--honey-2);
+  outline-offset: 1px;
+}
+
+.slot-input .slot--empty {
+  color: transparent;
+}
+.slot-input .slot--skip {
+  border-bottom-style: dashed;
+  border-bottom-color: var(--hairline-3);
+  color: transparent;
+}
+.slot-input .slot--filled {
+  color: var(--ink-2);
+}
+.slot-input .slot .word {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+}
+.slot-input .slot-cur {
+  border-bottom: 2px solid var(--honey-2);
+  padding-bottom: 5px;
+  color: var(--ink);
+}
+.slot-input .slot-cur .tw {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.slot-input .slot-cur .typing {
+  color: var(--ink);
+}
+.slot-input .caret {
+  display: inline-block;
+  width: 2px;
+  height: 0.92em;
+  margin-left: 1px;
+  background: var(--honey-2);
+  vertical-align: -0.1em;
+}
+
+.slot-input .slot .mark {
+  position: absolute;
+  top: -16px;
+  left: 50%;
+  transform: translateX(-50%);
+  font-family: var(--font-display);
+  font-size: var(--fs-11);
+  font-style: italic;
+  line-height: 1;
+  white-space: nowrap;
+  color: var(--honey);
+}
+
+.slot-input .slot-ok {
+  color: var(--good);
+  border-bottom-color: var(--good);
+}
+.slot-input .slot-ok .mark-icon {
+  position: absolute;
+  top: -15px;
+  right: -7px;
+  width: 15px;
+  height: 15px;
+  color: var(--good);
+  transform: rotate(-7deg);
+}
+
+.slot-input .slot-bad {
+  color: var(--bad);
+  border-bottom-color: var(--bad);
+}
+.slot-input .slot-bad .word {
+  text-decoration: line-through;
+  text-decoration-thickness: 1.5px;
+}
+.slot-input .slot-bad .mark {
+  color: var(--bad);
+  font-style: normal;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.slot-input .slot-bad .mark-icon {
+  position: absolute;
+  top: -15px;
+  right: -7px;
+  width: 14px;
+  height: 14px;
+  color: var(--bad);
+  transform: rotate(6deg);
+}
+
+.slot-input .slot-miss {
+  border-bottom-style: dashed;
+  border-bottom-color: var(--miss);
+  color: var(--miss);
+}
+.slot-input .slot-miss .mark {
+  color: var(--miss);
+  font-style: normal;
+}

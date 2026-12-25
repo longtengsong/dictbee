@@ -11,7 +11,7 @@ v2「语音停顿优先」的问题：强停顿可以把句子切在语法中间
   第二阶段（句内语音分段）：语法句内部出现长停顿（词间隙 ≥ pause_split_ms，
           默认 900ms）→ 在该处拆成多个「段」（sub-part），各段打同组标记
           groupId（语法句序号 1 起，格式 g<n>）/partIndex（1 起）/partCount；
-          句内停顿都不长 → 整句一段，不设组字段（v1 契约可选附加字段，web 校验器
+          句内停顿都不长 → 整句一段，不设组字段（v2 契约可选字段，web 校验器
           只校验既有键、附加键透传）。
   上限兜底（保留）：段词数 > maxWords 或时长 > maxSec → 最近逗号 → 最大词间隙
           → 硬断（规则 c）。兜底切出的子段仍属同一语法句（同组）。
@@ -40,8 +40,8 @@ v2「语音停顿优先」的问题：强停顿可以把句子切在语法中间
 气口（≤媒体总长）。句首气口与句尾 PAD_MS 对称：VAD 截断/解码抖动常吃掉首音节的起音，
 回退一点气口把起音罩进句窗；0 下限保证契约硬约束 startMs ≥ 0（validate_payload）。
 组标记粒度 = 语法句：凡同一语法句内的一切切分（强停顿分段、上限兜底）都算同组；
-段文本保持该段实际转写文本，不改写标点。gap_ms 参数保留兼容（入口校验、
-contract/server 透传不变），两段式下不再参与断句。
+段文本保持该段实际转写文本，不改写标点。两段式只使用强停顿阈值 pauseSplitMs；
+v2 契约已删除旧的弱停顿阈值死字段，两段式只使用 pauseSplitMs。
 """
 
 from __future__ import annotations
@@ -261,7 +261,6 @@ def _absorb_low_conf_isolated(chunk_parts: list[list[list[Word]]],
 def build_sentences(
     words: list[Word],
     *,
-    gap_ms: int = 600,
     pause_split_ms: int = 900,
     max_words: int = 30,
     max_sec: int = 20,
@@ -273,7 +272,6 @@ def build_sentences(
     """词级序列 → §3.1 句单 sentences[]（dict 列表）。空输入返回 []。
 
     两段式 v3：句 = 语法句（标点界定），句内长停顿拆段并标组。
-    gap_ms 保留兼容（校验下界、调用方透传），断句不再使用。
     pad_start_ms 句首气口：句 startMs = max(0, 首词 start − pad_start_ms)。
     drop_low_conf 低置信孤立词段防线开关（默认开启，规则见 _absorb_low_conf_isolated）。
     """
@@ -283,10 +281,10 @@ def build_sentences(
     # `min(k, max_words)` 压成 0 → 切点为 0 不推进 → 死循环（one-shot 挂死 / serve 单 worker 卡死）。
     if max_words < 1:
         raise ValueError(f"max_words 必须 ≥ 1（收到 {max_words}）")
-    if gap_ms <= 0:
-        raise ValueError(f"gap_ms 必须 > 0（收到 {gap_ms}）")
     if pause_split_ms < 1:
         raise ValueError(f"pause_split_ms 必须 ≥ 1（收到 {pause_split_ms}）")
+    if max_sec <= 0:
+        raise ValueError(f"max_sec 必须 > 0（收到 {max_sec}）")
     if pad_start_ms < 0:
         raise ValueError(f"pad_start_ms 必须 ≥ 0（收到 {pad_start_ms}）")
     max_sec_ms = int(max_sec * 1000)

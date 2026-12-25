@@ -1,239 +1,174 @@
-/**
- * U11 复盘页聚合层纯函数用例：三档分布（D2/H4 口径）、错词本聚合排序与出处句、
- * 提示用量（attempt 只存最高档 → 按到达档聚合）、最费力句、CSV/成绩 JSON 导出内容。
- * DOM 呈现本体靠无头浏览器种子走查（模板纯字符串拼装）。
- */
+// @ts-expect-error node:fs 无类型声明
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
+import { buildReviewModel, wrongWordsCsv } from './review-model'
+import { barHtml, emptyHtml, screenHtml } from './review-view'
 import { DEFAULT_NORM_RULES } from '../core/normalize'
-import type { WordAttempt } from '../core/types'
-import type { AttemptRow, SegmentRow } from '../storage/db'
-import { aggregateReview, buildExportPayload, tierOf, wrongWordsCsv } from './review-model'
+import type { Outcome, WordAttempt } from '../core/types'
 
-// ---------- 夹具 ----------
-
-const setId = 'set-1'
-
-const seg = (index: number, text: string, status: SegmentRow['status'] = 'passed'): SegmentRow => ({
-  id: `${setId}:${index}`,
-  setId,
-  mediaId: setId,
-  index,
-  startMs: index * 10_000,
-  endMs: index * 10_000 + 9_000,
-  text,
-  textSource: 'asr',
-  boundaryAdjusted: false,
-  status,
-  attemptsCount: 0,
-  hintsUsed: 0,
-  lastActiveAt: 0,
-})
-
-const wa = (slotIndex: number, input: string, final: WordAttempt['final'], missCount = 0): WordAttempt => ({
-  slotIndex,
+const wa = (index: number, input: string, final: WordAttempt['final']): WordAttempt => ({
+  slotIndex: index,
   input,
-  missCount,
-  hintUsed: false,
   final,
 })
 
-const att = (
-  segIndex: number,
-  seq: number,
-  passed: boolean,
-  hintLevel: number,
-  words: WordAttempt[],
-  elapsedMs: number,
-  at: number,
-): AttemptRow => ({
-  id: `${setId}:${segIndex}#${seq}`,
-  segmentId: `${setId}:${segIndex}`,
-  seq,
-  mode: 'cloze',
-  wordAttempts: words,
-  passed,
-  hintLevel,
-  elapsedMs,
-  at,
-})
+function makeModel() {
+  const segments = [
+    { id: 's0', index: 0, text: 'The First word.', outcome: 'first-pass' as Outcome, lastActiveAt: 10 },
+    { id: 's1', index: 1, text: 'Second Answer here.', outcome: 'rewritten-pass' as Outcome, lastActiveAt: 20 },
+    { id: 's2', index: 2, text: 'Third Failed.', outcome: 'failed' as Outcome, lastActiveAt: 30 },
+    { id: 's3', index: 3, text: 'Unfinished.', outcome: null, lastActiveAt: 0 },
+  ]
+  const attempts = [
+    { segmentId: 's1', seq: 1, outcome: 'failed' as Outcome, wordAttempts: [wa(0, 'secund', 'wrong')], elapsedMs: 5_000, at: 10 },
+    { segmentId: 's1', seq: 2, outcome: 'rewritten-pass' as Outcome, wordAttempts: [wa(0, 'second', 'correct')], elapsedMs: 3_000, at: 20 },
+    { segmentId: 's2', seq: 1, outcome: 'failed' as Outcome, wordAttempts: [wa(0, '', 'missed'), wa(1, 'failed extra', 'wrong')], elapsedMs: 8_000, at: 30 },
+    { segmentId: 's0', seq: 1, outcome: 'first-pass' as Outcome, wordAttempts: [wa(0, 'the', 'correct')], elapsedMs: 4_000, at: 40 },
+  ]
+  return buildReviewModel({ setId: 'set-1', title: 'Unit 4', segments, attempts, rules: { ...DEFAULT_NORM_RULES } })
+}
 
-/** 6 句混合：s0 一次过(先错后对)、s1 提示后过、s2 H4 放弃、s3 反复未过、s4 未练、s5 一次过(重练升级) */
-const segments = [
-  seg(0, 'The weather is nice today'),
-  seg(1, 'We ate at the restaurant near the park'),
-  seg(2, 'I study English every morning', 'given-up'),
-  seg(3, 'She suddenly started to laugh', 'given-up'),
-  seg(4, 'This is the fourth sentence', 'unstarted'),
-  seg(5, 'They waited until the rain stopped'),
-]
+describe('review-view', () => {
+  const model = makeModel()
 
-const all = (slotCount: number): WordAttempt[] =>
-  Array.from({ length: slotCount }, (_, i) => wa(i, 'x', 'correct'))
-
-const attempts = [
-  // s0：两次失败（weather 写错 ×2、nice 漏 ×2），第三次无提示通过 → 一次过（D2 改对不降档）
-  att(0, 1, false, 0, [wa(0, 'the', 'correct'), wa(1, 'wheather', 'wrong', 1), wa(2, 'is', 'correct'), wa(3, '', 'missed'), wa(4, 'today', 'correct')], 30_000, 1_000),
-  att(0, 2, false, 0, [wa(0, 'the', 'correct'), wa(1, 'wether', 'wrong', 1), wa(2, 'is', 'correct'), wa(3, '', 'missed'), wa(4, 'today', 'correct')], 25_000, 2_000),
-  att(0, 3, true, 0, all(5), 20_000, 3_000),
-  // s1：H2 失败 → H3 后通过 → 提示后过
-  att(1, 1, false, 2, [wa(0, 'we', 'correct'), wa(1, 'ate', 'correct'), wa(2, 'at', 'correct'), wa(3, 'the', 'correct'), wa(4, 'resturant', 'wrong', 1), wa(5, 'near', 'correct'), wa(6, 'the', 'correct'), wa(7, '', 'missed')], 40_000, 4_000),
-  att(1, 2, true, 3, all(8), 30_000, 5_000),
-  // s2：看一眼 H4 → 放弃
-  att(2, 1, false, 4, [wa(0, 'i', 'correct'), wa(1, 'stduy', 'wrong', 1), wa(2, 'englsh', 'wrong', 1), wa(3, 'every', 'correct'), wa(4, 'morning', 'correct')], 52_000, 6_000),
-  // s3：反复未过（suddenly 写成 sudenly ×2、laugh 漏 ×2）→ 放弃档（无通过尝试）
-  att(3, 1, false, 0, [wa(0, 'she', 'correct'), wa(1, 'sudenly', 'wrong', 1), wa(2, 'started', 'correct'), wa(3, 'to', 'correct'), wa(4, '', 'missed')], 44_000, 7_000),
-  att(3, 2, false, 0, [wa(0, 'she', 'correct'), wa(1, 'sudenly', 'wrong', 1), wa(2, 'started', 'correct'), wa(3, 'to', 'correct'), wa(4, '', 'missed')], 39_000, 8_000),
-  // s4：未练
-  // s5：H2 失败 → 重练无提示通过 → 一次过（重练升级：首个 passed 落在新历史）
-  att(5, 1, false, 2, [wa(0, 'they', 'correct'), wa(1, 'waited', 'correct'), wa(2, 'untill', 'wrong', 1), wa(3, 'the', 'correct'), wa(4, 'rain', 'correct'), wa(5, 'stopped', 'correct')], 46_000, 9_000),
-  att(5, 2, true, 0, all(6), 20_000, 10_000),
-]
-
-const model = aggregateReview(setId, 'Seed Lesson', segments, attempts, { ...DEFAULT_NORM_RULES })
-
-// ---------- 三档分布 ----------
-
-describe('tierOf 三档口径（D2 / H4）', () => {
-  it('无 attempts → null（未开始/听写中，不计入三档）', () => {
-    expect(tierOf([])).toBeNull()
+  it('三档堆叠条与占比文案按已判分分母计算', () => {
+    const html = screenHtml(model, { ok: true, persisted: false, usage: '1 MB', quota: '100 MB' })
+    expect(html).toContain('一次过 1，重写后过 1，未通过 1')
+    expect(html).toContain('class="t-first" style="width:33%"')
+    expect(html).toContain('class="t-rewritten" style="width:33%"')
+    expect(html).toContain('class="t-failed" style="width:33%"')
+    expect(html).toContain('重写后过</span><span class="count"><b>1</b><small>33%</small>')
+    expect(html).toContain('未通过</span><span class="count"><b>1</b><small>33%</small>')
   })
-  it('首个 passed attempt hintLevel=0 → 一次过（此前失败不改判，改对不降档）', () => {
-    expect(tierOf(attempts.filter((a) => a.segmentId === `${setId}:0`))).toBe('t1')
-  })
-  it('首个 passed attempt hintLevel 1–3 → 提示后过', () => {
-    expect(tierOf([att(9, 1, true, 2, [], 1, 1)])).toBe('t2')
-  })
-  it('无通过尝试 → 放弃；靠 H4 交卷（passed 且 hintLevel>=4）同为放弃', () => {
-    expect(tierOf([att(9, 1, false, 0, [], 1, 1)])).toBe('t3')
-    expect(tierOf([att(9, 1, true, 4, [], 1, 1)])).toBe('t3')
-  })
-})
 
-describe('aggregateReview 三档分布与汇总', () => {
-  it('三档数字逐一正确；未练句不计入 completed', () => {
-    expect(model.tiers).toEqual({ t1: 2, t2: 1, t3: 2 })
-    expect(model.total).toBe(6)
-    expect(model.completed).toBe(5)
-    expect(model.unfinished).toBe(1)
-    expect(model.attemptsTotal).toBe(10)
-    expect(model.totalMs).toBe(346_000)
-    expect(model.retryIds).toEqual([`${setId}:2`, `${setId}:3`])
+  it('导出成绩 JSON 是可聚焦按钮；模板引用图标都在雪碧图内', () => {
+    const html = barHtml(model)
+    expect(html).toContain('<button type="button" class="chip" data-act="export-json">')
+    const viewSource = readFileSync(new URL('./review-view.ts', import.meta.url), 'utf8')
+    const icons = readFileSync(new URL('../../public/icons.svg', import.meta.url), 'utf8')
+    const used = [...viewSource.matchAll(/\/icons\.svg#([\w-]+)/g)].map((match) => match[1])
+    expect(used).toContain('i-external')
+    for (const id of [...new Set(used)]) {
+      expect(icons).toContain(`id="${id}"`)
+    }
   })
-  it('重练升级：s5 首个 passed 是重练后的无提示 attempt → 一次过', () => {
-    const s5 = model.segs.find((s) => s.seg.index === 5)
-    expect(s5?.tier).toBe('t1')
-  })
-  it('输入不被突变（attempts/segments 原样）', () => {
-    expect(attempts).toHaveLength(10)
-    expect(segments).toHaveLength(6)
-  })
-})
 
-// ---------- 错词本 ----------
-
-describe('aggregateReview 错词本（聚合 + 排序 + 出处句）', () => {
-  it('wrong/missed 词按正确词聚合；correct 不入本；同词错误形式去重保序', () => {
-    const weather = model.words.find((w) => w.word === 'weather')
-    expect(weather).toMatchObject({ count: 2, missed: 0, forms: ['wheather', 'wether'], segIndex: 0 })
-    const suddenly = model.words.find((w) => w.word === 'suddenly')
-    expect(suddenly).toMatchObject({ count: 2, missed: 0, forms: ['sudenly'] })
-    const laugh = model.words.find((w) => w.word === 'laugh')
-    expect(laugh).toMatchObject({ count: 2, missed: 2, forms: [] })
+  it('错词行是 data-seg-id 整行链接，原词保留大小写', () => {
+    const html = screenHtml(model, { ok: true, persisted: null, usage: '', quota: '' })
+    expect(html).toContain('href="#/dictation/set-1/s2"')
+    expect(html).toMatch(/<a class="paper-row word-row"[^>]*data-seg-id="s2"[^>]*>/)
+    expect(html).toContain('<span class="word">Third</span>')
+    expect(html).toContain('漏写 1 次')
   })
-  it('按出现次数降序，同次数按词名升序', () => {
-    expect(model.words.map((w) => w.word)).toEqual([
-      'laugh',
-      'nice',
-      'suddenly',
-      'weather',
-      'english',
-      'park',
-      'restaurant',
-      'study',
-      'until',
+
+  it('错句重练默认选中所有非一次过项，按钮数量正确', () => {
+    const html = screenHtml(model, { ok: true, persisted: null, usage: '', quota: '' })
+    const retryList = /<div class="retry-list">([\s\S]*?)<\/div>\s*<div class="card-foot">/.exec(html)?.[1] ?? ''
+    expect(retryList).toContain('data-seg-id="s1"')
+    expect(retryList).toContain('data-seg-id="s2"')
+    expect(retryList).not.toContain('data-seg-id="s0"')
+    expect(html).toContain('重练选中（2）')
+    expect(retryList).toMatch(/<input class="check" type="checkbox" data-seg-id="s1" checked>/)
+  })
+
+  it('继续听写剩余 n 句；危险区两个独立动作', () => {
+    const html = `${barHtml(model)}${screenHtml(model, { ok: true, persisted: null, usage: '', quota: '' })}`
+    expect(html).toContain('继续听写 · 剩 1 句')
+    expect(html).toContain('data-danger="clear-scores"')
+    expect(html).toContain('data-danger="delete-course"')
+    expect(html).toContain('练习次数</span><b>4</b>')
+    expect(html).toContain('总用时</span><b>00:20</b>')
+  })
+
+  it('wrongWordsCsv 使用 BOM、标题行与转义', () => {
+    const csv = wrongWordsCsv([
+      { word: 'say "hi"', forms: ['secund'], missed: 1, count: 2, segId: 's2', segIndex: 1 },
     ])
-    expect(model.wrongCount).toBe(13)
-  })
-  it('出处句取最近一次出现（attempt.at 较新者）', () => {
-    const suddenly = model.words.find((w) => w.word === 'suddenly')
-    expect(suddenly?.segId).toBe(`${setId}:3`)
-  })
-})
-
-// ---------- 提示用量与最费力句 ----------
-
-describe('aggregateReview 提示用量与最费力句', () => {
-  it('H1 = 句次总数；H2–H4 = 到达该档的句次（attempt 只存最高档）', () => {
-    // ≥2：s1a1(2) s1a2(3) s2a1(4) s5a1(2)=4；≥3：s1a2 s2a1=2；≥4：s2a1=1
-    expect(model.hints).toEqual({ h1: 10, h2: 4, h3: 2, h4: 1 })
-  })
-  it('最费力三句：尝试数降序 → 用时降序 → index 升序', () => {
-    expect(model.hardest.map((h) => h.index)).toEqual([0, 3, 1])
-    expect(model.hardest[0]).toMatchObject({ attempts: 3, elapsedMs: 75_000 })
-  })
-})
-
-// ---------- 导出 ----------
-
-describe('wrongWordsCsv 导出内容', () => {
-  it('带 BOM、表头与全行字段（含引号转义口径），行序与错词本一致', () => {
-    const csv = wrongWordsCsv(model.words)
     expect(csv.startsWith('\uFEFF')).toBe(true)
-    const lines = csv.slice(1).split('\r\n')
-    expect(lines[0]).toBe('"word","count","wrong_forms","missed_blanks","segment_no"')
-    expect(lines[1]).toBe('"laugh","2","","2","4"')
-    expect(lines[4]).toBe('"weather","2","wheather / wether","0","1"')
-    expect(lines).toHaveLength(1 + model.words.length)
+    expect(csv).toContain('"word","count","wrong_forms","missed","segment_no"')
+    expect(csv).toContain('"say ""hi""","2","secund","1","2"')
   })
-  it('字段含引号时按 CSV 规则双写', () => {
-    const csv = wrongWordsCsv([{ word: 'good', forms: ['g"ood'], missed: 0, count: 1, segId: 'x', segIndex: 0 }])
-    expect(csv).toContain('"g""ood"')
-  })
-})
 
-describe('buildExportPayload 成绩 JSON', () => {
-  it('totals/hints/wrongWords/hardest 与聚合模型一致', () => {
-    const payload = buildExportPayload(model, new Date('2026-01-01T00:00:00Z'))
-    expect(payload.format).toBe('dictbee.review')
-    expect(payload.version).toBe(1)
-    expect(payload.setId).toBe(setId)
-    expect(payload.totals).toEqual({
-      sentences: 6,
-      completed: 5,
-      unfinished: 1,
-      attempts: 10,
-      totalMs: 346_000,
-      firstTry: 2,
-      hintedPass: 1,
-      givenUp: 2,
-      passRatePct: 40,
-    })
-    expect(payload.hints).toEqual({ h1: 10, h2: 4, h3: 2, h4: 1 })
-    expect(payload.wrongWords[0]).toEqual({
-      word: 'laugh',
-      count: 2,
-      wrongForms: [],
-      missedBlanks: 2,
-      segmentNo: 4,
-    })
-    expect(payload.hardest.map((h) => h.segmentNo)).toEqual([1, 4, 2])
-    expect(JSON.parse(JSON.stringify(payload))).toEqual(payload) // 可安全序列化
+  it('emptyHtml 渲染回素材库按钮与副标题', () => {
+    const html = emptyHtml('课程不存在', '重新进入素材库')
+    expect(html).toContain('课程不存在')
+    expect(html).toContain('重新进入素材库')
+    expect(html).toContain('href="#/home"')
   })
-})
 
-describe('错词出处句段位（CLI v2.1 组标记透传）', () => {
-  it('出处句带段位：words 条目透传 partIndex/partCount，统计口径仍按段不合并', () => {
-    const parts = segments.map((s) => (s.index === 1 ? { ...s, groupId: 'g1', partIndex: 1, partCount: 2 } : s))
-    const m = aggregateReview(setId, 'Seed Lesson', parts, attempts, { ...DEFAULT_NORM_RULES })
-    const rest = m.words.find((w) => w.word === 'restaurant')
-    expect(rest?.segIndex).toBe(1)
-    expect(rest?.partIndex).toBe(1)
-    expect(rest?.partCount).toBe(2)
-    expect(wrongWordsCsv(m.words).slice(1).split('\r\n')[1]).toBe('"laugh","2","","2","4"') // CSV 口径不变（segment_no）
+  it('全部判分时 barHtml 不再显示继续听写', () => {
+    const done = buildReviewModel({
+      setId: 'set-1',
+      title: 'Unit 4',
+      segments: model.segments.map((seg) => ({ ...seg, outcome: seg.outcome === null ? 'first-pass' : seg.outcome })),
+      attempts: [],
+      rules: { ...DEFAULT_NORM_RULES },
+    })
+    expect(barHtml(done)).toContain('全部句已判分')
+    expect(barHtml(done)).not.toContain('继续听写')
   })
-  it('出处句无组标记 → 条目不带段位字段', () => {
-    const weather = model.words.find((w) => w.word === 'weather')
-    expect(weather?.partIndex).toBeUndefined()
-    expect(weather?.partCount).toBeUndefined()
+
+  it('存储行区分正常/不可用，持久化 false 才给申请入口', () => {
+    const ok = screenHtml(model, { ok: true, persisted: false, usage: '10 MB', quota: '1 GB' })
+    expect(ok).toContain('本地存储 · 正常')
+    expect(ok).toContain('已用 10 MB · 配额约 1 GB')
+    expect(ok).toContain('持久化存储未开启')
+    expect(ok).toContain('data-act="persist"')
+    const bad = screenHtml(model, { ok: false, persisted: null, usage: '本地存储不可用', quota: '' })
+    expect(bad).toContain('本地存储 · 不可用')
+    expect(bad).not.toContain('data-act="persist"')
+  })
+
+  it('最难题 chip 是整句跳回链接', () => {
+    const html = screenHtml(model, { ok: true, persisted: null, usage: '', quota: '' })
+    expect(html).toContain('href="#/dictation/set-1/s1" data-seg-id="s1"')
+    expect(html).toMatch(/句 02 · 2 次 · 8s ↗/)
+  })
+
+  it('busy 时重练按钮 disabled', () => {
+    const html = screenHtml(model, { ok: true, persisted: null, usage: '', quota: '' }, { busy: true })
+    expect(html).toMatch(/data-act="retry-selected"[\s\S]{0,200}? disabled>/)
+  })
+
+  it('score card 无成绩时显示空提示，不渲染堆叠条/占比行', () => {
+    const empty = buildReviewModel({ setId: 'set-empty', title: 'Empty', segments: [{ id: 'e0', index: 0, text: 'No attempt.', outcome: null, lastActiveAt: 0 }], attempts: [], rules: { ...DEFAULT_NORM_RULES } })
+    const html = screenHtml(empty, { ok: true, persisted: null, usage: '', quota: '' })
+    expect(html).toContain('还没有判分成绩')
+    expect(html).not.toContain('class="stack"')
+    expect(html).not.toContain('class="tier-row"')
+    expect(html).toContain('0 / 1 句已判分 · 剩 1 句')
+  })
+
+  it('错词本空态与 CSV/JSON 导出按钮', () => {
+    const empty = buildReviewModel({ setId: 'set-empty', title: 'Empty', segments: [{ id: 'e0', index: 0, text: 'No attempt.', outcome: null, lastActiveAt: 0 }], attempts: [], rules: { ...DEFAULT_NORM_RULES } })
+    const html = screenHtml(empty, { ok: true, persisted: null, usage: '', quota: '' })
+    expect(html).toContain('还没有错词记录')
+    expect(html.match(/data-act="export-csv"/g)).toHaveLength(2)
+    expect(html.match(/data-act="export-json"/g)).toHaveLength(1)
+  })
+
+  it('进度条宽度四舍五入；占比文字包含三档', () => {
+    const model = buildReviewModel({
+      setId: 'set-rate',
+      title: 'Rate',
+      segments: [
+        { id: 'r0', index: 0, text: 'A.', outcome: 'first-pass', lastActiveAt: 1 },
+        { id: 'r1', index: 1, text: 'B.', outcome: 'rewritten-pass', lastActiveAt: 2 },
+        { id: 'r2', index: 2, text: 'C.', outcome: 'failed', lastActiveAt: 3 },
+        { id: 'r3', index: 3, text: 'D.', outcome: 'failed', lastActiveAt: 4 },
+      ],
+      attempts: [],
+      rules: { ...DEFAULT_NORM_RULES },
+    })
+    const html = screenHtml(model, { ok: true, persisted: null, usage: '', quota: '' })
+    expect(html).toContain('style="width:25%"')
+    expect(html).toContain('一次过 1，重写后过 1，未通过 2')
+    expect(html).toContain('25%')
+  })
+
+  it('总用时取整到分钟秒；最近练习显示 fallback —', () => {
+    const html = screenHtml(model, { ok: true, persisted: null, usage: '', quota: '' })
+    expect(html).toContain('总用时 00:20')
+    expect(html).toMatch(/最近练习 (今天|昨天|\d+ 天前)/)
   })
 })

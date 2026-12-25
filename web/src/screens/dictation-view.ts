@@ -1,199 +1,123 @@
 /**
- * U8 · 听写页渲染层（纯模板，零副作用）：设计稿 dictation.html 类名照抄拼装，
- * 由 screens/dictation.ts 调用。「实现补充」的顶栏件（返回/面包屑/进度/徽章/复盘）
- * 也在此拼装 —— 收尾批次 A 起写入全局壳 app-bar 的槽位（screens/app-bar.ts，单顶栏统一）；
- * 模板纯函数在 ./dictation-view。
+ * 听写页渲染层（纯模板）。只拼字符串；零 DOM、零 storage、零副作用。
+ * controller 负责 app-bar、video-zone、slot-input 与状态更新。
  */
-import type { Slot, SlotFinal } from '../core/types'
 
 export const esc = (v: string): string =>
   v.replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch] ?? ch)
 
-export interface TemplateOpts {
-  /** 课程标题（媒体文件名去扩展名） */
+export interface DictationTemplateOptions {
   title: string
-  /** 当前句 index（0 起，展示 +1） */
+  /** 当前句 index（0 起，展示 +1）。 */
   segIndex: number
-  /** 当前句全文（peek 揭开帧展示） */
-  segText: string
-  /** 同语法句段位（CLI v2.1 组标记；partCount>1 时展示「第 n 句(p/c)」） */
   partIndex?: number
   partCount?: number
-  /** 循环间停（settings.loopGapMs，播放控制条间停标签） */
+  total: number
+  /** 词数（归一化后槽位数由组件渲染；此处按空白分词，只作状态行初值）。 */
+  words: number
+  durationSec: number
+  loopTimes: number
   loopGapMs: number
-  /** 初始变速（thumb 变速按钮标签） */
-  rateLabel: string
-  /** 句单setId（待核对徽章 / 结束并复盘跳转；空 = 不跳） */
+  rate: number
+  firstPass: number
   setId: string
 }
 
-/** 同语法句段位标签：整句未拆 → ''；拆分句 → `(2/3)`（听写页 chip / 揭开帧共用） */
+export interface DictationBarOptions {
+  title: string
+  setId: string
+  total: number
+  done: number
+  badgeHidden: boolean
+}
+
+/** 同语法句段位：整句未拆 → ''；拆分句 → `(2/3)`。 */
 export const partTag = (seg: { partIndex?: number; partCount?: number }): string =>
   seg.partCount !== undefined && seg.partCount > 1 && seg.partIndex !== undefined
     ? `(${seg.partIndex}/${seg.partCount})`
     : ''
 
-/**
- * 顶栏内容（收尾批次 A · 单 app-bar 统一）：原 .dict-bar 整条收编进全局壳 app-bar
- * （screens/app-bar.ts 两个槽位），结构与文案照抄原 .dict-bar —— lead 槽放返回键，
- * 内容槽放面包屑/展开/进度/统计/徽章/复盘出口（写进 index.html 的 #bar-slot）。
- */
-export function leadHtml(): string {
-  return `<a class="icon-btn" href="#/home" aria-label="返回素材库"><svg><use href="/icons.svg#i-back"/></svg></a>`
-}
-
-export function barHtml(o: TemplateOpts): string {
+export function barHtml(o: DictationBarOptions): string {
+  const pct = Math.round((o.done / Math.max(1, o.total)) * 100)
   return `
     <div class="bar-crumb"><span>听写</span><span class="sep">/</span><b>${esc(o.title)}</b></div>
-    <button class="chip" type="button" data-act="fold" data-nofocus data-ref="unfold-btn" hidden>展开视频区</button>
     <span class="bar-grow"></span>
-    <div class="bar-progress" role="progressbar" aria-label="课程进度"><i data-ref="prog" style="width:0%"></i></div>
-    <span class="chip" data-ref="chip-stat">句 0/0</span>
-    <a class="chip chip-accent" data-ref="badge" href="#/sentences/${esc(o.setId)}">待核对 · 核对句单</a>
-    <a class="chip" href="#/review/${esc(o.setId)}"><svg><use href="/icons.svg#i-chart"/></svg>结束并复盘</a>`
+    <div class="bar-progress" role="progressbar" aria-label="课程进度" aria-valuemin="0" aria-valuemax="${o.total}" aria-valuenow="${o.done}">
+      <span>句</span><b data-ref="bar-done">${o.done}</b><span>/ ${o.total}</span>
+      <span class="track"><i data-ref="prog" style="width:${pct}%"></i></span>
+    </div>
+    <a class="chip chip-honey" data-ref="badge" href="#/sentences/${esc(o.setId)}" ${o.badgeHidden ? 'hidden' : ''}><svg><use href="/icons.svg#i-list"/></svg>待核对 · 核对句单</a>
+    <a class="chip chip-btn" href="#/review/${esc(o.setId)}"><svg><use href="/icons.svg#i-chart"/></svg>结束并复盘</a>`
 }
 
-/** 整屏模板（§1.1：状态对象 + 显式 render；模板是纯函数）。顶栏内容见 barHtml/leadHtml（壳槽位） */
-export function template(o: TemplateOpts): string {
+export function template(o: DictationTemplateOptions): string {
   const segNo = o.segIndex + 1
   const tag = partTag(o)
   return `
-  <div class="session">
-    <div class="stage">
-      <div class="player-card" data-ref="card">
-        <div class="corner-l">
-          <span class="chip" data-ref="chip-seg">第 ${segNo} 句${tag} · 听写中</span>
-          <span class="chip" data-ref="chip-loop"></span>
+    <main class="dict-page" data-state="typing">
+      <div class="running-head" aria-label="听写会话状态">
+        <div class="rh-left">
+          <span class="rh-no">第 <span data-ref="seg-no">${segNo}</span> 句</span>
+          <span class="rh-of">/ 共 <span data-ref="seg-total">${o.total}</span> 句${tag ? ` · ${esc(tag)}` : ''}</span>
         </div>
-        <div class="fold"><button class="chip" type="button" data-act="fold" data-nofocus><svg><use href="/icons.svg#i-fwd"/></svg>折叠视频区，给输入让位</button></div>
-
-        <!-- 点按视频播放/暂停（纯命中层，压在 video 上、区域遮罩与控制条之下） -->
-        <div class="video-hit" data-act="toggle" data-nofocus role="button" aria-label="播放/暂停"></div>
-
-        <!-- 区域遮罩：用户设置了遮挡区才显示（无 maskRect = 画面不遮挡），黑色矩形由 JS 按 contain 映射定位 -->
-        <div class="mask-region" data-ref="mask-region" aria-hidden="true"></div>
-
-        <!-- 播放控制条：重播/减速/变速上移；循环/间停也从 .loop-meta 迁来 -->
-        <div class="player-controls" data-nofocus>
-          <div class="pc-row">
-            <button class="pc-btn" type="button" data-act="toggle" data-nofocus aria-label="播放/暂停"><svg><use data-ref="pp-use" href="/icons.svg#i-play"/></svg></button>
-            <button class="pc-btn" type="button" data-act="replay" data-nofocus><svg><use href="/icons.svg#i-replay"/></svg><b>重播</b></button>
-            <button class="pc-btn" type="button" data-act="slow" data-nofocus><b>0.75x</b></button>
-            <button class="pc-btn" type="button" data-act="speed" data-nofocus><b data-ref="rate-label">${o.rateLabel}</b></button>
-            <span class="pc-status" data-ref="player-status" role="status" aria-live="polite"></span>
-          </div>
-          <div class="pc-row pc-loop-row">
-            <span class="pc-label">循环</span><div class="seg" data-ref="loop-seg"></div>
-            <span class="pc-label" data-ref="gap-label">循环间停 ${o.loopGapMs}ms</span><div class="seg" data-ref="gap-seg"></div>
-            <button class="pc-btn pc-mask" type="button" data-act="mask-edit" data-nofocus data-ref="mask-edit-btn"><svg><use href="/icons.svg#i-eye-off"/></svg><b>遮挡区</b></button>
-          </div>
+        <div class="rh-center">
+          <span data-ref="rh-center">词数 ${o.words} · ${o.durationSec.toFixed(1)}s · 循环 ${o.loopTimes === 0 ? '∞' : o.loopTimes} · 间停 ${o.loopGapMs}ms · 速度 ${o.rate.toFixed(1)}×</span>
         </div>
+        <div class="rh-right">
+          <span class="seal seal-sm"><svg aria-hidden="true"><use href="/icons.svg#i-bee"/></svg>一次过 <b data-ref="first-pass">${o.firstPass}</b></span>
+        </div>
+      </div>
 
-        <div class="reveal">
-          <div class="banner">
-            <svg><use href="/icons.svg#i-eye"/></svg>
-            <span>原文即答案。看一眼 = 最高档提示 H4，本句将记为「已放弃」。</span>
-            <div class="peek-confirm">
-              <button class="btn btn-sm btn-honey-soft" type="button" data-act="peek-confirm" data-nofocus>确认 · 记放弃并到下一句</button>
-              <button class="btn btn-sm btn-ghost" type="button" data-act="peek-cancel" data-nofocus>取消，回去听写</button>
+      <section class="video-host" data-ref="video-zone" aria-label="课程视频区"></section>
+
+      <section class="answer-sheet" aria-label="听写输入区">
+        <div class="media-error" data-ref="media-error" role="alert" hidden>
+          <svg aria-hidden="true"><use href="/icons.svg#i-x"/></svg>
+          <span data-ref="media-error-text"></span>
+          <button class="btn btn-sm btn-ghost" type="button" data-act="dismiss-media-error" data-nofocus>关闭</button>
+        </div>
+        <div class="sheet-main">
+          <div class="sheet-head">
+            <span class="eyebrow">DICTATION · 第 ${segNo} 句</span>
+            <span class="sheet-meta">${o.words} 词 · ${o.durationSec.toFixed(1)}s</span>
+            <span class="grow"></span>
+            <div class="result-banner" data-ref="result-banner" role="status" aria-live="polite" hidden>
+              <span class="status-live state-typing" data-ref="result-text"><span class="dot" aria-hidden="true"></span>进行中</span>
+              <button class="undo-link" type="button" data-act="undo-judge" data-ref="undo-link" data-nofocus>撤销判定</button>
             </div>
           </div>
-          <div class="frame page-frame">
-            <div class="pg-head"><span>${esc(o.title)}</span><span>第 ${segNo} 句${tag}</span></div>
-            <p class="cur"><span>${esc(o.segText)}</span></p>
+          <div class="slots-host" data-ref="slots-host"></div>
+          <div class="sheet-foot">
+            <div class="legend legend--checked">
+              <span><i class="ok"></i>对</span>
+              <span><i class="bad"></i>错 · 点槽回改</span>
+              <span><i class="skip"></i>漏</span>
+              <span>当场改对不降档</span>
+            </div>
+            <div class="shortcuts shortcuts--typing">
+              <span class="sc-item"><kbd>空格</kbd><b>交词前进</b></span>
+              <span class="sc-item"><kbd>退格</kbd><b>回上一词</b></span>
+              <span class="sc-item"><kbd>回车</kbd><b>判分（填满自动判分）</b></span>
+            </div>
+            <div class="shortcuts shortcuts--checked">
+              <span class="sc-item"><kbd>空格 / 回车</kbd><b>下一句</b></span>
+              <span class="sc-item"><kbd>退格</kbd><b>重写（定位首个错词）</b></span>
+              <span class="sc-item"><b>点错槽 回改</b></span>
+            </div>
+          </div>
+          <div class="submit-error" data-ref="submit-error" role="alert" hidden>
+            <svg aria-hidden="true"><use href="/icons.svg#i-x"/></svg>
+            <span data-ref="submit-error-text"></span>
+            <button class="btn btn-sm btn-ghost" type="button" data-act="retry-submit" data-nofocus>重试交卷</button>
+            <button class="btn btn-sm btn-ghost" type="button" data-act="dismiss-submit-err" data-nofocus>先不交</button>
           </div>
         </div>
-      </div>
-    </div>
-    <div class="card input-card">
-      <div class="trans-row">
-        <span class="chip chip-honey" data-ref="hint-chip" hidden></span>
-      </div>
-      <div class="slots-wrap"><div data-ref="slots-host"></div></div>
-      <!-- B3 · 整句模式快捷键提示条（实现补充，设计稿无）：dictation.ts patchChrome 按会话态写入四态文案；cloze 模式恒 hidden -->
-      <div class="shortcut-bar" data-ref="shortcut-bar" role="status" aria-live="polite" hidden></div>
-      <div class="slots-legend" data-ref="cloze-legend">
-        <span class="chip"><span class="dot" style="background:var(--good)"></span>已提交 · 对</span>
-        <span class="chip"><span class="dot" style="background:var(--bad)"></span>错 · 跳词不阻断 · 点槽重写</span>
-        <span class="chip"><span class="dot" style="background:var(--honey)"></span>H3 已揭示</span>
-        <span class="chip"><span class="dot" style="background:var(--accent)"></span>当前词</span>
-        <span class="chip">空词空格 = 跳过 · 退格回上一词</span>
-      </div>
-      <div class="input-foot">
-        <button class="btn btn-sm btn-danger-soft" type="button" data-act="fix" data-nofocus data-ref="fix-btn"><svg style="width:15px;height:15px"><use href="/icons.svg#i-x"/></svg>回头改错（0）</button>
-        <span class="chip chip-good"><svg><use href="/icons.svg#i-lock"/></svg>自动更正 / 预测已关（诚实判定）</span>
-        <span class="grow"></span>
-        <span class="chip" data-ref="status-chip"></span>
-      </div>
-      <div class="confirm-bar" data-ref="confirm-bar">
-        <svg style="width:16px;height:16px;flex:none"><use href="/icons.svg#i-help"/></svg>
-        <span data-ref="confirm-text"></span>
-        <button class="btn btn-sm btn-danger-soft" type="button" data-act="submit-force" data-nofocus>仍要交卷</button>
-        <button class="btn btn-sm btn-ghost" type="button" data-act="fix" data-nofocus>回头改错</button>
-      </div>
-    </div>
-    <div class="thumb-zone">
-      <span class="grow"></span>
-      <button class="tbtn" type="button" data-act="h2" data-nofocus><svg><use href="/icons.svg#i-list"/></svg><b>首字母 H2</b><small>预填当前槽 · 提示后过</small></button>
-      <button class="tbtn" type="button" data-act="h3" data-nofocus><svg><use href="/icons.svg#i-eye"/></svg><b>揭示一词 H3</b><small>揭开当前槽 · 可重复</small></button>
-      <button class="tbtn peek" type="button" data-act="peek" data-nofocus><svg><use href="/icons.svg#i-eye-off"/></svg><b>看一眼 H4</b><small>看原文 = 记放弃</small></button>
-      <button class="tbtn submit" type="button" data-act="submit" data-nofocus><svg><use href="/icons.svg#i-check"/></svg><b>交卷判定</b><small data-ref="submit-small"></small></button>
-      <!-- 整句评分模式（free-text）无拇指区：检查/重写/下一句三钮已删，操作全走键盘（键位见 .shortcut-bar），
-           .session 由 dictation.ts patchChrome 按 no-thumb 收掉第三行；cloze 模式四钮不受影响 -->
-    </div>
-  </div>`
+      </section>
+      <div class="dialog-host" data-ref="dialog-host"></div>
+    </main>`
 }
 
-/** 课程不存在 / 全部完成的占位态（实现态，设计稿无） */
+/** 课程不存在 / 本课已完成的兜底态。 */
 export function emptyHtml(html: string): string {
   return `<div class="dict-empty">${html}</div>`
-}
-
-// ---------- B3 · 整句评分模式（free-text = 槽位输入 + 整句检查）槽区模板 ----------
-
-/** 整句评分模式槽区视图载荷（纯模板入参；组件从会话态拼装，见 screens/dictation.ts） */
-export interface FreeSlotsView {
-  slots: readonly Slot[]
-  /** 各槽已提交词（'' = 未填） */
-  texts: readonly string[]
-  /** 该槽已被光标越过且留空（跳过） */
-  skipped: readonly boolean[]
-  /** 当前槽（打字位）；全部填完 = -1 */
-  cur: number
-  /** 当前槽输入缓冲 */
-  typing: string
-  /** 检查后的逐槽终态（未检查 = null：全程无红绿）；null 项 = 契约缺失兜底不标色 */
-  finals: readonly (SlotFinal | null)[] | null
-}
-
-/**
- * 整句评分模式槽区（.slots/.slot 类名照抄复用）：
- * 所有槽态（当前打字/中性已填/跳过/空/检查后对绿·错红·漏黄）统一带 style="--n:<槽宽>"，
- * 宽度公式只在 css 按 --n 算一份（同 slots.ts slotsHtml 口径）→ 同一个词从进入到交卷
- * 布局全程静止（用户决策：「宽度留宽、居中展示，整句长度不来回变」）。
- * 填空中——当前槽打字位（slot-cur，class → data-cur → style；.tw 包裹）、
- * 已填词中性展示（无红绿、可点回改）、跳过虚线、空槽按词长占宽；
- * 检查后——对绿（slot-ok）/错红带正确拼写角标（slot-bad + mark=答案词）/漏黄（slot-miss）；
- * 错漏槽带 data-rew 可点回改（重写定位 + 点槽直达共用）；其它槽属性顺序 class → data-rew → role → style。
- */
-export function freeSlotsHtml(v: FreeSlotsView): string {
-  return `<div class="slots">${v.slots
-    .map((slot, i) => {
-      const text = v.texts[i] ?? ''
-      const w = ` style="--n:${slot.width}"`
-      if (v.finals) {
-        const f = v.finals[i] ?? null
-        if (f === 'correct') return `<span class="slot slot-ok"${w}>${esc(text)}</span>`
-        if (f === 'wrong')
-          return `<span class="slot slot-bad" data-rew="${i}" role="button"${w}>${esc(text)}<i class="mark">${esc(slot.answer)}</i></span>`
-        return `<span class="slot slot-miss" data-rew="${i}" role="button"${w}><i class="mark">漏</i></span>`
-      }
-      if (i === v.cur) {
-        return `<span class="slot slot-cur" data-cur="${i}"${w}><span class="tw"><span class="typing">${esc(v.typing)}</span><span class="caret"></span></span><i class="mark">进行中</i></span>`
-      }
-      if (text !== '') return `<span class="slot" data-rew="${i}" role="button"${w}>${esc(text)}</span>`
-      if (v.skipped[i]) return `<span class="slot slot-miss" data-rew="${i}" role="button"${w}><i class="mark">跳过</i></span>`
-      return `<span class="slot slot--w"${w}></span>`
-    })
-    .join('')}</div>`
 }

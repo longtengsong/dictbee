@@ -19,8 +19,8 @@ export const PROBE_TIMEOUT_MS = 800
 /** 进度轮询间隔（§7.2：MVP 轮询 1s，SSE 为加分项且接口不改） */
 export const POLL_INTERVAL_MS = 1000
 
-/** 强停顿必断阈值毫秒（停顿优先断句，规则一最高优先；与 cli --pause-split-ms / serve pauseSplitMs 对齐） */
-export const DEFAULT_PAUSE_SPLIT_MS = 900
+/** CLI 不可达时的统一重连间隔（5s；去掉导入页内的多层短重试）。 */
+export const PROBE_INTERVAL_MS = 5000
 
 export interface PingInfo {
   tool: string
@@ -39,17 +39,19 @@ export interface JobProgress {
 }
 
 /**
- * 断句参数快照（§4.6 可选表单字段；不传 = CLI 默认 gapMs 600 / pauseSplitMs 900 /
+ * 断句参数快照（§4.6 可选表单字段；不传 = CLI 默认 pauseSplitMs 900 /
  * maxWords 30 / maxSec 20 / minWords 3）。pauseSplitMs = 强停顿必断阈值：
  * 词间隙 ≥ 该值必断且短句并入不跨越（停顿优先断句，用户实测回归：句内长静音）。
  */
 export interface ParseParams {
-  gapMs?: number
   pauseSplitMs?: number
   maxWords?: number
   maxSec?: number
   minWords?: number
 }
+
+/** 前端三步展示；error/cancelled 单列，避免伪装成解析步骤。 */
+export type ParseStep = 'waiting' | 'transcribe' | 'segment' | 'align' | 'failed' | 'cancelled'
 
 /** serve 调用失败。kind 供 UI 区分降级呈现：unavailable = 探不过/不可达（CLI 未运行） */
 export class CliError extends Error {
@@ -151,9 +153,6 @@ export async function probeServe(base: string, timeoutMs: number = PROBE_TIMEOUT
   return null
 }
 
-/** 探针重试间隔（U6 回归：CLI 比 vite 慢是正常时序，失败态每 5s 重探，页面不永久停留「CLI 未运行」） */
-export const PROBE_RETRY_INTERVAL_MS = 5000
-
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 
 /**
@@ -166,7 +165,7 @@ export async function probeServeUntil(
   base: string,
   onResult: (cli: PingInfo | null) => void,
   cancelled: () => boolean = () => false,
-  intervalMs: number = PROBE_RETRY_INTERVAL_MS,
+  intervalMs: number = PROBE_INTERVAL_MS,
   timeoutMs: number = PROBE_TIMEOUT_MS,
   maxAttempts: number = Number.POSITIVE_INFINITY,
 ): Promise<PingInfo | null> {
@@ -185,20 +184,44 @@ export async function probeServeUntil(
   return null
 }
 
-/** 提交解析：multipart 字段名必须是 file（server.py 硬校验），断句参数随表单提交；
- * pauseSplitMs 不传也按默认值 900 提交（停顿优先断句为当前默认策略，显式落参数便于服务端审计） */
-export async function startParse(base: string, file: File, params: ParseParams = {}): Promise<{ jobId: string }> {
+/** 提交解析：multipart 字段名必须是 file；支持 File 或 IDB 取出的 Blob 重传。 */
+export async function startParse(
+  base: string,
+  blob: Blob,
+  fileName?: string,
+  params: ParseParams = {},
+): Promise<{ jobId: string }> {
   const fd = new FormData()
-  fd.append('file', file, file.name)
+  const rawName = fileName ?? (blob as { name?: unknown }).name
+  const name = typeof rawName === 'string' && rawName.trim().length > 0 ? rawName : 'upload'
+  fd.append('file', blob, name)
   for (const [key, value] of Object.entries(params)) {
     if (value !== undefined) fd.append(key, String(value))
   }
-  if (params.pauseSplitMs === undefined) fd.append('pauseSplitMs', String(DEFAULT_PAUSE_SPLIT_MS))
   const out = await requestJson<{ jobId: string }>(base, '/api/parse', { method: 'POST', body: fd })
   if (out === null || typeof out !== 'object' || typeof out.jobId !== 'string') {
     throw new CliError('bad-response', '服务没有返回 jobId，无法轮询进度')
   }
   return out
+}
+
+/** job 后端 phase → 前端三步。`done` 表示 CLI 已产出，前端入库/校验是第三步「对齐」。 */
+export function phaseToStep(phase: JobPhase): ParseStep {
+  switch (phase) {
+    case 'queued':
+      return 'waiting'
+    case 'decode':
+    case 'transcribe':
+      return 'transcribe'
+    case 'build':
+      return 'segment'
+    case 'done':
+      return 'align'
+    case 'error':
+      return 'failed'
+    case 'cancelled':
+      return 'cancelled'
+  }
 }
 
 export function getJob(base: string, jobId: string): Promise<JobProgress> {
@@ -246,7 +269,7 @@ export function humanizeJobError(raw: string | null | undefined): string {
 /** 任意错误 → 人话：unavailable 统一引导到 cli/README.md 的启动方法 */
 export function humanizeCliError(err: unknown): string {
   if (err instanceof CliError && err.kind === 'unavailable') {
-    return `CLI 未运行（cli/README.md 有启动方法）：在本机执行 cd cli && uv run dictbee-prep serve 后重试（探测地址 ${serveProbeBases().join(' 或 ')}）`
+    return `CLI 未运行：在本机执行 cd cli && ./serve.sh 后重试（探测地址 ${serveProbeBases().join(' 或 ')}）`
   }
   return err instanceof Error ? err.message : String(err)
 }

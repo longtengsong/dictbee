@@ -1,46 +1,51 @@
 /**
- * U11 · 复盘页（#/review/:setId · S7 + BR-12 收尾）。
- * 样式源 design/dictation/review.html（类名照抄，css 在 styles/screens/review.css）。
- * 编排层：状态对象 + 显式 render（§1.1）；聚合模型与模板纯函数在 ./review-view。
- *
- * 数据面：该课全部 attempts 经 storage/db 只读薄封装读取（同 U9 先例，repo 未暴露
- * 课程级 attempt 读 API），segments/media 经 repo 公开 API；写操作只经 repo 公开 API：
- * resetSegment（错句重练，重置终态回听写）、deleteMedia（级联清除，BR-12 入口）。
- * 导出 = 内存聚合产物 Blob 下载（错词 CSV / 成绩 JSON），零云端。
+ * 复盘页 controller（#/review/:setId）。
+ * 状态对象 + 显式 render；模板 ./review-view、聚合 ./review-model。
+ * 写操作只走 repo：resetSegments（勾选重练 / 清成绩）、deleteMedia（删课程）。
  */
 import '../styles/screens/review.css'
+import { armDanger, type DangerArmHandle } from '../components/confirm'
+import { showUndoToast } from '../components/undo-toast'
 import type { View } from '../router'
 import { STORE, allRows, withTransaction } from '../storage/db'
 import type { AttemptRow } from '../storage/db'
-import { RepoError, deleteMedia, getCourse, getSettings, listMedia, resetSegment } from '../storage/repo'
+import {
+  RepoError,
+  deleteMedia,
+  exportReviewJson,
+  getCourse,
+  getSettings,
+  resetSegments,
+} from '../storage/repo'
 import type { Course } from '../storage/repo'
-import { aggregateReview, buildExportPayload, wrongWordsCsv } from './review-model'
+import { backHtml, setBarActHandler, setBarContent, setBarLead } from './app-bar'
+import { buildReviewModel, wrongWordsCsv } from './review-model'
 import type { ReviewModel } from './review-model'
-import { barHtml, emptyHtml, leadHtml, screenHtml } from './review-view'
+import { barHtml, emptyHtml, screenHtml } from './review-view'
 import type { StorageInfo } from './review-view'
-import { setBarActHandler, setBarContent, setBarLead } from './app-bar'
 
 const fmtBytes = (bytes: number): string =>
-  bytes >= 1073741824 ? `${(bytes / 1073741824).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1048576))} MB`
+  bytes >= 1_073_741_824
+    ? `${(bytes / 1_073_741_824).toFixed(1)} GB`
+    : `${Math.max(1, Math.round(bytes / 1_048_576))} MB`
 
 interface ReviewState {
   setId: string
   course: Course | null
   model: ReviewModel | null
+  selectedIds: Set<string>
   storage: StorageInfo
   error: string | null
   notice: string | null
   busy: boolean
 }
 
-let state: ReviewState = freshState('')
-let host: HTMLElement | null = null
-
 function freshState(setId: string): ReviewState {
   return {
     setId,
     course: null,
     model: null,
+    selectedIds: new Set(),
     storage: { ok: true, persisted: null, usage: '存储检测中…', quota: '' },
     error: null,
     notice: null,
@@ -48,133 +53,280 @@ function freshState(setId: string): ReviewState {
   }
 }
 
-function showError(err: unknown): void {
-  state.error = err instanceof RepoError ? err.errors.join('；') : err instanceof Error ? err.message : String(err)
+function showError(error: unknown): string {
+  return error instanceof RepoError
+    ? error.errors.join('；')
+    : error instanceof Error
+      ? error.message
+      : String(error)
 }
 
-// ---------- 数据装载 ----------
+let state = freshState('')
+let host: HTMLElement | null = null
+let screenEl: HTMLElement | null = null
+let eventSignal: AbortController | null = null
+let dangerHandles: DangerArmHandle[] = []
+let generation = 0
+let unmountObserver: MutationObserver | null = null
+let detachFn: (() => void) | null = null
 
-/** 该课全部 attempts（repo 未暴露课程级读 API，按 U9 先例走 db 只读薄封装；getAll 一次 + 按 setId 过滤） */
+function detach(): void {
+  detachFn?.()
+  detachFn = null
+}
+
+/** 挂载：清旧全局监听 / armDanger handle；router replaceChildren 时由 observer 触发卸载。 */
+function attach(root: HTMLElement): number {
+  detach()
+  generation += 1
+  host = root
+  state = freshState('')
+  eventSignal = new AbortController()
+  const signal = eventSignal.signal
+  root.addEventListener('click', onClick, { signal })
+  root.addEventListener('change', onChange, { signal })
+
+  detachFn = () => {
+    eventSignal?.abort()
+    eventSignal = null
+    for (const handle of dangerHandles) handle.revert()
+    dangerHandles = []
+    unmountObserver?.disconnect()
+    unmountObserver = null
+    screenEl = null
+    host = null
+    setBarActHandler(null)
+  }
+
+  unmountObserver = new MutationObserver(() => {
+    if (!screenEl?.isConnected) detach()
+  })
+  return generation
+}
+
 async function loadAttemptsOfSet(segIds: ReadonlySet<string>): Promise<AttemptRow[]> {
-  const rows = await withTransaction([STORE.attempts], 'readonly', (tx) => allRows<AttemptRow>(tx, STORE.attempts))
-  return rows.filter((a) => segIds.has(a.segmentId))
+  if (segIds.size === 0) return []
+  const rows = await withTransaction([STORE.attempts], 'readonly', (tx) =>
+    allRows<AttemptRow>(tx, STORE.attempts),
+  )
+  return rows.filter((attempt) => segIds.has(attempt.segmentId)).sort((a, b) => a.seq - b.seq)
 }
 
-/** BR-12：存储用量估算（navigator.storage.estimate）+ persist 状态（同 home 侧栏口径） */
 async function loadStorage(): Promise<StorageInfo> {
   try {
     const persisted =
       typeof navigator.storage?.persisted === 'function' ? await navigator.storage.persisted() : null
-    const est = typeof navigator.storage?.estimate === 'function' ? await navigator.storage.estimate() : null
-    const usage = est?.usage != null ? fmtBytes(est.usage) : '存储可用'
-    const quota = est?.quota != null ? fmtBytes(est.quota) : ''
-    return { ok: true, persisted, usage, quota }
+    const estimate =
+      typeof navigator.storage?.estimate === 'function' ? await navigator.storage.estimate() : null
+    return {
+      ok: true,
+      persisted,
+      usage: estimate?.usage != null ? fmtBytes(estimate.usage) : '存储可用',
+      quota: estimate?.quota != null ? fmtBytes(estimate.quota) : '',
+    }
   } catch {
-    return { ok: false, persisted: null, usage: '存储不可用', quota: '' }
+    return { ok: false, persisted: null, usage: '本地存储不可用', quota: '' }
   }
 }
 
-async function bootstrap(): Promise<void> {
+async function loadReview(token: number): Promise<void> {
   try {
     const course = await getCourse(state.setId)
-    if (!host?.isConnected) return
+    if (token !== generation || !screenEl?.isConnected) return
     if (!course || !course.set) {
       state.course = null
+      state.model = null
       render()
       return
     }
+
     const [settings, attempts, storage] = await Promise.all([
       getSettings(),
-      loadAttemptsOfSet(new Set(course.segments.map((s) => s.id))),
+      loadAttemptsOfSet(new Set(course.segments.map((segment) => segment.id))),
       loadStorage(),
     ])
-    if (!host?.isConnected) return
+    if (token !== generation || !screenEl?.isConnected) return
+
+    const title = course.media.fileName.replace(/\.[^.]+$/, '') || course.media.fileName
     state.course = course
     state.storage = storage
-    const title = course.media.fileName.replace(/\.[^.]+$/, '') || course.media.fileName
-    state.model = aggregateReview(course.set.id, title, course.segments, attempts, settings.normRules)
+    state.model = buildReviewModel({
+      setId: course.set.id,
+      title,
+      segments: course.segments,
+      attempts,
+      rules: settings.normRules,
+    })
+    state.selectedIds = new Set(state.model.retryIds)
+    state.busy = false
     render()
-  } catch (err) {
-    if (!host?.isConnected) return
-    showError(err)
+  } catch (error) {
+    if (token !== generation || !screenEl?.isConnected) return
+    state.error = showError(error)
+    state.busy = false
     render()
   }
 }
-
-// ---------- 渲染 ----------
 
 function render(): void {
   if (!host || !host.isConnected) return
-  // 顶栏件收编进壳 app-bar（收尾批次 A · 单顶栏统一）：返回键 + crumb/状态/出口
-  setBarLead(leadHtml())
+  unmountObserver?.disconnect()
+  for (const handle of dangerHandles) handle.revert()
+  dangerHandles = []
+
+  setBarLead(backHtml('返回素材库'))
   if (!state.model) {
-    setBarContent(`<div class="bar-crumb"><span>复盘</span></div><span class="bar-grow"></span>`)
-    host.innerHTML = `<div class="review-host"><main class="review">${emptyHtml(
+    setBarContent('<div class="bar-crumb"><span>复盘</span></div><span class="bar-grow"></span>')
+    host.innerHTML = `<div class="review-host">${emptyHtml(
       state.error ? '复盘载入失败' : '载入中…',
-      state.error ? state.error : '',
-    )}</main></div>`
-    return
+      state.error ?? '',
+    )}</div>`
+    screenEl = host.querySelector<HTMLElement>('.review-host')
+  } else {
+    setBarContent(barHtml(state.model, state))
+    host.innerHTML = `<div class="review-host">${screenHtml(state.model, state.storage, state)}</div>`
+    screenEl = host.querySelector<HTMLElement>('main.review-page')
   }
-  setBarContent(barHtml(state.model, { error: state.error, notice: state.notice, busy: state.busy }))
-  host.innerHTML = `
-    <div class="review-host">
-      <main class="review">${screenHtml(state.model, state.storage)}</main>
-    </div>`
+
+  wireDangerActions()
+  syncSelection()
+  unmountObserver?.observe(host, { childList: true })
 }
 
-// ---------- 动作 ----------
+function wireDangerActions(): void {
+  const token = generation
+  const clearScores = screenEl?.querySelector<HTMLButtonElement>('[data-danger="clear-scores"]')
+  if (clearScores) {
+    dangerHandles.push(
+      armDanger(clearScores, {
+        confirmLabel: '确认清除全部成绩',
+        onConfirm: () => clearAllScores(token),
+      }),
+    )
+  }
+  const deleteCourse = screenEl?.querySelector<HTMLButtonElement>('[data-danger="delete-course"]')
+  if (deleteCourse) {
+    dangerHandles.push(
+      armDanger(deleteCourse, {
+        confirmLabel: '确认删除课程',
+        onConfirm: () => deleteCurrentCourse(token),
+      }),
+    )
+  }
+}
+
+function syncSelection(): void {
+  const retryButton = screenEl?.querySelector<HTMLButtonElement>('[data-ref="retry-selected"]')
+  const selectAll = screenEl?.querySelector<HTMLInputElement>('[data-ref="select-all"]')
+  if (!retryButton || !state.model) return
+  const candidates = state.model.retryIds
+  const selectedCount = candidates.filter((id) => state.selectedIds.has(id)).length
+  retryButton.disabled = selectedCount === 0 || state.busy
+  retryButton.innerHTML = `<svg aria-hidden="true"><use href="/icons.svg#i-replay"/></svg>重练选中（${selectedCount}）`
+  if (selectAll) {
+    selectAll.checked = candidates.length > 0 && selectedCount === candidates.length
+    selectAll.indeterminate = selectedCount > 0 && selectedCount < candidates.length
+  }
+}
 
 function download(name: string, mime: string, text: string): void {
   const url = URL.createObjectURL(new Blob([text], { type: mime }))
-  const a = document.createElement('a')
-  a.href = url
-  a.download = name
-  a.rel = 'noopener'
-  document.body.appendChild(a)
-  a.click()
-  a.remove()
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = name
+  anchor.rel = 'noopener'
+  document.body.appendChild(anchor)
+  anchor.click()
+  anchor.remove()
+  window.setTimeout(() => URL.revokeObjectURL(url), 1_000)
 }
 
-/** 错句重练：放弃档句子重置终态（resetSegment，历史不回溯）→ 听写页落点 = 首个重置句（FR-5.3） */
-async function retryWrong(): Promise<void> {
-  const model = state.model
-  if (!model || state.busy || model.retryIds.length === 0) return
+async function resetSelected(token: number, ids: readonly string[], message: string): Promise<void> {
+  if (state.busy || ids.length === 0) return
   state.busy = true
   state.error = null
   render()
   try {
-    for (const id of model.retryIds) await resetSegment(id)
+    await resetSegments(ids)
+    if (token !== generation || !screenEl?.isConnected) return
     state.busy = false
-    location.hash = `#/dictation/${encodeURIComponent(model.setId)}`
-  } catch (err) {
+    await loadReview(token)
+    showUndoToast({ message, durationMs: 5_000 })
+  } catch (error) {
+    if (token !== generation || !screenEl?.isConnected) return
     state.busy = false
-    showError(err)
+    state.error = showError(error)
     render()
   }
 }
 
-/** BR-12 清除入口（deleteMedia 单事务级联 media→sets→segments→attempts） */
-async function clearCourse(): Promise<void> {
-  const course = state.course
-  if (!course) return
-  const name = course.media.fileName.replace(/\.[^.]+$/, '') || course.media.fileName
-  if (!confirm(`清除课程「${name}」？视频、句单与全部练习记录将一并删除，不可恢复。`)) return
-  await deleteMedia(course.media.id)
-  location.hash = '#/home'
+async function retrySelected(token: number): Promise<void> {
+  await resetSelected(token, [...state.selectedIds], `已重置 ${state.selectedIds.size} 句，可继续听写`)
 }
 
-async function clearAll(): Promise<void> {
-  const count = (await listMedia()).length
-  if (!confirm(`清除全部 ${count} 门课程？所有视频、句单与练习记录将一并删除，不可恢复。`)) return
-  for (const m of await listMedia()) await deleteMedia(m.id)
-  location.hash = '#/home'
+async function clearAllScores(token: number): Promise<void> {
+  const ids = state.model?.segments.map((segment) => segment.id) ?? []
+  await resetSelected(token, ids, `已清除 ${ids.length} 句成绩`)
+}
+
+async function deleteCurrentCourse(token: number): Promise<void> {
+  const course = state.course
+  if (!course || state.busy) return
+  state.busy = true
+  state.error = null
+  render()
+  try {
+    await deleteMedia(course.media.id)
+    if (token !== generation || !screenEl?.isConnected) return
+    location.hash = '#/home'
+  } catch (error) {
+    if (token !== generation || !screenEl?.isConnected) return
+    state.busy = false
+    state.error = showError(error)
+    render()
+  }
+}
+
+async function exportJson(): Promise<void> {
+  const model = state.model
+  if (!model) return
+  try {
+    const payload = await exportReviewJson(model.setId, new Date())
+    download(
+      `dictbee-review-${model.title}.json`,
+      'application/json;charset=utf-8',
+      JSON.stringify(payload, null, 2),
+    )
+    state.error = null
+    state.notice = '成绩 JSON 已导出'
+    render()
+  } catch (error) {
+    state.error = showError(error)
+    state.notice = null
+    render()
+  }
+}
+
+function exportCsv(): void {
+  const model = state.model
+  if (!model) return
+  try {
+    download(`dictbee-wrong-words-${model.title}.csv`, 'text/csv;charset=utf-8', wrongWordsCsv(model.words))
+    state.error = null
+    state.notice = '错词 CSV 已导出'
+    render()
+  } catch {
+    state.error = '导出错词 CSV 失败，请重试'
+    state.notice = null
+    render()
+  }
 }
 
 async function requestPersist(): Promise<void> {
   if (typeof navigator.storage?.persist !== 'function') {
     state.notice = '当前浏览器不支持持久化申请'
-    return render()
+    render()
+    return
   }
   const granted = await navigator.storage.persist()
   state.notice = granted ? '已开启持久化存储' : '浏览器暂未授予持久化（多次使用后通常会放行）'
@@ -182,53 +334,57 @@ async function requestPersist(): Promise<void> {
   render()
 }
 
-function onClick(ev: MouseEvent): void {
-  const t = (ev.target as HTMLElement | null)?.closest<HTMLElement>('[data-act]')
-  if (!t || t.dataset.act === undefined) return
-  switch (t.dataset.act) {
-    case 'retry':
-      return void retryWrong()
-    case 'export-csv': {
-      const m = state.model
-      if (m) download(`dictbee-wrong-words-${m.title}.csv`, 'text/csv;charset=utf-8', wrongWordsCsv(m.words))
-      return
-    }
-    case 'export-json': {
-      const m = state.model
-      if (m) {
-        download(
-          `dictbee-review-${m.title}.json`,
-          'application/json;charset=utf-8',
-          JSON.stringify(buildExportPayload(m), null, 2),
-        )
-      }
-      return
-    }
+function onClick(event: MouseEvent): void {
+  const target = (event.target as HTMLElement | null)?.closest<HTMLElement>('[data-act]')
+  if (!target || target.dataset.act === undefined) return
+  const token = generation
+  switch (target.dataset.act) {
+    case 'retry-selected':
+      return void retrySelected(token)
+    case 'export-csv':
+      return exportCsv()
+    case 'export-json':
+      return void exportJson()
     case 'persist':
-      return void requestPersist()
-    case 'clear-course':
-      return void clearCourse().catch((err) => {
-        showError(err)
-        render()
-      })
-    case 'clear-all':
-      return void clearAll().catch((err) => {
-        showError(err)
+      return void requestPersist().catch((error) => {
+        state.error = showError(error)
+        state.notice = null
         render()
       })
   }
 }
 
-// ---------- 入口 ----------
+function onChange(event: Event): void {
+  if (!state.model) return
+  const target = event.target
+  if (!(target instanceof HTMLInputElement)) return
+
+  if (target.matches('[data-ref="select-all"]')) {
+    state.selectedIds = target.checked ? new Set(state.model.retryIds) : new Set()
+    screenEl?.querySelectorAll<HTMLInputElement>('.retry-list .check').forEach((checkbox) => {
+      const checked = state.selectedIds.has(checkbox.dataset.segId ?? '')
+      checkbox.checked = checked
+      checkbox.closest('.retry-row')?.classList.toggle('on', checked)
+    })
+    syncSelection()
+    return
+  }
+
+  const segId = target.dataset.segId
+  if (!segId) return
+  if (target.checked) state.selectedIds.add(segId)
+  else state.selectedIds.delete(segId)
+  syncSelection()
+}
 
 export const reviewView: View = (root, params) => {
-  host = root
-  state = freshState(params.setId ?? '')
-  root.innerHTML = `<div class="review-host"><main class="review">${emptyHtml('载入中…')}</main></div>`
-  root.onclick = onClick
-  // 顶栏在 #view 外（header.app-bar 是兄弟节点），data-act 点击冒泡不进 root.onclick：
-  // 壳槽委托接通本屏 onClick（顶栏「导出成绩 JSON」export-json /「错句重练」retry，与屏内
-  // 同名 act 同分支）；路由离开经 resetBar 统一清理，重入覆盖注册不累积（照 sentences-edit 同型接线）
+  const token = attach(root)
+  state.setId = params.setId ?? ''
+  root.innerHTML = `<div class="review-host">${emptyHtml('载入中…')}</div>`
+  screenEl = root.querySelector<HTMLElement>('.review-host')
+  setBarLead(backHtml('返回素材库'))
+  setBarContent('<div class="bar-crumb"><span>复盘</span></div><span class="bar-grow"></span>')
   setBarActHandler(onClick)
-  void bootstrap()
+  unmountObserver?.observe(root, { childList: true })
+  void loadReview(token)
 }

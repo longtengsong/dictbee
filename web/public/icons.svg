@@ -2,7 +2,7 @@
   <!-- DictBee 线性图标 · 24 网格 · stroke 1.75 · 圆角端点 -->
 
   <symbol id="i-bee" viewBox="0 0 24 24">
-    <g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+    <g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
       <ellipse cx="12" cy="14" rx="5" ry="6"/>
       <path d="M9.5 11h5M9 14.5h6M9.7 18h4.6"/>
       <path d="M7.5 8.5C5.5 6 3 6.5 3.5 8.5S7 11 8 10"/>
@@ -249,6 +249,37 @@
 
   <symbol id="i-arrow-r" viewBox="0 0 24 24">
     <path d="M4 12h15M14 7l5 5-5 5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+  </symbol>
+
+  <!-- 方向 B「纸页教材」新增：返回 / 遮挡区 / 撤销 / 批改 -->
+  <symbol id="i-arrow-l" viewBox="0 0 24 24">
+    <g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M19.5 12h-15"/>
+      <path d="M10.5 6l-6 6 6 6"/>
+    </g>
+  </symbol>
+  <symbol id="i-mask" viewBox="0 0 24 24">
+    <g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="3" y="5" width="18" height="14" rx="1.5"/>
+      <path d="M3 15h18" stroke-dasharray="2 3"/>
+    </g>
+  </symbol>
+  <symbol id="i-undo" viewBox="0 0 24 24">
+    <g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M4 9h9a6 6 0 010 12H7"/>
+      <path d="M8 5L4 9l4 4"/>
+    </g>
+  </symbol>
+  <symbol id="i-cross" viewBox="0 0 24 24">
+    <path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+  </symbol>
+
+  <symbol id="i-external" viewBox="0 0 24 24">
+    <g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M9 5H5.5A1.5 1.5 0 004 6.5v12A1.5 1.5 0 005.5 20h12a1.5 1.5 0 001.5-1.5V15"/>
+      <path d="M14 4h6v6"/>
+      <path d="M20 4l-9 9"/>
+    </g>
   </symbol>
 
   <symbol id="i-folder" viewBox="0 0 24 24">

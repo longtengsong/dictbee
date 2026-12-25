@@ -1,53 +1,70 @@
-/* ============================================================
-   设置面板（收尾批次 A · P0）：顶栏齿轮 → 右侧滑入浮层。
-   样式全部复用 tokens.css 变量与 app.css 公共件（.seg / .icon-btn / .btn），
-   深浅色随系统自动生效；触屏点击区 ≥44px（.set-switch / .set-seg button）。
-   设计稿没有对应屏（原型各页 app-bar 的 #settings 锚点），本文件全部为
-   「实现补充」，类名以 .set- / .settings- 前缀与照抄区隔。
-   ============================================================ */
+/* 设置浮层：书口纸页。1180 满宽；≥1440 收为 760px 居中；颜色只用 token。 */
 
 .settings-root {
   position: fixed;
   inset: 0;
-  z-index: 80; /* 高于句单编辑视频浮窗（z 60）：设置浮层是最上层 */
+  z-index: 80;
 }
 
-/* 点面板外关闭的暗层：与听写遮罩同色变量，浅深色各自动适配 */
 .settings-scrim {
   position: absolute;
   inset: 0;
   background: var(--scrim);
   opacity: 0;
-  transition: opacity 0.22s ease;
+  transition: opacity 0.2s ease;
 }
 
-/* 面板：右侧滑入；高度吃满，内容自滚；小屏收窄到 92vw */
-.settings-panel {
+.settings-panel.paper-dialog {
   position: absolute;
   top: 0;
+  left: 0;
   right: 0;
   bottom: 0;
-  width: min(420px, 92vw);
+  width: 100%;
+  max-width: none;
+  max-height: none;
   display: flex;
   flex-direction: column;
-  background: var(--surface);
-  border-left: 1px solid var(--line);
+  overflow: hidden;
+  background: var(--sheet);
+  border: 1px solid var(--hairline);
   box-shadow: var(--shadow-2);
-  transform: translateX(102%);
-  transition: transform 0.24s cubic-bezier(0.2, 0.8, 0.2, 1);
+  opacity: 0;
+  transform: translateY(2.2vh);
+  transition: opacity 0.2s ease, transform 0.24s cubic-bezier(0.2, 0.8, 0.2, 1);
   padding-bottom: calc(var(--safe-b, 0px) + 4px);
 }
-.settings-root.open .settings-panel { transform: translateX(0); }
+
+@media (min-width: 1440px) {
+  .settings-panel.paper-dialog {
+    top: max(24px, calc((100vh - min(760px, calc(100vh - 48px))) / 2));
+    left: 50%;
+    right: auto;
+    bottom: auto;
+    width: 760px;
+    max-width: calc(100vw - 48px);
+    max-height: min(760px, calc(100vh - 48px));
+    transform: translate(-50%, 2.2vh);
+    border-radius: var(--r-lg);
+  }
+}
+
+.settings-root.open .settings-panel.paper-dialog {
+  opacity: 1;
+  transform: translateY(0);
+}
+@media (min-width: 1440px) {
+  .settings-root.open .settings-panel.paper-dialog { transform: translate(-50%, 0); }
+}
 .settings-root.open .settings-scrim { opacity: 1; }
 
-/* 头部：标题 + 关闭 */
 .set-head {
   flex: none;
   display: flex;
   align-items: center;
   gap: var(--sp-2);
   padding: var(--sp-3) var(--sp-4);
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--hairline);
 }
 .set-head h2 {
   display: flex;
@@ -60,16 +77,36 @@
 .set-head h2 svg { width: 20px; height: 20px; color: var(--muted); }
 .set-head .icon-btn { margin-left: auto; }
 
-/* 内容区：滚动主体 */
+.dialog-subhead {
+  flex: none;
+  padding: var(--sp-3) var(--sp-4);
+  border-bottom: 1px solid var(--hairline);
+  color: var(--muted);
+  font-size: var(--fs-12);
+  line-height: 1.65;
+}
+.dialog-subhead b { color: var(--ink); }
+
 .set-body {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   padding: var(--sp-4);
-  display: flex;
-  flex-direction: column;
+  display: grid;
   gap: var(--sp-4);
+  align-content: start;
 }
+@media (min-width: 1440px) {
+  .set-body {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0;
+    padding: 0;
+  }
+  .set-body .set-sec { padding: var(--sp-3) var(--sp-4); }
+  .set-body .set-sec:nth-of-type(odd) { border-right: 1px solid var(--hairline); }
+  .set-body .set-sec:nth-of-type(-n+2) { border-bottom: 1px solid var(--hairline); }
+}
+
 .set-sec { display: flex; flex-direction: column; gap: 2px; }
 .set-sec h3 {
   font-size: var(--fs-13);
@@ -78,29 +115,22 @@
   letter-spacing: 0.04em;
   padding: var(--sp-2) 2px;
 }
-.set-note {
-  font-size: var(--fs-12);
-  color: var(--muted);
-  line-height: 1.6;
-  padding: 0 2px var(--sp-2);
-}
 
-/* ---- 设置行：文字说明左、控件右；窄面板自动折行不裁字 ---- */
 .set-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--sp-3);
   flex-wrap: wrap;
+  min-height: 44px;
   padding: var(--sp-2) 2px;
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--hairline);
 }
 .set-row:last-child { border-bottom: 0; }
 .set-txt { flex: 1 1 220px; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .set-txt b { font-size: var(--fs-15); font-weight: 600; color: var(--ink); }
 .set-txt small { font-size: var(--fs-12); color: var(--muted); line-height: 1.55; }
 
-/* ---- 开关（role=switch）：轨道 51×31，点击区垫到 ≥44×44 ---- */
 .set-switch {
   flex: none;
   width: 44px;
@@ -115,8 +145,8 @@
   width: 51px;
   height: 31px;
   border-radius: var(--r-full);
-  background: var(--surface-2);
-  border: 1px solid var(--line);
+  background: var(--sheet-2);
+  border: 1px solid var(--hairline);
   transition: background 0.18s, border-color 0.18s;
 }
 .set-switch .knob::after {
@@ -127,45 +157,51 @@
   width: 25px;
   height: 25px;
   border-radius: 50%;
-  background: var(--surface);
+  background: var(--sheet);
   box-shadow: var(--shadow-1);
   transition: transform 0.18s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
-.set-switch[aria-checked='true'] .knob { background: var(--accent); border-color: var(--accent); }
+.set-switch[aria-checked='true'] .knob { background: var(--honey-2); border-color: var(--honey-2); }
 .set-switch[aria-checked='true'] .knob::after { transform: translateX(20px); }
-.set-switch:hover .knob { border-color: var(--muted); }
-.set-switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.set-switch[disabled] { cursor: not-allowed; }
+.set-switch[disabled] .knob { opacity: 0.45; }
+.set-switch:hover:not([disabled]) .knob { border-color: var(--muted); }
+.set-switch:focus-visible { outline: 2px solid var(--honey-2); outline-offset: 1px; }
 
-/* ---- 分段选择（复用 app.css .seg；设置面板内加大点击区到 ≥44） ---- */
 .set-seg { flex: none; }
 .set-seg button {
-  min-height: 44px;
-  padding: 0 16px;
-  display: inline-flex;
-  align-items: baseline;
-  gap: 3px;
+  min-height: 40px;
+  padding: 0 14px;
 }
-.set-seg button small { font-size: 11px; color: var(--muted); }
-.set-seg button.on small { color: var(--ink); opacity: 0.72; }
-.set-seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.set-seg button:focus-visible { outline: 2px solid var(--honey-2); outline-offset: 1px; }
 
-/* 恢复默认 + 已保存角标 */
-.set-foot {
+.effect-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: var(--sp-2) 2px 0;
+  font-size: var(--fs-12);
+  color: var(--muted);
+}
+.effect-note svg { width: 15px; height: 15px; }
+
+.storage-row { align-items: flex-start; }
+.storage-row .btn { margin-top: 6px; }
+
+.dialog-foot {
+  flex: none;
   display: flex;
   align-items: center;
   gap: var(--sp-3);
-  padding: var(--sp-2) 2px 0;
+  padding: var(--sp-3) var(--sp-4);
+  border-top: 1px solid var(--hairline);
 }
-.set-saved { font-size: var(--fs-12); color: var(--good); font-weight: 600; min-height: 18px; }
-.set-footnote {
-  font-size: var(--fs-12);
-  color: var(--muted);
-  line-height: 1.6;
-  border-top: 1px dashed var(--line);
-  padding: var(--sp-3) 2px 0;
-}
+.dialog-foot .note { min-width: 0; color: var(--muted); font-size: var(--fs-12); }
+.dialog-foot .btn { margin-left: auto; flex: none; }
 
-/* 系统减弱动效：关掉侧滑/开关过渡 */
 @media (prefers-reduced-motion: reduce) {
-  .settings-scrim, .settings-panel, .set-switch .knob, .set-switch .knob::after { transition: none; }
+  .settings-scrim,
+  .settings-panel.paper-dialog,
+  .set-switch .knob,
+  .set-switch .knob::after { transition: none; }
 }

@@ -53,7 +53,9 @@ class Job:
     path: Path
     args: argparse.Namespace
     created: float = field(default_factory=time.monotonic)
-    phase: str = "queued"           # queued|decode|transcribe|build|done|error|cancelled
+    # phase 枚举固定为 queued / decode / transcribe / build / done / error / cancelled；
+    # UNFINISHED_PHASES 只收前四个未终态。
+    phase: str = "queued"
     pct: float = 0.0
     eta_sec: Optional[float] = None
     error: Optional[str] = None
@@ -141,11 +143,12 @@ class JobManager:
 
         return argparse.Namespace(
             model=self.model_name, model_dir=self.model_dir, language="en", device="auto",
-            gap_ms=num("gapMs", 600, 1, "词间隙阈值毫秒 gapMs"),
             pause_split_ms=num("pauseSplitMs", 900, 1, "强停顿必断阈值毫秒 pauseSplitMs"),
             max_words=num("maxWords", 30, 1, "单句词数上限 maxWords"),
-            max_sec=num("maxSec", 20), min_words=num("minWords", 3),
+            max_sec=num("maxSec", 20, 1, "单句时长上限秒 maxSec"),
+            min_words=num("minWords", 3, 1, "短句并入阈值词数 minWords"),
             pad_start_ms=num("padStartMs", 150, 0, "句首气口毫秒 padStartMs"),
+            drop_low_conf=True,  # 服务端默认开启，不作为 /api/parse 表单字段
             initial_prompt=text("initialPrompt"),
             hotwords=text("hotwords"),
         )
