@@ -6,7 +6,24 @@
  * 导出/确认/路由离开）动手前先把未落库文本经 pendingTextWrite 给出的那笔写落库 —— 未保存内容不静默丢。
  */
 import { describe, expect, it } from 'vitest'
-import { AUDITION_LOOP_GAP_MS, auditionRangeOf, boundaryMoved, cancelRevert, cancelTextRevert, collapsedPanel, contextRangeOf, loopPlanOf, pendingTextWrite, saveNotice } from './sentences-edit.state'
+import {
+  AUDITION_LOOP_GAP_MS,
+  auditionRangeOf,
+  boundaryMoved,
+  cancelRevert,
+  cancelTextRevert,
+  checkedProgressOf,
+  clampSplitIndex,
+  clampSplitMs,
+  collapsedPanel,
+  contextRangeOf,
+  initialSplitMs,
+  loopPlanOf,
+  neighborRows,
+  pendingTextWrite,
+  saveNotice,
+  splitPreviewOf,
+} from './sentences-edit.state'
 import type { SegmentRow, TimeDraft } from './sentences-edit.view'
 
 // ---------- 夹具 ----------
@@ -40,6 +57,89 @@ describe('collapsedPanel（回归：保存/取消必须清 selectedId，面板�
       originText: null,
       splitId: null,
     })
+  })
+})
+
+describe('checkedProgressOf（IMP-007：「已核 n/N」由当前句序号推导，不新增持久化字段）', () => {
+  it('未选中 = 0；当前句计入已核：选中第 n 句（index n-1）= n', () => {
+    const rows = [seg({ index: 0 }), seg({ id: 'set-1:1', index: 1 }), seg({ id: 'set-1:2', index: 2 })]
+    expect(checkedProgressOf(rows, null)).toEqual({ checked: 0, total: 3, percent: 0 })
+    expect(checkedProgressOf(rows, 'set-1:0')).toEqual({ checked: 1, total: 3, percent: 33 })
+    expect(checkedProgressOf(rows, 'set-1:1')).toEqual({ checked: 2, total: 3, percent: 67 })
+    expect(checkedProgressOf(rows, 'set-1:2')).toEqual({ checked: 3, total: 3, percent: 100 })
+  })
+
+  it('空句单 progress 为 0；selectedId 找不到行也按未选中处理', () => {
+    expect(checkedProgressOf([], 'missing')).toEqual({ checked: 0, total: 0, percent: 0 })
+  })
+})
+
+describe('neighborRows（IMP-007：顺序核对按落库 index 找相邻句）', () => {
+  it('中间句返回前后句；首句无上一句、末句无下一句', () => {
+    const first = seg({ index: 0 })
+    const second = seg({ id: 'set-1:1', index: 1, startMs: 5000, endMs: 9000 })
+    const third = seg({ id: 'set-1:2', index: 2, startMs: 10000, endMs: 14000 })
+    expect(neighborRows([first, second, third], second.id)).toEqual({ prev: first, next: third })
+    expect(neighborRows([first, second, third], first.id).prev).toBeNull()
+    expect(neighborRows([first, second, third], third.id).next).toBeNull()
+  })
+
+  it('未选中或 id 找不到 → 两邻都为 null', () => {
+    expect(neighborRows([seg()], null)).toEqual({ prev: null, next: null })
+    expect(neighborRows([seg()], 'missing')).toEqual({ prev: null, next: null })
+  })
+})
+
+describe('initialSplitMs / clampSplitMs（IMP-009/011：拆分点默认中点，±100ms 只在开区间内移动）', () => {
+  it('默认区间中点；越界值钳到 start+100 / end-100', () => {
+    expect(initialSplitMs(seg())).toBe(2500)
+    expect(clampSplitMs(seg(), 100)).toBe(1100)
+    expect(clampSplitMs(seg(), 5000)).toBe(3900)
+    expect(clampSplitMs(seg(), 2450)).toBe(2450)
+  })
+
+  it('非法/非有限值回中点；小数四舍五入', () => {
+    expect(clampSplitMs(seg(), Number.NaN)).toBe(2500)
+    expect(clampSplitMs(seg(), 2450.4)).toBe(2450)
+    expect(clampSplitMs(seg(), 2450.6)).toBe(2451)
+  })
+})
+
+describe('clampSplitIndex（IMP-009：词界至少 1，且不超过最后一个词前）', () => {
+  it('下限钳 1、上限钳 words.length-1；非法值钳 1', () => {
+    expect(clampSplitIndex('one two three', 0)).toBe(1)
+    expect(clampSplitIndex('one two three', 2)).toBe(2)
+    expect(clampSplitIndex('one two three', 99)).toBe(2)
+    expect(clampSplitIndex('one two three', 1.9)).toBe(1)
+  })
+})
+
+describe('splitPreviewOf（IMP-009/011：文本、两半时间与试听范围由同一状态推导）', () => {
+  it('第 2 词前拆分 → 前两词 / 后一词，时间两半共享 splitMs', () => {
+    const preview = splitPreviewOf(seg(), 2, 2000)
+    expect(preview).toEqual({
+      splitMs: 2000,
+      wordIndex: 2,
+      firstText: 'She has',
+      secondText: 'a dog.',
+      firstRange: { startMs: 1000, endMs: 2000 },
+      secondRange: { startMs: 2000, endMs: 4000 },
+      canSplit: true,
+    })
+  })
+
+  it('splitMs 未定 → 默认中点；越界拆分点被钳到开区间边界', () => {
+    expect(splitPreviewOf(seg(), 2, null).splitMs).toBe(2500)
+    expect(splitPreviewOf(seg(), 2, 100).firstRange).toEqual({ startMs: 1000, endMs: 1100 })
+    expect(splitPreviewOf(seg(), 2, 100).secondRange).toEqual({ startMs: 1100, endMs: 4000 })
+  })
+
+  it('一词（或空白）不能拆分；词界越界仍能给出安全预览', () => {
+    const preview = splitPreviewOf(seg({ text: 'one' }), 5, null)
+    expect(preview.canSplit).toBe(false)
+    expect(preview.wordIndex).toBe(1)
+    expect(preview.firstText).toBe('one')
+    expect(preview.secondText).toBe('')
   })
 })
 

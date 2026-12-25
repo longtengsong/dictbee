@@ -1,13 +1,10 @@
 /**
- * U10 句单编辑屏渲染层用例：同语法句段徽标（CLI v2.1 组标记）+ 视频开关（顶栏入口 / 浮窗）。
- * 拆分段行带「第 n/m 段」角标（.fixed-mark.part，复用既有角标件与 good token）；
- * 整句未拆 / partCount=1 的行不出徽标。screenHtml/barHtml 为纯字符串模板，无 DOM。
+ * 句单核对页渲染层（IMP-007/008/010）：目录行 + 编辑面板 + 拆分面板 + 列表头开关。
+ * view 是纯模板；这里锁 DOM 契约与“已核 n/N”由当前行序号推导，不测 controller 副作用。
  */
 import { describe, expect, it } from 'vitest'
-import type { MediaRow, SegmentRow, SetRow } from '../storage/db'
-import type { Course } from '../storage/repo'
 import { barHtml, screenHtml } from './sentences-edit.view'
-import type { EditState } from './sentences-edit.view'
+import type { Course, EditState, SegmentRow, SetRow, MediaRow } from './sentences-edit.view'
 
 const setId = 'set-1'
 
@@ -34,7 +31,7 @@ const set: SetRow = {
 
 const media: MediaRow = {
   id: setId,
-  fileName: '1.mp4',
+  fileName: 'unit4-modal.mp4',
   kind: 'video',
   mime: 'video/mp4',
   durationMs: 30_000,
@@ -43,9 +40,7 @@ const media: MediaRow = {
   createdAt: 0,
 }
 
-type Part = { groupId: string; partIndex: number; partCount: number }
-
-const seg = (index: number, text: string, part?: Part): SegmentRow => ({
+const seg = (index: number, text: string): SegmentRow => ({
   id: `${setId}:${index}`,
   setId,
   mediaId: setId,
@@ -57,20 +52,24 @@ const seg = (index: number, text: string, part?: Part): SegmentRow => ({
   boundaryAdjusted: false,
   outcome: null,
   lastActiveAt: 0,
-  ...(part ?? {}),
 })
 
-const state = (segments: SegmentRow[], over: Partial<EditState> = {}): EditState => ({
-  course: { media, set, segments } satisfies Course,
+const segments = (count = 3): SegmentRow[] => Array.from({ length: count }, (_, i) => seg(i, `Sentence ${i + 1} words.`))
+
+const course = (rows: SegmentRow[] = segments()): Course => ({ media, set, segments: rows })
+
+const state = (over: Partial<EditState> = {}): EditState => ({
+  course: course(),
   selectedId: null,
+  panelOpen: false,
   textDraft: '',
   timeDraft: null,
   originDraft: null,
   originText: null,
   splitId: null,
-  splitWordIndex: 0,
+  splitWordIndex: 1,
+  splitMs: null,
   playingId: null,
-  videoOpen: false,
   loopOn: false,
   ctxOn: false,
   error: null,
@@ -78,56 +77,102 @@ const state = (segments: SegmentRow[], over: Partial<EditState> = {}): EditState
   ...over,
 })
 
-describe('句单编辑页 · 同语法句段徽标', () => {
-  it('拆分段行带「第 n/m 段」徽标（fixed-mark part）；同组段相邻各自可见', () => {
-    const html = screenHtml(
-      state([
-        seg(0, 'Alpha one.', { groupId: 'g1', partIndex: 1, partCount: 2 }),
-        seg(1, 'Alpha two.', { groupId: 'g1', partIndex: 2, partCount: 2 }),
-        seg(2, 'Beta whole.'),
-      ]),
-    )
-    expect(html).toContain('<span class="fixed-mark part">第 1/2 段</span>')
-    expect(html).toContain('<span class="fixed-mark part">第 2/2 段</span>')
+const selected = (over: Partial<EditState> = {}): EditState => state({
+  selectedId: 'set-1:0',
+  panelOpen: true,
+  textDraft: 'Sentence 1 words.',
+  timeDraft: { startMs: 0, endMs: 4_000 },
+  originDraft: { startMs: 0, endMs: 4_000 },
+  originText: 'Sentence 1 words.',
+  ...over,
+})
+
+describe('句单核对页 · 目录行结构', () => {
+  it('每行带 data-seg-id 与行内动作；当前行带 data-current', () => {
+    const html = screenHtml(selected())
+    expect(html).toContain('data-seg-id="set-1:0"')
+    expect(html).toContain('data-seg-id="set-1:1"')
+    expect(html).toContain('data-current="true"')
+    expect(html).toContain('data-act="play"')
+    expect(html).toContain('data-act="edit"')
+    expect(html).toContain('data-act="split"')
+    expect(html).toContain('data-act="merge"')
   })
 
-  it('整句未拆与 partCount=1 的行不出段徽标', () => {
-    const html = screenHtml(
-      state([
-        seg(0, 'Alpha one.', { groupId: 'g1', partIndex: 1, partCount: 2 }),
-        seg(1, 'Beta whole.'),
-        seg(2, 'Whole again.', { groupId: 'g2', partIndex: 1, partCount: 1 }),
-      ]),
-    )
-    expect(html.match(/fixed-mark part/g)).toHaveLength(1)
-    expect(html).not.toContain('第 1/1 段')
+  it('进入页默认当前第一句时，pill 显示 1 / N（IMP-007）', () => {
+    const html = screenHtml(state({ selectedId: 'set-1:0' }))
+    expect(html).toContain('已核 1 / 3')
+    expect(html).toContain('data-seg-id="set-1:0" data-current="true"')
+    expect(html).not.toContain('data-ref="text-in"')
+  })
+
+  it('第一句不提供并到上一句动作；普通句提供', () => {
+    const html = screenHtml(selected())
+    expect(html).toContain('aria-label="第一句不能并句"')
+    expect(html).toContain('aria-label="并到上一句"')
   })
 })
 
-describe('句单编辑页 · 视频开关（barHtml）', () => {
-  it('收起态出「显示视频」+ aria-pressed=false；展开态出「收起视频」+ aria-pressed=true', () => {
-    const closed = barHtml(state([seg(0, 'Alpha one.')], { videoOpen: false }))
-    expect(closed).toContain('显示视频')
-    expect(closed).not.toContain('收起视频')
-    expect(closed).toContain('aria-pressed="false"')
-    const open = barHtml(state([seg(0, 'Alpha one.')], { videoOpen: true }))
-    expect(open).toContain('收起视频')
-    expect(open).toContain('aria-pressed="true"')
+describe('句单核对页 · 编辑面板', () => {
+  it('文本输入、上下句导航和自动保存注记齐全；没有独立保存/取消面板（IMP-008）', () => {
+    const html = screenHtml(selected())
+    expect(html).toContain('data-ref="text-in"')
+    expect(html).toContain('data-act="nav-prev"')
+    expect(html).toContain('data-act="nav-next"')
+    expect(html).toContain('改动即时保存 · 本次编辑可撤销')
+    expect(html).toContain('data-act="panel-undo"')
+    expect(html).not.toContain('data-act="save"')
+    expect(html).not.toContain('data-act="cancel"')
   })
 
-  it('选中的展开区带「循环本段」开关（checkbox，随 loopOn 预勾选）', () => {
-    const off = screenHtml(state([seg(0, 'Alpha one.')], { selectedId: 'set-1:0', loopOn: false }))
+  it('拆分面板有点词、±100ms、试听与确认/收起（IMP-009/011）', () => {
+    const html = screenHtml(selected({ splitId: 'set-1:0', splitWordIndex: 2, splitMs: 2_000 }))
+    expect(html).toContain('data-ref="split-panel"')
+    expect(html).toContain('data-act="split-word"')
+    expect(html).toContain('data-act="split-step"')
+    expect(html).toContain('data-ref="split-time"')
+    expect(html).toContain('data-act="split-audition"')
+    expect(html).toContain('data-act="split-confirm"')
+    expect(html).toContain('data-act="split-close"')
+    expect(html).toContain('Sentence 1')
+    expect(html).toContain('words.')
+  })
+})
+
+describe('句单核对页 · 进度与列表头', () => {
+  it('列表头常驻循环与衔接试听开关，随状态勾选（IMP-010）', () => {
+    const off = screenHtml(state())
     expect(off).toContain('data-ref="loop-toggle"')
+    expect(off).toContain('data-ref="ctx-toggle"')
     expect(off).not.toContain('data-ref="loop-toggle" checked')
-    const on = screenHtml(state([seg(0, 'Alpha one.')], { selectedId: 'set-1:0', loopOn: true }))
+    const on = screenHtml(state({ loopOn: true, ctxOn: true }))
     expect(on).toContain('data-ref="loop-toggle" checked')
+    expect(on).toContain('data-ref="ctx-toggle" checked')
   })
 
-  it('选中的展开区带「带前后衔接试听」开关（checkbox，默认不勾选，随 ctxOn 预勾选）', () => {
-    const off = screenHtml(state([seg(0, 'Alpha one.')], { selectedId: 'set-1:0', ctxOn: false }))
-    expect(off).toContain('data-ref="ctx-toggle"')
-    expect(off).not.toContain('data-ref="ctx-toggle" checked')
-    const on = screenHtml(state([seg(0, 'Alpha one.')], { selectedId: 'set-1:0', ctxOn: true }))
-    expect(on).toContain('data-ref="ctx-toggle" checked')
+  it('「已核 n/N」按当前句序号推导：选中第 3 句时显示 3 / 3（IMP-007）', () => {
+    const html = screenHtml(selected({
+      selectedId: 'set-1:2',
+      textDraft: 'Sentence 3 words.',
+      originText: 'Sentence 3 words.',
+      timeDraft: { startMs: 10_000, endMs: 14_000 },
+      originDraft: { startMs: 10_000, endMs: 14_000 },
+    }))
+    expect(html).toContain('已核 3 / 3')
+    expect(barHtml(state({
+      course: course(),
+      selectedId: 'set-1:2',
+      textDraft: 'Sentence 3 words.',
+      originText: 'Sentence 3 words.',
+      timeDraft: { startMs: 10_000, endMs: 14_000 },
+      originDraft: { startMs: 10_000, endMs: 14_000 },
+    }))).toContain('aria-valuenow="3"')
+  })
+
+  it('顶栏显示课程名、待核对状态与导出句单动作', () => {
+    const html = barHtml(state())
+    expect(html).toContain('句单核对 · unit4-modal')
+    expect(html).toContain('待核对')
+    expect(html).toContain('data-act="export"')
   })
 })

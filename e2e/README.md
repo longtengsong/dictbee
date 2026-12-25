@@ -19,7 +19,7 @@ node e2e/acceptance.mjs
 4. 断言 DOM、`location`、IndexedDB 行和媒体遮挡区。
 5. 输出截图到 `e2e/shots/`（gitignore）。
 
-完整验收当前为 **105 个用例**；退出码非 0 表示存在失败用例。
+完整验收当前为 **131 个用例**；退出码非 0 表示存在失败用例。
 
 ## 覆盖范围
 
@@ -27,17 +27,18 @@ node e2e/acceptance.mjs
 |---|---:|---|
 | A 启动路由 | 9 | `#view`、title、五条路由、未知路由回 home、旧 `#/verdict` 深链兜底 |
 | B 种子 + 素材库 | 16 | IDB v2 store / outcome 行形状；waiting / pending / active / done；`/api/jobs` Fetch 桩 parsing / failed；文件名卡、续读带、遮挡入口、删除 5 秒撤销 |
-| A07 三档无页面滚动 | 6 | 1180×820 / 1440×900 / 1920×1080 下 home 与长句听写页均无页面级横纵滚动 |
+| A07 三档无页面滚动 | 9 | 1180×820 / 1440×900 / 1920×1080 下 home 与长句听写页均无页面级横纵滚动；句单页 / 导入 idle 三档无横向滚动，1180 确认栏纵向堆叠 |
 | C0 槽位零重排 | 25 | `max(n×0.82em, 1.1em)+8px` 槽宽公式与 1.1em 地板、逐字左缘恒定、`.tw` 裁切与滚尾、宽字母短词、交词前后布局静止、检查态不改宽、14 词长句三档不裁切且至少两行 |
 | C1 整句键盘 | 10 | 无拇指区、键位提示条、回车判分、检查态退格、已填槽回改、隐藏 `input.value` 同步、点画面不夺焦、检查态空格下一句 |
 | D 内联判定 | 10 | 失败/通过横幅与计数、5 秒撤销、撤销恢复、判分不落库、下一句落库与进度同步 |
 | I′ 遮挡区 | 5 | 听写控制条 / 素材卡两个入口打开同一弹窗；保存落库、听写页遮挡层出现、清除后不遮挡 |
 | E 复盘 | 10 | 三档堆叠与占比、错词整行跳回、勾选重练只重置选中句、继续听写剩 n、危险区二次确认 |
 | G 设置 | 9 | role=dialog、焦点陷阱、Esc、播放三组档位、打开即高亮、四规则开关、严格模式禁用、改动即存、无听写模式项 |
-| I Console | 3 | 批 2 的 import / sentences 只做加载冒烟；全程无 JS 异常 |
+| F 句单核对 | 10 | 目录行与默认进度、行工具、循环/上下文开关、停靠视频、文本自动保存撤销、Enter 下一句、上一句、拆分步进/落库/撤销、边界步进、确认跳听写 |
+| F′ 导入 | 14 | idle 入口、选文件自动解析三步、done 双出口、取消停轮询、草稿态、失败重试复用文件、cli-off 恢复、手动 JSON、直接听写、解析中掉线恢复、连续 404 真实文案、无 JS 异常、done / cli-off 无占位残留 |
+| I Console | 2 | sentences 路由加载；全程无 JS 异常 |
 | H 持久化 | 2 | 刷新后素材卡仍在；segments / attempts / settings 行数不变 |
 
-不覆盖导入组与句单编辑交互：它们属于批 2；本轮只保证两屏能加载且无 JS 异常。
 真实 whisper CLI 解析不进默认 E2E；如需 serve 冒烟，可用 `DICTBEE_E2E_REAL_CLI=1` 自行另行验证。
 
 ## 关键设计决策
@@ -50,6 +51,13 @@ node e2e/acceptance.mjs
 - **单一整句模式**：不再写 `defaultMode`，也不切模式；听写页只有新 `SlotInput` 会话。
 - **CDP Fetch 桩**：六态中的 `parsing` / `failed` 来自 `GET /api/jobs` 响应桩，补 CORS header；
   waiting / pending / active / done 由 IDB 行直接推导。
+- **批 2 CLI Fetch 桩覆盖全 API**：`/api/ping`、`/api/parse`、`/api/jobs/:id`、result 与 cancel 都在
+  Request stage 拦截；127.0.0.1 与 localhost 两个探针候选都拦，`pingMode: fail` 才能可靠模拟
+  CLI 完全离线。`/api/jobs/j-e2e` 用响应队列按调用次数推进 queued → transcribe → build → done；
+  连续三次 404 触发导入页的“任务丢失”分支。
+- **导入文件用页面内 DataTransfer**：当前 headless-shell 的 `DOM.setFileInputFiles` 返回成功但
+  不把 files 写入 input；因此 E2E 在浏览器里用 Canvas + MediaRecorder 生成小 webm（JSON 直接构造
+  v2 File），赋给 `input.files` 后派发真实 change。这样不依赖系统文件权限，也不引入 npm 依赖。
 - **键盘走真实 CDP Input 通道**：不是直接给 DOM 赋值；断言隐藏 `.slot-input-field` 的 value 时，
   槽内存的是归一化 token（例如 `time`），撤销恢复可能保留原始缓冲（例如 `The cat`）。
 - **截图禁动画**：截图前注入
@@ -59,4 +67,5 @@ node e2e/acceptance.mjs
 
 每次完整跑输出到 `e2e/shots/`：`H-home.png`、`C0-slots.png`、`C1-typing.png`、
 `C1-checking.png`、`E-review.png`、`E-review-after-clear.png`、`G-settings.png`、
-`I-prime-mask-dictation.png`、`I-import-smoke.png`。
+`I-prime-mask-dictation.png`、`F-sentences.png`、`F-prime-import-idle.png`、
+`F-prime-import-parsing.png`、`F-prime-import-done.png`、`F-prime-import-cli-off.png`。

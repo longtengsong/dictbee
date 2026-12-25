@@ -812,47 +812,18 @@ svg { display: block; }
 }
 
 /* ============================================================
-   批 2 幸存屏仍复用的公共类；批 2 收口后随调用方迁移删除。
+   @transition 批 3 删（dev-player）—— dev-player.ts 仍引用的公共类。
    ============================================================ */
 [hidden] { display: none !important; }
 
 .btn-danger-soft { background: var(--bad-soft); border-color: color-mix(in srgb, var(--bad) 35%, transparent); color: var(--bad); }
 .btn-sm { min-height: 36px; padding: 0 12px; font-size: var(--fs-12); }
 
-.chip-accent { background: var(--honey-soft); color: var(--honey); border-color: transparent; }
-
 .card {
   background: var(--sheet);
   border: 1px solid var(--hairline);
   border-radius: var(--r-1);
   box-shadow: var(--shadow-1);
-}
-
-.thumb-bar {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-3);
-  padding: var(--sp-3) var(--page-x) calc(var(--safe-b) + 4px);
-  background: var(--sheet);
-  border-top: 1px solid var(--hairline);
-}
-
-.page-frame {
-  background: var(--sheet-2);
-  color: var(--ink-2);
-  border: 1px solid var(--hairline);
-  border-radius: var(--r-1);
-  font-family: var(--font-book);
-  line-height: 1.75;
-}
-.page-frame .pg-head {
-  display: flex;
-  justify-content: space-between;
-  font-family: var(--font-ui);
-  font-size: var(--fs-12);
-  color: var(--muted);
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
 }
 
 @media (prefers-reduced-motion: reduce) {

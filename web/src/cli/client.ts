@@ -21,6 +21,8 @@ export const POLL_INTERVAL_MS = 1000
 
 /** CLI 不可达时的统一重连间隔（5s；去掉导入页内的多层短重试）。 */
 export const PROBE_INTERVAL_MS = 5000
+/** serve 对 `/api/jobs/:id` 的 404 前缀；单测 / E2E 桩用它锁定真实契约。 */
+export const SERVE_JOB_MISSING_TEXT = 'job 不存在'
 
 export interface PingInfo {
   tool: string
@@ -55,11 +57,17 @@ export type ParseStep = 'waiting' | 'transcribe' | 'segment' | 'align' | 'failed
 
 /** serve 调用失败。kind 供 UI 区分降级呈现：unavailable = 探不过/不可达（CLI 未运行） */
 export class CliError extends Error {
-  readonly kind: 'unavailable' | 'http' | 'bad-response'
-  constructor(kind: 'unavailable' | 'http' | 'bad-response', message: string) {
+  readonly kind: 'unavailable' | 'http' | 'bad-response' | 'cancelled'
+  readonly status?: number
+  constructor(
+    kind: 'unavailable' | 'http' | 'bad-response' | 'cancelled',
+    message: string,
+    status?: number,
+  ) {
     super(message)
     this.name = 'CliError'
     this.kind = kind
+    this.status = status
   }
 }
 
@@ -98,22 +106,41 @@ export function serveProbeBases(base: string = serveBase()): string[] {
   return [base, `${url.protocol}//${alt}${url.port ? `:${url.port}` : ''}`]
 }
 
-/** 统一请求：超时/拒连 → unavailable；非 2xx 取 {"error"} 人话；空/非 JSON → bad-response */
-async function requestJson<T>(base: string, path: string, init: RequestInit = {}, timeoutMs?: number): Promise<T> {
+const cancellationError = (): CliError => new CliError('cancelled', '已取消')
+
+/** 统一请求：外部 signal 可取消；超时/拒连 → unavailable；非 2xx 取 {"error"} 人话；空/非 JSON → bad-response */
+async function requestJson<T>(
+  base: string,
+  path: string,
+  init: RequestInit = {},
+  timeoutMs?: number,
+): Promise<T> {
   const ctl = new AbortController()
-  const timer = timeoutMs === undefined ? undefined : setTimeout(() => ctl.abort(), timeoutMs)
+  const outer = init.signal
+  let timedOut = false
+  const onOuterAbort = (): void => ctl.abort()
+  if (outer?.aborted) ctl.abort()
+  const timer = timeoutMs === undefined ? undefined : setTimeout(() => {
+    timedOut = true
+    ctl.abort()
+  }, timeoutMs)
+  outer?.addEventListener('abort', onOuterAbort, { once: true })
   let res: Response
   try {
     res = await fetch(base + path, { ...init, signal: ctl.signal })
-  } catch {
+  } catch (err) {
+    if (timedOut) throw new CliError('unavailable', `连不上本机解析服务（${base}）：CLI 可能未启动或端口不通`)
+    if (outer?.aborted || (err instanceof Error && err.name === 'AbortError')) throw cancellationError()
     throw new CliError('unavailable', `连不上本机解析服务（${base}）：CLI 可能未启动或端口不通`)
   } finally {
     if (timer !== undefined) clearTimeout(timer)
+    outer?.removeEventListener('abort', onOuterAbort)
   }
   let data: unknown = null
   try {
     data = await res.json()
-  } catch {
+  } catch (err) {
+    if (outer?.aborted || (err instanceof Error && err.name === 'AbortError')) throw cancellationError()
     /* 空响应体 / 非 JSON，走下方分支 */
   }
   if (!res.ok) {
@@ -121,15 +148,15 @@ async function requestJson<T>(base: string, path: string, init: RequestInit = {}
       data !== null && typeof data === 'object' && 'error' in data && typeof (data as { error: unknown }).error === 'string'
         ? (data as { error: string }).error
         : `服务返回 ${res.status}`
-    throw new CliError('http', msg)
+    throw new CliError('http', msg, res.status)
   }
   if (data === null) throw new CliError('bad-response', '服务返回的不是 JSON 数据')
   return data as T
 }
 
 /** 探活（§4.6）。非 DictBee 服务占住端口 → bad-response（端口被其他程序占用） */
-export async function ping(base: string, timeoutMs: number = PROBE_TIMEOUT_MS): Promise<PingInfo> {
-  const info = await requestJson<PingInfo>(base, '/api/ping', {}, timeoutMs)
+export async function ping(base: string, timeoutMs: number = PROBE_TIMEOUT_MS, signal?: AbortSignal): Promise<PingInfo> {
+  const info = await requestJson<PingInfo>(base, '/api/ping', { signal }, timeoutMs)
   if (info === null || typeof info !== 'object' || typeof info.tool !== 'string') {
     throw new CliError('bad-response', `${base} 上探测到的不是 DictBee CLI（端口被其他程序占用？）`)
   }
@@ -139,10 +166,14 @@ export async function ping(base: string, timeoutMs: number = PROBE_TIMEOUT_MS): 
 /** 探针便捷封装：候选地址（127.0.0.1 与 localhost）逐个探，任一成功即在线；
  * 全部不可达/超时 → null（调用方走降级兜底，RK9）；端口被非 DictBee 程序占用（bad-response）
  * 说明该地址上有响应，不换址、照常抛出 */
-export async function probeServe(base: string, timeoutMs: number = PROBE_TIMEOUT_MS): Promise<PingInfo | null> {
+export async function probeServe(
+  base: string,
+  timeoutMs: number = PROBE_TIMEOUT_MS,
+  signal?: AbortSignal,
+): Promise<PingInfo | null> {
   for (const candidate of serveProbeBases(base)) {
     try {
-      return await ping(candidate, timeoutMs)
+      return await ping(candidate, timeoutMs, signal)
     } catch (err) {
       // unavailable = 该候选拒连/超时（地址不可达，非服务异常）→ 换下一个候选；
       // bad-response / http = 地址可达，是服务或占用问题，静默换址只会掩盖真相
@@ -153,43 +184,13 @@ export async function probeServe(base: string, timeoutMs: number = PROBE_TIMEOUT
   return null
 }
 
-const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
-
-/**
- * 周期重试探针：探一次 → onResult 回传当次结果（成功 PingInfo / 失败 null，调用方据此翻态）；
- * 不可达则每 intervalMs 重探，直到成功、探满 maxAttempts 次或 cancelled() 为真（路由重入代际）。
- * 终态不可达返回 null；端口被非 DictBee 程序占用（bad-response）不重试、原样抛出——重试无意义，
- * 需要用户清端口。
- */
-export async function probeServeUntil(
-  base: string,
-  onResult: (cli: PingInfo | null) => void,
-  cancelled: () => boolean = () => false,
-  intervalMs: number = PROBE_INTERVAL_MS,
-  timeoutMs: number = PROBE_TIMEOUT_MS,
-  maxAttempts: number = Number.POSITIVE_INFINITY,
-): Promise<PingInfo | null> {
-  for (let n = 1; !cancelled(); n++) {
-    let cli: PingInfo | null = null
-    try {
-      cli = await probeServe(base, timeoutMs)
-    } catch (err) {
-      onResult(null)
-      throw err
-    }
-    onResult(cli)
-    if (cli !== null || n >= maxAttempts || cancelled()) return cli
-    await sleep(intervalMs)
-  }
-  return null
-}
-
 /** 提交解析：multipart 字段名必须是 file；支持 File 或 IDB 取出的 Blob 重传。 */
 export async function startParse(
   base: string,
   blob: Blob,
   fileName?: string,
   params: ParseParams = {},
+  signal?: AbortSignal,
 ): Promise<{ jobId: string }> {
   const fd = new FormData()
   const rawName = fileName ?? (blob as { name?: unknown }).name
@@ -198,7 +199,7 @@ export async function startParse(
   for (const [key, value] of Object.entries(params)) {
     if (value !== undefined) fd.append(key, String(value))
   }
-  const out = await requestJson<{ jobId: string }>(base, '/api/parse', { method: 'POST', body: fd })
+  const out = await requestJson<{ jobId: string }>(base, '/api/parse', { method: 'POST', body: fd, signal })
   if (out === null || typeof out !== 'object' || typeof out.jobId !== 'string') {
     throw new CliError('bad-response', '服务没有返回 jobId，无法轮询进度')
   }
@@ -224,21 +225,21 @@ export function phaseToStep(phase: JobPhase): ParseStep {
   }
 }
 
-export function getJob(base: string, jobId: string): Promise<JobProgress> {
-  return requestJson<JobProgress>(base, `/api/jobs/${encodeURIComponent(jobId)}`)
+export function getJob(base: string, jobId: string, signal?: AbortSignal): Promise<JobProgress> {
+  return requestJson<JobProgress>(base, `/api/jobs/${encodeURIComponent(jobId)}`, { signal })
 }
 
 /** 终态句单 JSON（§3.1）。调用方须再过 validateSentenceJson（校验属 core，客户端只搬运） */
-export function getJobResult(base: string, jobId: string): Promise<unknown> {
-  return requestJson<unknown>(base, `/api/jobs/${encodeURIComponent(jobId)}/result`)
+export function getJobResult(base: string, jobId: string, signal?: AbortSignal): Promise<unknown> {
+  return requestJson<unknown>(base, `/api/jobs/${encodeURIComponent(jobId)}/result`, { signal })
 }
 
 /** 取消（段粒度协作取消；job 已结束 → 409，由调用方决定是否吞掉） */
-export async function cancelJob(base: string, jobId: string): Promise<void> {
+export async function cancelJob(base: string, jobId: string, signal?: AbortSignal): Promise<void> {
   await requestJson<{ jobId: string; cancelled?: boolean }>(
     base,
     `/api/jobs/${encodeURIComponent(jobId)}/cancel`,
-    { method: 'POST' },
+    { method: 'POST', signal },
   )
 }
 
@@ -268,6 +269,8 @@ export function humanizeJobError(raw: string | null | undefined): string {
 
 /** 任意错误 → 人话：unavailable 统一引导到 cli/README.md 的启动方法 */
 export function humanizeCliError(err: unknown): string {
+  if (err instanceof CliError && err.kind === 'cancelled') return '已取消'
+  if (err instanceof Error && err.name === 'AbortError') return '已取消'
   if (err instanceof CliError && err.kind === 'unavailable') {
     return `CLI 未运行：在本机执行 cd cli && ./serve.sh 后重试（探测地址 ${serveProbeBases().join(' 或 ')}）`
   }
@@ -285,6 +288,6 @@ export interface UnfinishedJob {
 }
 
 /** 列出未完成 job（§4.6）。home 用它把「解析中」media 草稿（set 未建，无 jobId 映射）按 fileName 对上进度 */
-export function listJobs(base: string): Promise<UnfinishedJob[]> {
-  return requestJson<UnfinishedJob[]>(base, '/api/jobs')
+export function listJobs(base: string, signal?: AbortSignal): Promise<UnfinishedJob[]> {
+  return requestJson<UnfinishedJob[]>(base, '/api/jobs', { signal })
 }

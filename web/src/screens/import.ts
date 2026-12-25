@@ -1,38 +1,38 @@
 /**
- * U6 · Import 导入页（S2 · ★主流程：选视频 → 自动解析 → 双出口）。编排层：状态对象 + 显式
- * render（§1.1）；渲染纯函数在 ./import.view，dev 走查 mock 在 ./import.mock（仅 DEV 动态引入）。
+ * Import 屏编排层（方向 B ·「藏书入库」）。
  *
- * 流程（§6 U6 / 派发口径）：选文件（accept + mkv/mov/avi 礼貌拒绝，<video> 元数据读 durationMs）
- * → saveMediaDraft 先落草稿（离开本页 home 卡片仍可见）→「开始解析」探针（800ms 超时 = CLI 未运行）
- * → serve 提交 + 1s 轮询（parsing 态四阶段）→ result → validateSentenceJson → importCourse 落库
- * → done 态摘要 + 双出口（#/sentences/:setId 推荐 / #/dictation/:setId，confirmed 保持 false 待核对）。
- * 降级：CLI 不可达 → 「CLI 未运行（cli/README.md 有启动方法）」+ 弱化「手动导入句单 JSON」兜底
- * （走同一完成态/双出口）；「粘贴文本 → 手动标句」为 P2 占位入口。
+ * 新口径：选视频即落草稿并自动解析；没有「开始解析」二段确认。草稿态（ready）与解析态（parsing）
+ * 分离：CLI 未就绪或用户取消时停留在 ready，文件与草稿都保留；重试复用同一个 File/Blob。
+ * 手动 JSON 是常驻兜底；导入页不再提供遮挡区编辑（MSK-003）。
  */
 import '../styles/screens/import.css'
 import {
   POLL_INTERVAL_MS,
+  PROBE_INTERVAL_MS,
   PROBE_TIMEOUT_MS,
+  CliError,
   cancelJob,
   getJob,
   getJobResult,
   humanizeCliError,
   humanizeJobError,
-  probeServeUntil,
+  probeServe,
   serveBase,
   startParse,
 } from '../cli/client'
-import type { JobPhase, PingInfo } from '../cli/client'
-import type { MaskRect } from '../core/types'
+import type { PingInfo } from '../cli/client'
 import { validateSentenceJson } from '../core/sentences'
-import type { SentenceJson } from '../core/sentences'
-import { mountMaskEditor, type MaskEditorHandle } from '../media/mask-editor'
-import { getCourse, importCourse, saveMediaDraft, setMediaMaskRect } from '../storage/repo'
-import { cardHtml, median, playerHtml, stepsHtml } from './import.view'
+import { SegmentPlayer } from '../media/player'
+import { mountVideoZone, type VideoZoneHandle, type VideoZoneSettings } from '../components/video-zone'
+import { LOOP_GAP_MS, LOOP_TIMES, RATES } from '../core/settings'
+import { confirmSet, getCourse, importCourse, saveMediaDraft } from '../storage/repo'
+import { dropZoneHtml, importShellHtml, statusHtml, stepsHtml, toSummary, viewStep } from './import.view'
 
-export type Step = 'idle' | 'ready' | 'parsing' | 'done'
+export type Step = 'idle' | 'ready' | 'parsing' | 'done' | 'error'
+/** DOM 呈现态：cli-off 是 idle/ready 上的叠加态，底层 step 保留，重连成功后能回原状态。 */
+export type ViewStep = Step | 'cli-off'
 
-/** done 态摘要（chips + 双出口所需的最小数据） */
+/** done 态摘要（完成态 chips + 双出口所需的最小数据）。 */
 export interface Summary {
   setId: string
   created: boolean
@@ -41,203 +41,280 @@ export interface Summary {
   medianWords: number
   maxWords: number
   totalMs: number
+  /** 事实口径只展示 CLI generator；不臆测“推荐”或质量结论。 */
+  generator: string
+  /** done 态来源：auto = 本机解析；json = 手动句单兜底。 */
+  source: 'auto' | 'json'
 }
 
 export interface State {
   step: Step
   file: File | null
   fileName: string
-  /** saveMediaDraft 落的草稿（解析启动即落，importCourse 用它配对/建课） */
+  /** saveMediaDraft 落的草稿（选文件即落，离开本页素材库可见）。 */
   mediaId: string | null
   durationMs: number
   jobId: string | null
-  phase: JobPhase | 'upload'
+  phase: 'upload' | 'queued' | 'decode' | 'transcribe' | 'build' | 'done' | 'error' | 'cancelled'
   pct: number
   etaSec: number | null
   cli: PingInfo | null
   cliProbed: boolean
+  /** true = 已选文件、草稿可解析，但因 CLI 未就绪还没真正开始。 */
+  autoParsePending: boolean
   notice: string | null
   error: string | null
   summary: Summary | null
-  /** 当前草稿媒体的遮挡区；null = 未设置 → 听写时画面不遮挡（遮挡区可选） */
-  maskRect: MaskRect | null
-  /** 编辑器挂载中（预览被覆盖，卡片按钮置灰） */
-  maskEditing: boolean
 }
 
-let session = 0 // 路由重入代际：轮询/探针闭包对不上代际即静默退出
-let state: State = freshState()
+/** 浏览器放不了/不受支持的容器 → 礼貌拒绝。 */
+const UNSUPPORTED_EXT = new Set(['mkv', 'avi', 'mov', 'wmv', 'flv'])
+
+let session = 0
+let state = freshState()
 let objectUrl = ''
 let playerKey = ''
-/** 遮挡区编辑器句柄：模块级单例。编辑器 save/clear 成功会自毁；换文件/重入/解析启动由本屏主动销毁。 */
-let maskEditor: MaskEditorHandle | null = null
-/** 编辑期间被关掉原生控制条的预览 <video>：退出编辑器（任意路径）恢复 controls。 */
-let maskVideo: HTMLVideoElement | null = null
-/** 进入编辑器前 <video> 是否在播放：保存/取消后恢复播放 */
-let maskWasPlaying = false
-/** 本屏事件监听的寿命句柄：#view 跨路由常驻，委托监听不自清会逐次叠加（重入 N 次后
- * 一次点击触发 N 个委托 → 文件框连弹、选文件/解析动作双发）。新挂载先 abort 上一屏的。 */
 let screenEvents: AbortController | null = null
+let parseCtl: AbortController | null = null
+let zone: VideoZoneHandle | null = null
+let player: SegmentPlayer | null = null
+let pickSeq = 0
 
 function freshState(): State {
   return {
-    step: 'idle', file: null, fileName: '', mediaId: null, durationMs: 0, jobId: null,
-    phase: 'upload', pct: 0, etaSec: null, cli: null, cliProbed: false,
-    notice: null, error: null, summary: null, maskRect: null, maskEditing: false,
+    step: 'idle',
+    file: null,
+    fileName: '',
+    mediaId: null,
+    durationMs: 0,
+    jobId: null,
+    phase: 'upload',
+    pct: 0,
+    etaSec: null,
+    cli: null,
+    cliProbed: false,
+    autoParsePending: false,
+    notice: null,
+    error: null,
+    summary: null,
   }
 }
 
-/** 浏览器放不了/不受支持的容器 → 礼貌拒绝（§6 U6：mkv/mov/avi 等） */
-const UNSUPPORTED_EXT = new Set(['mkv', 'avi', 'mov', 'wmv', 'flv'])
-const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
-
-/**
- * 回归修复锚点（U6）：卡内带 data-act 的锚点是 <a href="#"> 兜底入口——不拦默认事件时点击会把
- * location.hash 打成 ''（路由回 home、本屏卸载、renderCard/pollLoop 打在 null 引用上抛 TypeError）。
- * 锚点动作（选 JSON / 粘贴提示）必须全部在本屏内完成，一律 preventDefault；按钮类不受影响。
- */
-export function isNakedAnchor(t: Element | null): boolean {
-  return t?.tagName === 'A'
+function abortParse(): void {
+  parseCtl?.abort()
+  parseCtl = null
 }
 
-/**
- * renderPlayer 键去重口径（纯函数，供单测锁定）：键未变不重绘（轮询重渲染不打断播放）；
- * dev mock 持有该区域且无真实文件时不重绘。重挂载必须先复位 playerKey（见 importScreen 头部），
- * 否则「键未变」在跨挂载时为假象——重入后按钮区整个不渲染（U6 实测回归）。
- */
-export function skipPlayerRender(playerKey: string, key: string, hasFile: boolean): boolean {
-  return key === playerKey || (playerKey === 'mock' && !hasFile)
+function disposePlayer(): void {
+  zone?.destroy()
+  player?.destroy()
+  zone = null
+  player = null
 }
 
-/** 销毁遮挡区编辑器并复位编辑态（幂等；编辑器自毁后再调也安全）。 */
-function destroyMaskEditor(): void {
-  maskEditor?.destroy()
-  if (maskVideo) {
-    // 原生控制条会吃掉底部 pointerdown（字幕区恰在底部），编辑期间关闭、退出即恢复；
-    // 旧 video 可能已被 renderAll/路由替换，判 isConnected 再动，避免碰脱离文档的节点。
-    if (maskVideo.isConnected) maskVideo.controls = true
-    maskVideo = null
-  }
-  maskEditor = null
-  state.maskEditing = false
+function releaseObjectUrl(): void {
+  if (objectUrl) URL.revokeObjectURL(objectUrl)
+  objectUrl = ''
 }
 
-function toSummary(json: SentenceJson, r: { setId: string; created: boolean; warnings: string[] }): Summary {
-  const words = json.sentences.map((s) => s.text.trim().split(/\s+/).filter(Boolean).length)
-  return {
-    setId: r.setId, created: r.created, warnings: r.warnings,
-    count: json.sentences.length, medianWords: median(words), maxWords: words.length ? Math.max(...words) : 0,
-    totalMs: json.media.durationMs,
-  }
+/** 路由离开 / 旧屏重入：立即停止轮询，撤销媒体 URL，并拆掉共享组件。 */
+function leaveSession(my: number): void {
+  if (session !== my) return
+  session += 1
+  abortParse()
+  disposePlayer()
+  releaseObjectUrl()
+}
+
+function sleepUntil(ms: number, signal: AbortSignal | null): Promise<void> {
+  return new Promise((resolve) => {
+    if (!signal || signal.aborted) {
+      resolve()
+      return
+    }
+    const timer = window.setTimeout(resolve, ms)
+    signal.addEventListener('abort', () => {
+      window.clearTimeout(timer)
+      resolve()
+    }, { once: true })
+  })
+}
+
+function isAbort(err: unknown, signal: AbortSignal | null | undefined): boolean {
+  return Boolean(signal?.aborted) || (err instanceof CliError && err.kind === 'cancelled') ||
+    (err instanceof Error && err.name === 'AbortError')
+}
+
+function isMissingJob(err: unknown): boolean {
+  return err instanceof CliError && err.kind === 'http' && err.status === 404
+}
+
+function readDuration(url: string): Promise<number> {
+  return new Promise((resolve) => {
+    const media = document.createElement('video')
+    const timer = window.setTimeout(() => resolve(0), 3000)
+    media.preload = 'metadata'
+    media.onloadedmetadata = () => {
+      window.clearTimeout(timer)
+      resolve(Number.isFinite(media.duration) ? Math.round(media.duration * 1000) : 0)
+    }
+    media.onerror = () => {
+      window.clearTimeout(timer)
+      resolve(0)
+    }
+    media.src = url
+  })
 }
 
 export function importScreen(root: HTMLElement): void {
   const my = ++session
-  destroyMaskEditor() // 重入清理：上一屏残留的编辑器 DOM / 监听一并摘掉
+  // 重入清理：旧屏的事件 / 轮询 / 预览不残留（#view 跨路由常驻）。
   screenEvents?.abort()
+  abortParse()
+  disposePlayer()
+  releaseObjectUrl()
   const events = new AbortController()
   screenEvents = events
-  // 重入回归修复锚点（U6 实测：home→import 反复重入后「选择视频文件」不再可用）：
-  // objectUrl/playerKey 是模块级缓存，不随 freshState 复位 → renderPlayer 键去重判「未变」早退，
-  // .player 不渲染（按钮缺失、文件框无从弹起）。重挂载即复位；遗留 blob 一并撤销防泄漏。
-  if (objectUrl) URL.revokeObjectURL(objectUrl)
-  objectUrl = ''
-  playerKey = ''
   state = freshState()
-  root.innerHTML = `
-    <div class="flow-host">
-      <div class="flow">
-        <div class="steps" data-ref="steps"></div>
-        <div class="player" data-ref="player"></div>
-        <div class="card parse-card" data-ref="card" data-state="idle"></div>
-      </div>
-      <input type="file" data-ref="file-in" class="sr" accept="video/*,audio/*" aria-label="选择视频或音频文件" />
-      <input type="file" data-ref="json-in" class="sr" accept=".json,application/json" aria-label="选择句单 JSON 文件" />
-    </div>`
-  const el = <T extends HTMLElement>(ref: string): T | null => root.querySelector<T>(`[data-ref="${ref}"]`)
-  const renderAll = (): void => { renderSteps(); renderPlayer(); renderCard() }
-  /** 渲染前判屏：router 复用 #view（replaceChildren），离开本屏后节点即 null——轮询/异步链不得越屏渲染 */
-  const gone = (): boolean => el('card') === null
-  const renderSteps = (): void => { const s = el('steps'); if (s) s.innerHTML = stepsHtml(state) }
+  root.innerHTML = importShellHtml(state)
 
-  /** 预览只在文件变化时重建（轮询重渲染不打断播放）；dev mock 期间由 mock 持有该区域 */
-  const renderPlayer = (): void => {
-    const p = el('player')
-    if (!p) return
-    const key = objectUrl || 'idle'
-    if (skipPlayerRender(playerKey, key, !!state.file)) return
-    playerKey = key
-    p.innerHTML = playerHtml(state, objectUrl)
-  }
+  const el = <T extends HTMLElement>(ref: string): T | null => root.querySelector<T>(`[data-ref="${ref}"]`)
+  const gone = (): boolean => el('card') === null
+  const stale = (): boolean => session !== my || events.signal.aborted
+  const parseGone = (ctl: AbortController | null): boolean => stale() || ctl?.signal.aborted === true
+  let probing = false
+  let draftInFlight: Promise<string> | null = null
+
   const renderCard = (): void => {
-    const card = el('card')
-    if (!card) return // 本屏已被路由替换（U6 回归修复：不再打 null.dataset）
-    card.dataset.state = state.step
-    card.innerHTML = cardHtml(state)
-    renderSteps()
+    const page = el<HTMLElement>('page')
+    const card = el<HTMLElement>('card')
+    const steps = el<HTMLElement>('steps')
+    const next = viewStep(state)
+    if (card) {
+      card.dataset.state = next
+      card.innerHTML = statusHtml(state)
+    }
+    if (page) page.dataset.state = next
+    if (steps) steps.innerHTML = stepsHtml(next, state.summary?.source)
   }
-  /** chip 视图三态：探测中 → 离线（重试中）↔ 在线；只在该变了才整卡重绘（down→down 重探不重绘） */
-  let probeChip: 'pending' | 'up' | 'down' = 'pending'
+
+  const renderAll = (): void => {
+    const playerHost = el<HTMLElement>('player')
+    if (!playerHost) return
+    if (!state.file) {
+      disposePlayer()
+      playerHost.innerHTML = dropZoneHtml()
+      renderCard()
+      return
+    }
+    if (playerKey !== objectUrl) {
+      disposePlayer()
+      playerHost.innerHTML = ''
+      playerKey = objectUrl
+      player = new SegmentPlayer()
+      player.load(objectUrl, 0, state.durationMs > 0 ? state.durationMs : Number.POSITIVE_INFINITY)
+      const settings: VideoZoneSettings = { playbackRate: 1, loopTimes: 1, loopGapMs: 600 }
+      zone = mountVideoZone(playerHost, {
+        player,
+        settings,
+        mediaKind: state.file.type.startsWith('audio/') ? 'audio' : 'video',
+        onControl: (control, value) => {
+          if (control === 'rate' && typeof value === 'number') {
+            const rate = RATES.find((candidate) => candidate === value)
+            if (rate !== undefined) settings.playbackRate = rate
+          }
+          if (control === 'loop' && typeof value === 'number') {
+            const times = LOOP_TIMES.find((candidate) => candidate === value)
+            if (times !== undefined) settings.loopTimes = times
+          }
+          if (control === 'gap' && typeof value === 'number') {
+            const gapMs = LOOP_GAP_MS.find((candidate) => candidate === value)
+            if (gapMs !== undefined) settings.loopGapMs = gapMs
+          }
+        },
+        onError: (message) => {
+          state.notice = message
+          renderCard()
+        },
+      })
+    }
+    renderCard()
+  }
+
+  const failError = (message: string): void => {
+    state.step = 'error'
+    state.jobId = null
+    state.notice = null
+    state.error = message
+    renderCard()
+  }
+
+  const backToReady = (message: string | null): void => {
+    state.step = 'ready'
+    state.jobId = null
+    state.notice = message
+    state.error = null
+    renderCard()
+  }
+
   const applyProbe = (cli: PingInfo | null): boolean => {
-    const next = cli ? 'up' : 'down'
-    const changed = probeChip !== next
-    probeChip = next
+    const changed = !state.cliProbed || state.cli !== cli
     state.cli = cli
     state.cliProbed = true
     return changed
   }
-  /** 解析中断（不可达/解析失败/契约不过）→ 回 ready 态 + 人话错误（不白屏，RK9） */
-  const failBack = (msg: string): void => {
-    if (session !== my) return
-    state.step = 'ready'
-    state.jobId = null
-    state.error = msg
-    renderCard()
+
+  const startProbing = async (): Promise<void> => {
+    if (probing) return
+    probing = true
+    try {
+      while (!stale()) {
+        let cli: PingInfo | null = null
+        try {
+          cli = await probeServe(serveBase(), PROBE_TIMEOUT_MS, events.signal)
+        } catch (err) {
+          if (stale() || isAbort(err, events.signal)) return
+          cli = null
+        }
+        if (stale()) return
+        const changed = applyProbe(cli)
+        if (cli && state.autoParsePending && state.step === 'ready') {
+          state.autoParsePending = false
+          renderCard()
+          void beginParse()
+          return
+        }
+        if (changed) renderCard()
+        if (cli) return
+        await sleepUntil(PROBE_INTERVAL_MS, events.signal)
+      }
+    } finally {
+      probing = false
+    }
   }
 
   async function beginParse(): Promise<void> {
     if (!state.file || state.step === 'parsing') return
-    if (state.maskEditing) destroyMaskEditor() // 解析启动即收起编辑器（未保存的草稿不带走）
+    abortParse()
+    const ctl = new AbortController()
+    parseCtl = ctl
     state.error = null
     state.notice = null
-    renderCard()
-    let cli: PingInfo | null = state.cli // 挂载探针已连上就直接用（免再探一遭）
-    if (!cli) {
-      // 没缓存就短暂重试（≤3 次 × 2s）：serve 冷启（faster-whisper import）慢于点击是正常时序，
-      // 期间 onResult 实时翻 chip，不白等（U6 回归：探针失败态不再一锤定音）
-      state.notice = '正在等待本机 CLI 就绪（自动重试中）…'
-      renderCard()
-      try {
-        cli = await probeServeUntil(
-          serveBase(),
-          (c) => {
-            if (session !== my) return
-            if (applyProbe(c) && (state.step === 'idle' || state.step === 'ready')) renderCard()
-          },
-          () => session !== my,
-          2000,
-          PROBE_TIMEOUT_MS,
-          3,
-        )
-      } catch (err) {
-        state.cliProbed = true
-        state.notice = null
-        state.error = humanizeCliError(err)
-        renderCard()
-        return
-      }
-    }
-    if (session !== my) return
-    state.cli = cli
-    state.cliProbed = true
-    state.notice = null
-    if (!cli) {
-      state.error = 'CLI 未连接：若本机 serve 正在启动，chip 会在几秒内自动翻为「CLI 已连接」，届时再点「开始解析」；或先执行 cd cli && ./serve.sh（cli/README.md 有启动方法）。也可用下方「手动导入句单 JSON」兜底。'
+    state.autoParsePending = false
+    if (!state.cli) {
+      state.step = 'ready'
+      state.autoParsePending = true
       renderCard()
       return
     }
-    state.mediaId ??= await saveMediaDraft(state.file, { durationMs: state.durationMs })
-    if (session !== my) return
+    try {
+      state.mediaId ??= await (draftInFlight ?? saveMediaDraft(state.file, { durationMs: state.durationMs }))
+    } catch (err) {
+      if (parseGone(ctl)) return
+      failError(`保存媒体草稿失败：${err instanceof Error ? err.message : String(err)}`)
+      return
+    }
+    if (parseGone(ctl)) return
     state.step = 'parsing'
     state.phase = 'upload'
     state.pct = 0
@@ -245,109 +322,156 @@ export function importScreen(root: HTMLElement): void {
     state.jobId = null
     renderCard()
     try {
-      const { jobId } = await startParse(serveBase(), state.file)
-      if (session !== my) return
-      state.jobId = jobId
-      void pollLoop(jobId)
-    } catch (err) {
-      if (session !== my) return
-      state.step = 'ready'
-      state.error = humanizeCliError(err)
-      renderCard()
-    }
-  }
-
-  async function pollLoop(jobId: string): Promise<void> {
-    while (session === my) {
-      await sleep(POLL_INTERVAL_MS) // §7.2：MVP 轮询 1s
-      if (session !== my) return
-      if (gone()) return // 路由已离开本屏：停表，不越屏渲染（U6 回归修复，import.ts:159）
-      let st
-      try {
-        st = await getJob(serveBase(), jobId)
-      } catch (err) {
-        return failBack(humanizeCliError(err))
-      }
-      if (session !== my) return
-      state.phase = st.phase
-      state.pct = st.pct
-      state.etaSec = st.etaSec ?? null
-      if (st.phase === 'error') return failBack(humanizeJobError(st.error)) // 退出码语义映射见 client
-      if (st.phase === 'cancelled') {
-        state.step = 'ready'
-        state.jobId = null
-        state.notice = '已取消解析。'
-        renderCard()
+      const { jobId } = await startParse(serveBase(), state.file, state.fileName, {}, ctl.signal)
+      if (parseGone(ctl)) {
+        // startParse 已拿到 jobId，但 UI 意图已取消 / 重选 / 离开：立即清掉服务端幽灵 job。
+        void cancelJob(serveBase(), jobId).catch(() => {})
         return
       }
-      if (st.phase === 'done') return void finish(jobId)
+      state.jobId = jobId
+      void pollLoop(jobId, ctl)
+    } catch (err) {
+      if (parseGone(ctl) || isAbort(err, ctl.signal)) return
+      if (err instanceof CliError && err.kind === 'unavailable') {
+        state.step = 'ready'
+        state.autoParsePending = true
+        state.jobId = null
+        applyProbe(null)
+        renderCard()
+        void startProbing()
+        return
+      }
+      failError(humanizeCliError(err))
+    }
+  }
+
+  async function pollLoop(jobId: string, ctl: AbortController): Promise<void> {
+    let misses = 0
+    while (!parseGone(ctl)) {
+      await sleepUntil(POLL_INTERVAL_MS, ctl.signal)
+      if (parseGone(ctl)) return
+      let progress
+      try {
+        progress = await getJob(serveBase(), jobId, ctl.signal)
+      } catch (err) {
+        if (parseGone(ctl) || isAbort(err, ctl.signal)) return
+        if (err instanceof CliError && err.kind === 'unavailable') {
+          state.step = 'ready'
+          state.autoParsePending = true
+          state.jobId = null
+          applyProbe(null)
+          renderCard()
+          void startProbing()
+          return
+        }
+        if (isMissingJob(err)) {
+          misses += 1
+          if (misses >= 3) {
+            failError('解析任务丢失：本机 CLI 里已找不到这个解析任务。可以复用当前文件重试解析，或改用手动导入句单 JSON。')
+            return
+          }
+          continue
+        }
+        failError(humanizeCliError(err))
+        return
+      }
+      if (parseGone(ctl)) return
+      misses = 0
+      state.phase = progress.phase
+      state.pct = progress.pct
+      state.etaSec = progress.etaSec ?? null
+      if (progress.phase === 'error') {
+        failError(humanizeJobError(progress.error))
+        return
+      }
+      if (progress.phase === 'cancelled') {
+        backToReady('已取消解析。')
+        return
+      }
+      if (progress.phase === 'done') {
+        void finish(jobId, ctl)
+        return
+      }
       renderCard()
     }
   }
 
-  async function finish(jobId: string): Promise<void> {
+  async function finish(jobId: string, ctl: AbortController): Promise<void> {
     try {
-      const raw = await getJobResult(serveBase(), jobId)
-      if (session !== my) return
-      const vr = validateSentenceJson(raw)
-      if (!vr.ok) return failBack(`解析结果没过句单契约校验：${vr.errors.join('；')}`)
-      const r = await importCourse(state.mediaId ?? '', vr.data)
-      if (session !== my) return
+      const raw = await getJobResult(serveBase(), jobId, ctl.signal)
+      if (parseGone(ctl)) return
+      const validated = validateSentenceJson(raw)
+      if (!validated.ok) {
+        failError(`解析结果没过句单契约校验：${validated.errors.join('；')}`)
+        return
+      }
+      const result = await importCourse(state.mediaId ?? '', validated.data)
+      if (parseGone(ctl)) return
+      state.step = 'done'
       state.jobId = null
       state.notice = null
-      state.summary = toSummary(vr.data, r)
-      state.step = 'done'
-      renderAll()
+      state.error = null
+      state.summary = toSummary(validated.data, result, 'auto')
+      renderCard()
     } catch (err) {
-      failBack(humanizeCliError(err))
+      if (parseGone(ctl) || isAbort(err, ctl.signal)) return
+      failError(humanizeCliError(err))
     }
   }
 
   async function onCancel(): Promise<void> {
     const jobId = state.jobId
-    if (!jobId) return
-    session++ // 停轮询
-    try {
-      await cancelJob(serveBase(), jobId) // job 已结束 → 409，吞掉即可
-    } catch {
-      /* 取消意图已达成 */
-    }
-    if (session !== my) return
+    abortParse()
     state.step = 'ready'
     state.jobId = null
+    state.phase = 'upload'
+    state.pct = 0
+    state.etaSec = null
+    state.autoParsePending = false
     state.notice = '已取消解析。'
+    state.error = null
     renderCard()
+    if (!jobId) return
+    // 200/409 都视为取消意图已达成；不把取消请求失败反噬到已回退的 ready 态。
+    await cancelJob(serveBase(), jobId).catch(() => {})
   }
 
-  async function onJsonFile(file: File): Promise<void> {
+  async function onManualJson(file: File): Promise<void> {
     if (!state.mediaId) {
       state.notice = '先选择视频文件：「手动导入句单 JSON」会与它配对成课程。'
       renderCard()
       return
     }
-    state.error = null
-    state.notice = null
     try {
-      let parsed: unknown
-      try {
-        parsed = JSON.parse(await file.text())
-      } catch {
-        state.error = '这不是合法的 JSON 文件：请选择 CLI 产出的 .sentences.json'
+      const parsed: unknown = JSON.parse(await file.text())
+      const validated = validateSentenceJson(parsed)
+      if (!validated.ok) {
+        state.error = `句单没过校验：${validated.errors.join('；')}`
+        state.notice = null
         renderCard()
         return
       }
-      const vr = validateSentenceJson(parsed)
-      if (!vr.ok) {
-        state.error = `句单没过校验：${vr.errors.join('；')}`
-        renderCard()
-        return
+      const jobId = state.jobId
+      const hadAutoParse = state.step === 'parsing'
+      if (hadAutoParse) {
+        abortParse()
+        // 手动 JSON 是用户明确接管：先取消服务端 job，避免 importCourse 失败后留下幽灵任务。
+        if (jobId) void cancelJob(serveBase(), jobId).catch(() => {})
       }
-      const r = await importCourse(state.mediaId, vr.data) // 命中已有 set → reimportSet（人工修正保留）
-      state.summary = toSummary(vr.data, r)
+      const result = await importCourse(state.mediaId, validated.data)
+      if (stale()) return
       state.step = 'done'
-      renderAll()
+      state.jobId = null
+      state.notice = null
+      state.error = null
+      state.summary = toSummary(validated.data, result, 'json')
+      renderCard()
     } catch (err) {
-      state.error = humanizeCliError(err)
+      if (stale()) return
+      state.error = err instanceof SyntaxError
+        ? '这不是合法的 JSON 文件：请选择 CLI 产出的 .sentences.json'
+        : humanizeCliError(err)
+      state.notice = null
       renderCard()
     }
   }
@@ -359,168 +483,149 @@ export function importScreen(root: HTMLElement): void {
       renderCard()
       return
     }
-    destroyMaskEditor() // 旧 <video> 将被 renderAll 重建：先摘编辑器，避免挂在将销毁的节点上
+    const previousJobId = state.jobId
+    const wasParsing = state.step === 'parsing'
+    abortParse()
+    const pickId = ++pickSeq
+    disposePlayer()
     if (objectUrl) URL.revokeObjectURL(objectUrl)
-    objectUrl = URL.createObjectURL(file)
+    const nextUrl = URL.createObjectURL(file)
+    objectUrl = nextUrl
+    const cli = state.cli
+    const cliProbed = state.cliProbed
+    state = freshState()
+    state.cli = cli
+    state.cliProbed = cliProbed
     state.file = file
     state.fileName = file.name
-    state.mediaId = null
-    state.maskRect = null
-    state.durationMs = 0
-    state.summary = null
-    state.error = null
-    state.notice = null
     state.step = 'ready'
+    state.autoParsePending = true
     renderAll()
-    state.durationMs = await readDuration(objectUrl) // 读不到元数据按 0（跳过配对时长校验）
-    const mediaId = await saveMediaDraft(file, { durationMs: state.durationMs }) // 草稿先落库：home 卡即刻可见
-    if (session !== my) return
-    state.mediaId = mediaId
-    // 同素材重导：saveMediaDraft 去重分支保留既有 maskRect，这里读回沿用（新素材为 null）
-    const course = await getCourse(mediaId)
-    if (session !== my) return
-    state.maskRect = course?.media.maskRect ?? null
-    renderCard()
-  }
-
-  /** 打开遮挡区编辑器：覆盖在预览 <video> 上；保存/清除由本屏落库（编辑器成功后自毁）。 */
-  function openMaskEditor(): void {
-    if (maskEditor || state.maskEditing || !state.mediaId) return
-    const host = el('player')
-    const video = host?.querySelector('video')
-    if (!host || !video) return
-    state.maskEditing = true
-    maskWasPlaying = !video.paused
-    video.pause()
-    maskVideo = video
-    video.controls = false // 原生控制条在底部会吃掉 pointerdown，编辑期间关闭
-    renderCard() // 只重绘卡片（按钮置灰）；maskRect/maskEditing 不进 renderPlayer 键，不重绘 <video>
-    maskEditor = mountMaskEditor({
-      video,
-      host,
-      initial: state.maskRect,
-      onSave: async (rect) => {
-        if (!state.mediaId) throw new Error('草稿尚未落库，请稍后再试')
-        const resume = maskWasPlaying
-        maskWasPlaying = false
-        if (resume) void video.play().catch(() => {}) // 手势内同步恢复：await 后脱离用户手势，iPad/Safari 可能拒绝
-        await setMediaMaskRect(state.mediaId, rect)
-        if (session !== my) return
-        state.maskRect = rect
-        destroyMaskEditor()
-        state.notice = '遮挡区已保存：听写时只遮字幕区，其余画面可见。'
-        renderCard()
-      },
-      onClear: async () => {
-        if (!state.mediaId) throw new Error('草稿尚未落库，请稍后再试')
-        const resume = maskWasPlaying
-        maskWasPlaying = false
-        if (resume) void video.play().catch(() => {}) // 同上：手势内同步恢复
-        await setMediaMaskRect(state.mediaId, null)
-        if (session !== my) return
-        state.maskRect = null
-        destroyMaskEditor()
-        state.notice = '已清除遮挡区：听写时画面不遮挡。'
-        renderCard()
-      },
-      onCancel: () => {
-        destroyMaskEditor()
-        renderCard()
-        if (maskWasPlaying) void video.play().catch(() => {})
-      },
-    })
-  }
-
-  function readDuration(url: string): Promise<number> {
-    return new Promise((resolve) => {
-      const v = document.createElement('video')
-      const t = setTimeout(() => resolve(0), 3000)
-      v.preload = 'metadata'
-      v.onloadedmetadata = () => {
-        clearTimeout(t)
-        resolve(Number.isFinite(v.duration) ? Math.round(v.duration * 1000) : 0)
+    const draftPromise = (async (): Promise<string> => {
+      state.durationMs = await readDuration(objectUrl)
+      if (stale() || pickId !== pickSeq || objectUrl !== nextUrl) {
+        throw new DOMException('aborted', 'AbortError')
       }
-      v.onerror = () => {
-        clearTimeout(t)
-        resolve(0)
+      const mediaId = await saveMediaDraft(file, { durationMs: state.durationMs })
+      if (stale() || pickId !== pickSeq || objectUrl !== nextUrl) {
+        throw new DOMException('aborted', 'AbortError')
       }
-      v.src = url
+      state.mediaId = mediaId
+      await getCourse(mediaId)
+      if (stale() || pickId !== pickSeq || objectUrl !== nextUrl) {
+        throw new DOMException('aborted', 'AbortError')
+      }
+      return mediaId
+    })().finally(() => {
+      if (draftInFlight === draftPromise) draftInFlight = null
     })
+    draftInFlight = draftPromise
+    try {
+      await draftPromise
+      if (stale() || pickId !== pickSeq || objectUrl !== nextUrl) return
+      renderCard()
+      void beginParse()
+    } catch (err) {
+      if (stale() || pickId !== pickSeq || objectUrl !== nextUrl) return
+      failError(`保存媒体草稿失败：${err instanceof Error ? err.message : String(err)}`)
+    }
+    if (wasParsing && previousJobId) void cancelJob(serveBase(), previousJobId).catch(() => {})
   }
 
-  // ---------- 事件与启动 ----------
-
-  const onFileInput = (act: (f: File) => void) => (ev: Event): void => {
-    const input = ev.target as HTMLInputElement
-    const f = input.files?.[0]
-    if (f) void act(f)
-    input.value = '' // 允许重复选择同一文件
+  function onRemove(): void {
+    const jobId = state.jobId
+    abortParse()
+    if (jobId) void cancelJob(serveBase(), jobId).catch(() => {})
+    const cli = state.cli
+    const cliProbed = state.cliProbed
+    state = freshState()
+    state.cli = cli
+    state.cliProbed = cliProbed
+    disposePlayer()
+    releaseObjectUrl()
+    renderAll()
   }
-  const evOpts = { signal: events.signal } // 挂载即注册、离屏即随 AbortController 撤销（不叠加）
-  el('file-in')!.addEventListener('change', onFileInput((f) => void onPickFile(f)), evOpts)
-  el('json-in')!.addEventListener('change', onFileInput((f) => void onJsonFile(f)), evOpts)
-  root.addEventListener('click', (ev) => {
-    if (gone()) return // 上一屏残留委托（要等下次挂载 import 才 abort）：屏已不在，绝不代答他屏的点击
-    const t = (ev.target as HTMLElement).closest('[data-act]')
-    if (!t) return
-    if (isNakedAnchor(t)) ev.preventDefault() // 兜底条 <a href="#" data-act>：不拦会把 hash 打回 home 卸载本屏（U6 回归修复）
-    const act = t.getAttribute('data-act')
+
+  async function onReconnect(): Promise<void> {
+    try {
+      const cli = await probeServe(serveBase(), PROBE_TIMEOUT_MS, events.signal)
+      if (stale()) return
+      const changed = applyProbe(cli)
+      if (cli && state.autoParsePending && state.step === 'ready') {
+        state.autoParsePending = false
+        renderCard()
+        void beginParse()
+        return
+      }
+      if (changed) {
+        state.notice = null
+        renderCard()
+      } else {
+        state.notice = '仍未连接到本机 CLI。'
+        renderCard()
+      }
+    } catch (err) {
+      if (stale() || isAbort(err, events.signal)) return
+      failError(humanizeCliError(err))
+    }
+  }
+
+  async function onDictation(): Promise<void> {
+    const setId = state.summary?.setId
+    if (!setId) return
+    try {
+      await confirmSet(setId)
+      if (stale()) return
+      location.hash = `#/dictation/${encodeURIComponent(setId)}`
+    } catch (err) {
+      if (stale()) return
+      state.notice = `确认句单失败：${err instanceof Error ? err.message : String(err)}`
+      renderCard()
+    }
+  }
+
+  const onFileInput = (act: (file: File) => void) => (event: Event): void => {
+    const input = event.target as HTMLInputElement
+    const file = input.files?.[0]
+    if (file) void act(file)
+    input.value = ''
+  }
+
+  const eventOptions = { signal: events.signal }
+  el('file-in')?.addEventListener('change', onFileInput((file) => void onPickFile(file)), eventOptions)
+  el('json-in')?.addEventListener('change', onFileInput((file) => void onManualJson(file)), eventOptions)
+
+  root.addEventListener('click', (event) => {
+    if (gone()) return
+    const target = (event.target as HTMLElement | null)?.closest<HTMLElement>('[data-act]')
+    if (!target || target.hasAttribute('disabled')) return
+    const act = target.dataset.act
     if (act === 'pick') el('file-in')?.click()
+    else if (act === 'remove') onRemove()
     else if (act === 'parse') void beginParse()
     else if (act === 'cancel') void onCancel()
-    else if (act === 'mask-edit') openMaskEditor()
-    else if (act === 'mask-clear') {
-      if (!state.mediaId || state.maskEditing) return
-      void setMediaMaskRect(state.mediaId, null).then(() => {
-        if (session !== my) return
-        state.maskRect = null
-        state.notice = '已清除遮挡区：听写时画面不遮挡。'
-        renderCard()
-      }).catch((err) => {
-        if (session !== my) return
-        state.error = err instanceof Error ? err.message : String(err)
-        renderCard()
-      })
-    }
-    else if (act === 'json') {
-      if (!state.mediaId) {
-        state.notice = '先选择视频文件：「手动导入句单 JSON」会与它配对成课程。'
-        renderCard()
-      } else el('json-in')?.click()
-    } else if (act === 'paste') {
-      state.notice = '「粘贴教材文本 → 手动标句」为 P2 兜底，暂未提供；当前可用「手动导入句单 JSON」。'
-      renderCard()
-    }
-  }, evOpts) // 委托监听同样随 AbortController 撤销——漏传 evOpts 时重入叠加（一次点击弹 N 个文件框）
+    else if (act === 'json') el('json-in')?.click()
+    else if (act === 'reconnect') void onReconnect()
+    else if (act === 'dictation') void onDictation()
+  }, eventOptions)
 
-  // 进入即后台探针 + 每 5s 周期重试（U6 回归：CLI 比 vite 慢是正常时序；serve 一就绪即自动把
-  // 「CLI 未运行」翻成「CLI 已连接 · :8765 就绪」，无需刷新页面；失败不打断选择文件）
-  void probeServeUntil(
-    serveBase(),
-    (cli) => {
-      if (session !== my) return
-      if (!applyProbe(cli)) return
-      if (state.step === 'idle' || state.step === 'ready') renderCard()
-    },
-    () => session !== my, // 路由重入代际对不上 / 离开本屏 → 停表
-  ).catch(() => {
-    // 端口被非 DictBee 程序占用（bad-response）：重试无意义；applyProbe 已置失败态，重绘露出提示
-    if (session === my && (state.step === 'idle' || state.step === 'ready')) renderCard()
-  })
+  window.addEventListener('hashchange', () => {
+    if (!location.hash.startsWith('#/import')) leaveSession(my)
+  }, { signal: events.signal })
+  window.addEventListener('pagehide', () => {
+    disposePlayer()
+    releaseObjectUrl()
+  }, { signal: events.signal })
+  window.addEventListener('pageshow', (event) => {
+    if (!(event as PageTransitionEvent).persisted || !state.file) return
+    releaseObjectUrl()
+    objectUrl = URL.createObjectURL(state.file)
+    playerKey = ''
+    renderAll()
+  }, { signal: events.signal })
+
+  // 后台探针 + 每 5s 重试；探到 CLI 后，选了但没解析的草稿自动开跑。
+  void startProbing()
 
   renderAll()
-
-  // dev 走查钩子（仅 DEV 打包；?mockState=parsing|done 直接渲染两态供对照截屏）
-  if (import.meta.env.DEV) {
-    void import('./import.mock').then((m) => {
-      const mock = m.applyDevMock()
-      if (!mock || session !== my) return
-      Object.assign(state, mock.state)
-      playerKey = 'mock'
-      const p = el('player')
-      if (!p) return
-      p.innerHTML = mock.playerHtml
-      renderCard()
-    })
-  }
 }

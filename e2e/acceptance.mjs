@@ -40,6 +40,11 @@ const jsExceptions = [];
 const jsLogErrors = [];
 const networkErrors = [];
 let jobStub = null;
+let cliStub = null;
+let cliParseCalls = 0;
+let cliJobStatusCalls = 0;
+let setFileCalls = 0;
+let setBrowserFileCalls = 0;
 
 ws.addEventListener('message', ev => {
   const m = JSON.parse(ev.data);
@@ -78,10 +83,84 @@ ws.addEventListener('message', ev => {
     }).catch(() => {});
     return;
   }
+  if (m.method === 'Fetch.requestPaused' && cliStub !== null
+      && (m.params.request.url.startsWith('http://127.0.0.1:8765/')
+        || m.params.request.url.startsWith('http://localhost:8765/'))) {
+    void handleCliStub(m.params).catch(() => {});
+    return;
+  }
   if (m.method === 'Fetch.requestPaused') {
     send('Fetch.continueRequest', { requestId: m.params.requestId }).catch(() => {});
   }
 });
+
+const CORS_HEADERS = [
+  { name: 'access-control-allow-origin', value: '*' },
+  { name: 'access-control-allow-headers', value: 'content-type' },
+  { name: 'access-control-allow-methods', value: 'GET,POST,OPTIONS' },
+];
+const SERVE_JOB_MISSING_TEXT = 'job 不存在：j-e2e（serve 重启后内存 job 会丢失，请重传）';
+const fulfillCli = async (requestId, responseCode, payload = null) => {
+  const headers = [...CORS_HEADERS];
+  if (payload !== null) headers.unshift({ name: 'content-type', value: 'application/json' });
+  await send('Fetch.fulfillRequest', {
+    requestId,
+    responseCode,
+    responsePhrase: responseCode < 400 ? 'OK' : 'Error',
+    responseHeaders: headers,
+    body: payload === null ? undefined : Buffer.from(JSON.stringify(payload)).toString('base64'),
+  });
+};
+
+async function handleCliStub({ requestId, request }) {
+  const method = request.method;
+  const path = new URL(request.url).pathname;
+  if (method === 'OPTIONS') {
+    await fulfillCli(requestId, 204);
+    return;
+  }
+  if (path === '/api/ping') {
+    if (cliStub.pingMode === 'fail') {
+      await send('Fetch.failRequest', { requestId, errorReason: 'Failed' });
+      return;
+    }
+    await fulfillCli(requestId, 200, { tool: 'dictbee-cli', version: '0.1.0', model: 'e2e-small' });
+    return;
+  }
+  if (path === '/api/parse') {
+    cliParseCalls += 1;
+    const next = cliStub.parseResponses?.shift();
+    if (next) {
+      await fulfillCli(requestId, next.status ?? 500, next.body ?? { error: 'E2E 注入的解析失败' });
+      return;
+    }
+    await fulfillCli(requestId, 200, { jobId: cliStub.jobId });
+    return;
+  }
+  if (path === `/api/jobs/${cliStub.jobId}`) {
+    cliJobStatusCalls += 1;
+    if (cliStub.jobMode === 'offline') {
+      await send('Fetch.failRequest', { requestId, errorReason: 'Failed' });
+      return;
+    }
+    if (cliStub.jobMode === 'missing') {
+      await fulfillCli(requestId, 404, { error: SERVE_JOB_MISSING_TEXT });
+      return;
+    }
+    const progress = cliStub.jobResponses?.shift() ?? cliStub.jobResponse ?? { phase: 'done', pct: 100 };
+    await fulfillCli(requestId, 200, progress);
+    return;
+  }
+  if (path === `/api/jobs/${cliStub.jobId}/result`) {
+    await fulfillCli(requestId, cliStub.resultStatus ?? 200, cliStub.resultBody ?? { error: 'E2E result 桩缺失' });
+    return;
+  }
+  if (path === `/api/jobs/${cliStub.jobId}/cancel`) {
+    await fulfillCli(requestId, 200, { jobId: cliStub.jobId, phase: 'cancelled', cancelled: true });
+    return;
+  }
+  await fulfillCli(requestId, 404, { error: 'E2E CLI stub: unknown path' });
+}
 
 const send = (method, params = {}) => {
   const id = ++msgId;
@@ -153,6 +232,7 @@ const clearViewport = async () => {
 await send('Page.enable');
 await send('Runtime.enable');
 await send('Log.enable');
+await send('DOM.enable');
 await send('Emulation.setDeviceMetricsOverride', {
   width: 1180, height: 820, deviceScaleFactor: 1, mobile: false,
 });
@@ -205,6 +285,61 @@ const readRows = store => idb(`
   db.close();
   return rows;
 `);
+const waitFor = async (read, expected, timeout = 5000, interval = 120) => {
+  const startedAt = Date.now();
+  let last = null;
+  while (Date.now() - startedAt < timeout) {
+    last = await read();
+    if (expected(last)) return last;
+    await sleep(interval);
+  }
+  throw new Error(`等待超时：${JSON.stringify(last)}`);
+};
+const setInputFile = async (selector, file) => {
+  const doc = await send('DOM.getDocument', { depth: -1, pierce: true });
+  const { nodeId } = await send('DOM.querySelector', { nodeId: doc.root.nodeId, selector });
+  if (!nodeId) throw new Error(`找不到文件输入 ${selector}`);
+  setFileCalls += 1;
+  await send('DOM.setFileInputFiles', { files: [file], nodeId });
+  // Chromium 的 DOM agent 设置文件不保证触发 change；补一次标准事件。若已触发过，
+  // onFileInput 已把 value 清空，这次事件读到 files.length === 0 会安全 no-op。
+  await evl(`document.querySelector(${JSON.stringify(selector)})?.dispatchEvent(new Event('change', { bubbles: true }))`);
+};
+// headless-shell 1223 的 DOM.setFileInputFiles 实测不把 files 写入 input（CDP 返回成功但
+// input.files.length 仍为 0）。这里用页面内 DataTransfer 设置 File，再派发真实 change；
+// 媒体文件用 Canvas + MediaRecorder 现场生成，导入/解析逻辑都消费真实 Blob。
+const setBrowserFile = async (selector, fileName, kind = 'media') => {
+  setBrowserFileCalls += 1;
+  await queryAsync(`
+    const input = document.querySelector(${JSON.stringify(selector)});
+    if (!input) throw new Error('找不到文件输入');
+    let file;
+    if (${JSON.stringify(kind)} === 'json') {
+      file = new File([JSON.stringify(${JSON.stringify(e2eJson)})], ${JSON.stringify(fileName)}, { type: 'application/json' });
+    } else {
+      const canvas = document.createElement('canvas');
+      canvas.width = 96; canvas.height = 64;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#221c14'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = '#f2ebdc'; ctx.font = '16px sans-serif'; ctx.fillText('E2E', 30, 36);
+      const stream = canvas.captureStream(15);
+      const chunks = [];
+      const recorder = new MediaRecorder(stream);
+      const stopped = new Promise(resolve => { recorder.onstop = resolve; });
+      recorder.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
+      recorder.start();
+      await new Promise(resolve => setTimeout(resolve, 180));
+      recorder.stop();
+      await stopped;
+      if (!chunks.length) throw new Error('E2E 媒体生成失败');
+      file = new File(chunks, ${JSON.stringify(fileName)}, { type: 'video/webm' });
+    }
+    const transfer = new DataTransfer();
+    transfer.items.add(file);
+    input.files = transfer.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  `);
+};
 
 // ---------- deterministic v2 seed ----------
 const generator = {
@@ -390,6 +525,25 @@ const seedV2 = () => evl(`(async () => {
   return result;
 })()`);
 
+const e2eJson = {
+  format: 'dictbee.sentences',
+  version: 2,
+  generator: {
+    tool: 'dictbee-cli', toolVersion: '0.1.0', engine: 'faster-whisper',
+    model: 'e2e-small', language: 'en', device: 'cpu', computeType: 'int8',
+  },
+  media: { fileName: 'e2e-import-main.mp4', durationMs: 286998, sizeBytes: 6906826 },
+  options: {
+    pauseSplitMs: 900, padStartMs: 150, maxWords: 30,
+    maxSec: 20, minWords: 3, dropLowConf: true,
+  },
+  sentences: [
+    { index: 0, startMs: 120, endMs: 1800, text: 'Open the lesson.', confidence: 0.94, source: 'asr' },
+    { index: 1, startMs: 2200, endMs: 4300, text: 'Check every sentence.', confidence: 0.91, source: 'asr' },
+    { index: 2, startMs: 5200, endMs: 7100, text: 'Then start dictation.', confidence: 0.95, source: 'asr' },
+  ],
+};
+
 // ---------- boot and seed ----------
 const startedAtMs = Date.now();
 try {
@@ -449,8 +603,8 @@ try {
   jobStub = [{ jobId: 'e2e-job', fileName: 'e2e-waiting-course.mp4', phase: 'error', pct: 37 }];
   await reloadNav('#/home', 1600);
   T('B3g failed 态：CLI job error 桩', await query(`return document.querySelector('article.course[data-media-id="e2e-media-waiting"]')?.dataset.state`) === 'failed');
-  jobStub = null;
   await send('Fetch.disable');
+  jobStub = null;
   await reloadNav('#/home', 1600);
   const resume = await query(`
     const a = document.querySelector('.resume a');
@@ -590,6 +744,39 @@ try {
     T(`A07-${width}×${height} home 无页面滚动`,
       homePageSize?.sw <= homePageSize?.iw && homePageSize?.sh <= homePageSize?.ih,
       JSON.stringify(homePageSize));
+
+    await reloadNav('#/sentences/e2e-media-pending', 1800);
+    const sentencePageSize = await query(`
+      const bar = document.querySelector('.confirm-bar');
+      const note = bar?.querySelector('.note');
+      const btn = bar?.querySelector('[data-act="confirm"]');
+      const de = document.documentElement;
+      return {
+        page: { sw: de.scrollWidth, sh: de.scrollHeight, cw: de.clientWidth, ch: de.clientHeight, iw: window.innerWidth, ih: window.innerHeight },
+        confirm: {
+          direction: bar ? getComputedStyle(bar).flexDirection : null,
+          noteWidth: note?.getBoundingClientRect().width ?? 0,
+          btnRight: btn?.getBoundingClientRect().right ?? Number.POSITIVE_INFINITY,
+        },
+      };
+    `);
+    await reloadNav('#/import', 1200);
+    const importIdlePageSize = await query(`
+      const de = document.documentElement;
+      return { sw: de.scrollWidth, sh: de.scrollHeight, cw: de.clientWidth, ch: de.clientHeight, iw: window.innerWidth, ih: window.innerHeight };
+    `);
+    const confirmOk = width !== 1180 || (
+      sentencePageSize?.confirm.direction === 'column'
+      && sentencePageSize.confirm.noteWidth >= 200
+      && sentencePageSize.confirm.btnRight <= sentencePageSize.page.iw
+    );
+    T(`A07-${width}×${height} sentences/import 无横向滚动`,
+      sentencePageSize?.page.sw <= sentencePageSize?.page.iw
+        && sentencePageSize?.page.sh >= sentencePageSize?.page.ch
+        && importIdlePageSize?.sw <= importIdlePageSize?.iw
+        && importIdlePageSize?.sh >= importIdlePageSize?.ch
+        && confirmOk,
+      JSON.stringify({ sentences: sentencePageSize, importIdle: importIdlePageSize }));
 
     await reloadNav('#/dictation/e2e-media-long', 1800);
     const dictPageSize = await query(`
@@ -1079,13 +1266,472 @@ try {
   `);
   T('G8 Esc 关闭并还原焦点到齿轮', afterEsc?.open === false && afterEsc.expanded === 'false' && afterEsc.activeGear === true, JSON.stringify(afterEsc));
 
+  // ---------- F 句单核对 ----------
+  section('F 句单核对');
+  await reloadNav('#/sentences/e2e-media-pending', 1800);
+  const fRows = await query(`
+    return [...document.querySelectorAll('.paper-row')].map(r => ({
+      id: r.dataset.segId,
+      current: r.dataset.current === 'true',
+      play: !!r.querySelector('[data-act="play"]'),
+      edit: !!r.querySelector('[data-act="edit"]'),
+      split: !!r.querySelector('[data-act="split"]'),
+      merge: !!r.querySelector('[data-act="merge"]'),
+      mergeDisabled: !!r.querySelector('button[aria-label="第一句不能并句"]:disabled'),
+    }));
+  `);
+  const fPill = await query(`return document.querySelector('.check-pill')?.textContent?.replace(/\\s+/g, ' ').trim()`);
+  T('F1 行数/seg-id/默认当前行/已核 1 / N',
+    fRows?.length === 3 && fRows.every(r => r.id) && fRows[0]?.current === true && fPill === '已核 1 / 3',
+    JSON.stringify({ rows: fRows, pill: fPill }));
+  T('F2 行工具 play/edit/split/merge（首行并句禁用）',
+    fRows?.length === 3 && fRows.every(r => r.play && r.edit && r.split)
+      && fRows[0]?.merge === false && fRows[0]?.mergeDisabled === true
+      && fRows.slice(1).every(r => r.merge === true),
+    JSON.stringify(fRows));
+  const fToggles0 = await query(`
+    const loop = document.querySelector('input[data-ref="loop-toggle"]');
+    const ctx = document.querySelector('input[data-ref="ctx-toggle"]');
+    return { loop: !!loop, ctx: !!ctx, loopOn: loop?.checked, ctxOn: ctx?.checked };
+  `);
+  await query(`document.querySelector('input[data-ref="loop-toggle"]')?.click()`);
+  await sleep(180);
+  await query(`document.querySelector('input[data-ref="ctx-toggle"]')?.click()`);
+  await sleep(180);
+  const fToggles1 = await query(`
+    return {
+      loopOn: document.querySelector('input[data-ref="loop-toggle"]')?.checked,
+      ctxOn: document.querySelector('input[data-ref="ctx-toggle"]')?.checked,
+    };
+  `);
+  T('F3 循环/上下文开关常驻且可切换',
+    fToggles0?.loop === true && fToggles0?.ctx === true
+      && fToggles1?.loopOn === true && fToggles1?.ctxOn === true,
+    JSON.stringify({ before: fToggles0, after: fToggles1 }));
+  const fDock = await query(`
+    return {
+      dock: !!document.querySelector('[data-ref="video-dock"]'),
+      zone: !!document.querySelector('[data-ref="video-dock"] .video-zone'),
+      floating: !!document.querySelector('.fwin'),
+    };
+  `);
+  T('F4 视频停靠且无浮窗', fDock?.dock === true && fDock?.zone === true && fDock?.floating === false, JSON.stringify(fDock));
+  await query(`document.querySelector('.paper-row[data-seg-id="e2e-media-pending:0"] [data-act="edit"]')?.click()`);
+  await sleep(300);
+  await query(`
+    const ta = document.querySelector('textarea[data-ref="text-in"]');
+    ta.value = 'Edited by E2E.';
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+    ta.dispatchEvent(new Event('change', { bubbles: true }));
+  `);
+  await sleep(420);
+  const fEdited = await query(`
+    return {
+      row: [...document.querySelectorAll('.paper-row')].find(r => r.dataset.segId === 'e2e-media-pending:0')?.querySelector('.tx')?.textContent,
+      toast: !!document.querySelector('.undo-toast'),
+    };
+  `);
+  await query(`document.querySelector('.undo-toast .undo-toast-btn')?.click()`);
+  await sleep(420);
+  const fRestored = await query(`
+    return {
+      row: [...document.querySelectorAll('.paper-row')].find(r => r.dataset.segId === 'e2e-media-pending:0')?.querySelector('.tx')?.textContent,
+      idb: null,
+    };
+  `);
+  const fRestoredIdb = (await readRows('segments')).find(r => r.id === 'e2e-media-pending:0')?.text;
+  T('F5 文本自动保存 + toast 撤销回库',
+    fEdited?.row?.includes('Edited by E2E.') === true && fEdited?.toast === true
+      && fRestored?.row?.includes('Open the door.') === true && fRestoredIdb === 'Open the door.',
+    JSON.stringify({ edited: fEdited, restored: { ...fRestored, idb: fRestoredIdb } }));
+  await query(`
+    const ta = document.querySelector('textarea[data-ref="text-in"]');
+    ta.focus();
+    ta.value = 'Enter saved this text.';
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+  `);
+  await ENTER();
+  await sleep(450);
+  const fNext = await query(`
+    return {
+      current: document.querySelector('.paper-row[data-current="true"]')?.dataset.segId,
+      pill: document.querySelector('.check-pill')?.textContent?.replace(/\\s+/g, ' ').trim(),
+    };
+  `);
+  const fNextIdb = (await readRows('segments')).find(r => r.id === 'e2e-media-pending:0')?.text;
+  T('F6 Enter = 保存并下一句',
+    fNext?.current === 'e2e-media-pending:1' && fNext?.pill === '已核 2 / 3' && fNextIdb === 'Enter saved this text.',
+    JSON.stringify({ dom: fNext, idb: fNextIdb }));
+  await query(`document.querySelector('.edit-panel [data-act="nav-prev"]')?.click()`);
+  await sleep(400);
+  const fPrev = await query(`
+    return {
+      current: document.querySelector('.paper-row[data-current="true"]')?.dataset.segId,
+      pill: document.querySelector('.check-pill')?.textContent?.replace(/\\s+/g, ' ').trim(),
+    };
+  `);
+  T('F7 nav-prev 回上一句',
+    fPrev?.current === 'e2e-media-pending:0' && fPrev?.pill === '已核 1 / 3', JSON.stringify(fPrev));
+  const beforeSplit = await query(`
+    return {
+      rows: document.querySelectorAll('.paper-row').length,
+      input: document.querySelector('input[data-ref="split-time"]')?.value,
+      preview: document.querySelector('.split-preview')?.textContent ?? '',
+    };
+  `);
+  await query(`document.querySelector('.paper-row[data-seg-id="e2e-media-pending:0"] [data-act="split"]')?.click()`);
+  await sleep(350);
+  const afterOpen = await query(`
+    return {
+      panel: !!document.querySelector('[data-ref="split-panel"]'),
+      rows: document.querySelectorAll('.paper-row').length,
+      input: document.querySelector('input[data-ref="split-time"]')?.value,
+      preview: document.querySelector('.split-preview')?.textContent ?? '',
+    };
+  `);
+  await query(`document.querySelector('[data-act="split-step"][data-dir="1"]')?.click()`);
+  await sleep(250);
+  const afterStep = await query(`
+    return {
+      panel: !!document.querySelector('[data-ref="split-panel"]'),
+      rows: document.querySelectorAll('.paper-row').length,
+      input: document.querySelector('input[data-ref="split-time"]')?.value,
+      preview: document.querySelector('.split-preview')?.textContent ?? '',
+    };
+  `);
+  await query(`document.querySelector('[data-act="split-confirm"]')?.click()`);
+  await sleep(600);
+  const afterSplitRows = await query(`return document.querySelectorAll('.paper-row').length`);
+  const splitToast = await query(`return !!document.querySelector('.undo-toast')`);
+  await query(`[...document.querySelectorAll('.undo-toast')].at(-1)?.querySelector('.undo-toast-btn')?.click()`);
+  await sleep(650);
+  const restoredSplitRows = await query(`return document.querySelectorAll('.paper-row').length`);
+  T('F8 拆分步进预览、落库 + 撤销还原行数',
+    beforeSplit?.rows === 3 && afterOpen?.panel === true && afterOpen?.rows === 3
+      && afterStep?.panel === true && afterStep?.rows === 3
+      && Number(afterStep?.input) === Number(afterOpen?.input) + 100
+      && afterStep?.preview !== afterOpen?.preview
+      && afterSplitRows === 4 && splitToast === true && restoredSplitRows === 3,
+    JSON.stringify({ before: beforeSplit, open: afterOpen, after: afterStep, splitRows: afterSplitRows, restored: restoredSplitRows }));
+  const fBoundaryBefore = (await readRows('segments')).find(r => r.id === 'e2e-media-pending:0');
+  await query(`
+    [...document.querySelectorAll('[data-act="step"]')]
+      .find(b => b.dataset.field === 'start' && b.dataset.dir === '1')?.click();
+  `);
+  await sleep(420);
+  const fBoundaryAfter = (await readRows('segments')).find(r => r.id === 'e2e-media-pending:0');
+  await query(`
+    [...document.querySelectorAll('[data-act="step"]')]
+      .find(b => b.dataset.field === 'start' && b.dataset.dir === '-1')?.click();
+  `);
+  await sleep(420);
+  T('F9 边界 step 更新 startMs ±100ms',
+    fBoundaryAfter?.startMs === fBoundaryBefore.startMs + 100
+      && fBoundaryAfter?.endMs === fBoundaryBefore.endMs,
+    JSON.stringify({ before: fBoundaryBefore, after: fBoundaryAfter }));
+  await query(`document.querySelector('[data-act="confirm"]')?.click()`);
+  await sleep(900);
+  const fConfirmed = (await readRows('sets')).find(r => r.id === 'e2e-media-pending');
+  const fHash = await evl('location.hash');
+  T('F10 确认句单跳听写且 confirmed=true',
+    fHash === '#/dictation/e2e-media-pending' && fConfirmed?.confirmed === true,
+    JSON.stringify({ hash: fHash, set: fConfirmed }));
+  await shot('F-sentences');
+
+  // ---------- F′ 导入 ----------
+  section('F′ 导入');
+  await send('Fetch.enable', {
+    patterns: [
+      { urlPattern: 'http://127.0.0.1:8765/*', requestStage: 'Request' },
+      { urlPattern: 'http://localhost:8765/*', requestStage: 'Request' },
+    ],
+  });
+  cliStub = {
+    jobId: 'j-e2e', pingMode: 'ok', parseResponses: [], jobResponses: [],
+    jobResponse: { phase: 'transcribe', pct: 40 }, resultStatus: 200, resultBody: e2eJson,
+  };
+  cliStub.jobResponses = [
+    { phase: 'queued', pct: 0 },
+    { phase: 'transcribe', pct: 40 },
+    { phase: 'build', pct: 70 },
+    { phase: 'done', pct: 100 },
+  ];
+  // importShellHtml 缺 data-ref="page"，renderCard 只能更新 card；流程状态改用 card 读，
+  // main.import-page[data-state] 同步另在 F′-2 断言，避免缺陷阻断后续守卫。
+  const importCardState = () => query(`
+    return document.querySelector('[data-ref="card"]')?.dataset.state
+      ?? document.querySelector('main.import-page')?.dataset.state;
+  `);
+  await reloadNav('#/import', 1200);
+  const fPrimeIdle = await query(`
+    return {
+      state: document.querySelector('main.import-page')?.dataset.state,
+      dropZone: !!document.querySelector('.drop-zone[data-act="pick"]'),
+      overlay: !!document.querySelector('.fwin,.mask-dialog,.settings-panel.open,[data-act="mask"]'),
+    };
+  `);
+  T('F′-1 idle 入口无遮挡',
+    fPrimeIdle?.state === 'idle' && fPrimeIdle?.dropZone === true && fPrimeIdle?.overlay === false,
+    JSON.stringify(fPrimeIdle));
+  await shot('F-prime-import-idle');
+  await setBrowserFile('[data-ref="file-in"]', 'e2e-import-main.webm');
+  const fPhases = [];
+  for (let i = 0; i < 4; i++) {
+    fPhases.push(await query(`
+      const page = document.querySelector('main.import-page');
+      const card = document.querySelector('[data-ref="card"]');
+      return {
+        state: card?.dataset.state,
+        main: page?.dataset.state,
+        phase: document.querySelector('.phase.run')?.dataset.phase,
+        pct: document.querySelector('[data-meter]')?.textContent,
+        zone: !!document.querySelector('[data-ref="player"] .video-zone'),
+      };
+    `));
+    if (fPhases.at(-1)?.state === 'done') break;
+    await sleep(1050);
+  }
+  const fPrimeDone = await waitFor(
+    () => importCardState(),
+    value => value === 'done', 5000,
+  );
+  T('F′-2 选文件自动解析：三步推进 + 媒体区出现',
+    fPrimeDone === 'done' && ['waiting', 'transcribe', 'segment'].every(phase => fPhases.some(p => p?.phase === phase))
+      && fPhases.some(p => p?.state === 'parsing' && p?.zone === true)
+      && fPhases.some(p => p?.main === 'parsing'),
+    JSON.stringify({ phases: fPhases, done: fPrimeDone }));
+  await shot('F-prime-import-done');
+  const fPrimeDoneLayout = await query(`
+    const de = document.documentElement;
+    return {
+      dropZone: !!document.querySelector('.drop-zone'),
+      videoZone: !!document.querySelector('[data-ref="player"] .video-zone'),
+      sw: de.scrollWidth,
+      iw: window.innerWidth,
+    };
+  `);
+  const mainMedia = (await readRows('media')).find(m => m.fileName === 'e2e-import-main.webm');
+  const fPrimeDoneDom = await query(`
+    return {
+      state: document.querySelector('[data-ref="card"]')?.dataset.state,
+      summary: document.querySelector('.summary')?.textContent ?? '',
+      sentences: !!document.querySelector('[data-act="sentences"]'),
+      dictation: !!document.querySelector('[data-act="dictation"]'),
+    };
+  `);
+  await query(`document.querySelector('[data-act="sentences"]')?.click()`);
+  await sleep(900);
+  const fPrimeSet = (await readRows('sets')).find(s => s.mediaId === mainMedia?.id);
+  const fPrimeNav = await query(`
+    return {
+      hash: location.hash,
+      summary: document.querySelector('.summary')?.textContent ?? '',
+      sentences: !!document.querySelector('[data-act="sentences"]'),
+      dictation: !!document.querySelector('[data-act="dictation"]'),
+    };
+  `);
+  T('F′-3 done 摘要/双出口跳句单且 set 未确认',
+    fPrimeDoneDom?.state === 'done'
+      && fPrimeDoneDom?.summary.includes('3 句') === true
+      && fPrimeDoneDom?.summary.includes('faster-whisper · e2e-small') === true
+      && fPrimeDoneDom?.sentences === true
+      && fPrimeDoneDom?.dictation === true
+      && fPrimeNav?.hash === `#/sentences/${mainMedia?.id}`
+      && fPrimeSet?.confirmed === false,
+    JSON.stringify({ done: fPrimeDoneDom, nav: fPrimeNav, set: fPrimeSet }));
+  cliStub.jobResponses = [];
+  cliStub.jobResponse = { phase: 'transcribe', pct: 40 };
+  await reloadNav('#/import', 1200);
+  await setBrowserFile('[data-ref="file-in"]', 'e2e-import-cancel-1.webm');
+  await waitFor(() => importCardState(), value => value === 'parsing', 3000);
+  await shot('F-prime-import-parsing');
+  await query(`document.querySelector('[data-act="cancel"]')?.click()`);
+  await sleep(300);
+  const fCancel = await query(`
+    return {
+      state: document.querySelector('[data-ref="card"]')?.dataset.state,
+      notice: document.querySelector('[data-notice]')?.textContent ?? '',
+      zone: !!document.querySelector('[data-ref="player"] .video-zone'),
+    };
+  `);
+  cliJobStatusCalls = 0;
+  await sleep(1600);
+  T('F′-4 取消立即回 ready、保留文件且停止轮询',
+    fCancel?.state === 'ready' && fCancel?.notice.includes('已取消') === true
+      && fCancel?.zone === true && cliJobStatusCalls === 0,
+    JSON.stringify({ dom: fCancel, jobCalls: cliJobStatusCalls }));
+  const fDraft = await query(`
+    return {
+      state: document.querySelector('[data-ref="card"]')?.dataset.state,
+      status: document.querySelector('[data-status]')?.textContent ?? '',
+      phaseList: !!document.querySelector('[data-progress-list]'),
+      meter: document.querySelector('[data-meter]')?.textContent,
+      meterBar: !!document.querySelector('[data-progress]'),
+    };
+  `);
+  T('F′-5 草稿态不显示解析进度',
+    fDraft?.state === 'ready' && fDraft?.status.includes('未开始解析') === true
+      && fDraft?.phaseList === false && fDraft?.meterBar === false,
+    JSON.stringify(fDraft));
+  cliStub.parseResponses = [{ status: 500, body: { error: '解析排队失败：E2E 注入' } }];
+  const retryParseCallsBefore = cliParseCalls;
+  await reloadNav('#/import', 1200);
+  await setBrowserFile('[data-ref="file-in"]', 'e2e-import-retry.webm');
+  await waitFor(() => importCardState(), value => value === 'error', 3000);
+  const fRetryError = await query(`
+    return {
+      state: document.querySelector('[data-ref="card"]')?.dataset.state,
+      error: document.querySelector('[data-error]')?.textContent ?? '',
+      file: document.querySelector('[data-ref="file-in"]')?.files?.length ?? -1,
+    };
+  `);
+  const retrySetBrowserFileCalls = setBrowserFileCalls;
+  cliStub.parseResponses = [];
+  await query(`document.querySelector('[data-act="parse"]')?.click()`);
+  await waitFor(() => importCardState(), value => value === 'parsing', 3000);
+  const retryParseCallsDelta = cliParseCalls - retryParseCallsBefore;
+  const fRetryReady = await query(`
+    return {
+      state: document.querySelector('[data-ref="card"]')?.dataset.state,
+      file: document.querySelector('[data-ref="file-in"]')?.files?.length ?? -1,
+      parseCalls: ${retryParseCallsDelta},
+    };
+  `);
+  T('F′-6 解析失败重试复用文件',
+    fRetryError?.state === 'error' && fRetryError?.error.includes('解析排队失败') === true
+      && setBrowserFileCalls === retrySetBrowserFileCalls && fRetryReady?.state === 'parsing'
+      && fRetryReady?.file === fRetryError?.file,
+    JSON.stringify({ error: fRetryError, ready: fRetryReady, setBrowserFileCalls }));
+  cliStub.pingMode = 'fail';
+  await reloadNav('#/import', 1400);
+  await setBrowserFile('[data-ref="file-in"]', 'e2e-import-cancel-2.webm');
+  await waitFor(() => importCardState(), value => value === 'cli-off', 3000);
+  const fCliOff = await query(`
+    return {
+      state: document.querySelector('[data-ref="card"]')?.dataset.state,
+      text: document.body.textContent ?? '',
+      json: !!document.querySelector('[data-act="json"]'),
+      reconnect: !!document.querySelector('[data-act="reconnect"]'),
+    };
+  `);
+  const fCliOffLayout = await query(`
+    const de = document.documentElement;
+    return {
+      dropZone: !!document.querySelector('.drop-zone'),
+      videoZone: !!document.querySelector('[data-ref="player"] .video-zone'),
+      sw: de.scrollWidth,
+      iw: window.innerWidth,
+    };
+  `);
+  await shot('F-prime-import-cli-off');
+  T('F′-14 done/cli-off 无选择占位',
+    fPrimeDoneLayout?.dropZone === false && fPrimeDoneLayout?.videoZone === true
+      && fPrimeDoneLayout?.sw <= fPrimeDoneLayout?.iw
+      && fCliOffLayout?.dropZone === false && fCliOffLayout?.videoZone === true
+      && fCliOffLayout?.sw <= fCliOffLayout?.iw,
+    JSON.stringify({ done: fPrimeDoneLayout, cliOff: fCliOffLayout }));
+  cliStub.pingMode = 'ok';
+  await query(`document.querySelector('[data-act="reconnect"]')?.click()`);
+  await sleep(500);
+  const fReconnectProbe = await query(`
+    return {
+      state: document.querySelector('[data-ref="card"]')?.dataset.state,
+      error: document.querySelector('[data-error]')?.textContent ?? '',
+      notice: document.querySelector('[data-notice]')?.textContent ?? '',
+      cliChip: document.querySelector('.chip-good,.chip-bad')?.textContent ?? '',
+    };
+  `);
+  await waitFor(() => importCardState(), value => value === 'parsing', 6000);
+  T('F′-7 CLI 离线提示与恢复自动解析',
+    fCliOff?.state === 'cli-off' && fCliOff?.text.includes('cd cli && ./serve.sh') === true
+      && fCliOff?.json === true && fCliOff?.reconnect === true,
+    JSON.stringify({ cliOff: fCliOff, reconnect: fReconnectProbe }));
+  await setBrowserFile('[data-ref="json-in"]', 'e2e-import.sentences.json', 'json');
+  await waitFor(() => importCardState(), value => value === 'done', 3000);
+  T('F′-8 cli-off 手动 JSON 兜底到 done', await importCardState() === 'done');
+  const cancelMedia = (await readRows('media')).find(m => m.fileName === 'e2e-import-cancel-2.webm');
+  const cancelSet = (await readRows('sets')).find(s => s.mediaId === cancelMedia?.id);
+  await query(`document.querySelector('[data-act="dictation"]')?.click()`);
+  await sleep(900);
+  const fDictationSet = (await readRows('sets')).find(s => s.id === cancelSet?.id);
+  const fDictationHash = await evl('location.hash');
+  T('F′-9 直接听写确认句单',
+    fDictationHash === `#/dictation/${cancelMedia?.id}` && fDictationSet?.confirmed === true,
+    JSON.stringify({ hash: fDictationHash, set: fDictationSet }));
+
+  cliStub.jobResponses = [];
+  cliStub.jobResponse = { phase: 'transcribe', pct: 25 };
+  cliStub.parseResponses = [];
+  await reloadNav('#/import', 1200);
+  await setBrowserFile('[data-ref="file-in"]', 'e2e-import-offline.webm');
+  await waitFor(() => importCardState(), value => value === 'parsing', 3000);
+  cliStub.pingMode = 'fail';
+  cliStub.jobMode = 'offline';
+  await waitFor(() => importCardState(), value => value === 'cli-off', 5000);
+  const fOffline = await query(`
+    return {
+      state: document.querySelector('[data-ref="card"]')?.dataset.state,
+      reconnect: !!document.querySelector('[data-act="reconnect"]'),
+      cliChip: document.querySelector('.chip-bad')?.textContent ?? '',
+    };
+  `);
+  cliStub.pingMode = 'ok';
+  delete cliStub.jobMode;
+  await waitFor(() => importCardState(), value => value === 'parsing', 6000);
+  const fOfflineRestored = await query(`
+    return {
+      state: document.querySelector('[data-ref="card"]')?.dataset.state,
+      reconnect: !!document.querySelector('[data-act="reconnect"]'),
+    };
+  `);
+  T('F′-10 解析中 serve 掉线可恢复并自动重开',
+    fOffline?.state === 'cli-off' && fOffline?.reconnect === true
+      && fOffline?.cliChip.includes('CLI 未连接') === true
+      && fOfflineRestored?.state === 'parsing' && fOfflineRestored?.reconnect === false,
+    JSON.stringify({ offline: fOffline, restored: fOfflineRestored }));
+
+  cliStub.jobMode = 'missing';
+  cliStub.jobResponse = null;
+  cliStub.jobResponses = [];
+  await reloadNav('#/import', 1200);
+  await setBrowserFile('[data-ref="file-in"]', 'e2e-import-missing.webm');
+  await waitFor(() => importCardState(), value => value === 'error', 5200);
+  const fMissing = await query(`
+    return {
+      state: document.querySelector('[data-ref="card"]')?.dataset.state,
+      error: document.querySelector('[data-error]')?.textContent ?? '',
+    };
+  `);
+  T('F′-11 连续 404 判任务丢失',
+    fMissing?.state === 'error' && fMissing?.error.includes('任务丢失') === true,
+    JSON.stringify(fMissing));
+
+  cliStub.pingMode = 'ok';
+  cliStub.jobMode = 'missing';
+  cliStub.jobResponse = null;
+  cliStub.jobResponses = [];
+  await reloadNav('#/import', 1200);
+  await setBrowserFile('[data-ref="file-in"]', 'e2e-import-missing-real-text.webm');
+  await waitFor(() => importCardState(), value => value === 'error', 5200);
+  const fMissingReal = await query(`
+    return {
+      state: document.querySelector('[data-ref="card"]')?.dataset.state,
+      error: document.querySelector('[data-error]')?.textContent ?? '',
+    };
+  `);
+  T('F′-12 404 status + 真实 serve 文案判任务丢失',
+    fMissingReal?.state === 'error' && fMissingReal?.error.includes('任务丢失') === true
+      && fMissingReal?.error.includes('本机 CLI 里已找不到这个解析任务') === true,
+    JSON.stringify(fMissingReal));
+  T('F′-13 导入流程无 JS 异常', jsExceptions.length === 0 && jsLogErrors.length === 0,
+    [...jsExceptions, ...jsLogErrors].join(' | ').slice(0, 240));
+  await send('Fetch.disable');
+  cliStub = null;
+
   // ---------- I Console + 批 2 冒烟 ----------
   section('I Console');
-  await nav('#/import', 1000);
-  T('I1 #/import 可加载无异常', await evl('document.title') === 'DictBee · 新建课程', await evl('document.title'));
   await nav('#/sentences/e2e-media-pending', 1000);
   T('I2 #/sentences/:setId 可加载无异常', await evl('document.title') === 'DictBee · 句单核对', await evl('document.title'));
-  await shot('I-import-smoke');
   T('I3 全程无 JS 异常', jsExceptions.length === 0 && jsLogErrors.length === 0, [...jsExceptions, ...jsLogErrors].join(' | ').slice(0, 240));
 
   // ---------- H 持久化 ----------
@@ -1101,7 +1747,7 @@ try {
   const afterCards = await query(`
     return [...document.querySelectorAll('article.course')].map(c => c.dataset.mediaId).sort();
   `);
-  T('H1 刷新后素材卡仍在', JSON.stringify(beforeCards) === JSON.stringify(afterCards) && afterCards.length === 4, JSON.stringify({ before: beforeCards, after: afterCards }));
+  T('H1 刷新后素材卡仍在', JSON.stringify(beforeCards) === JSON.stringify(afterCards) && afterCards.length >= 4, JSON.stringify({ before: beforeCards, after: afterCards }));
   T('H2 刷新后 segments / attempts / settings 行数不变', JSON.stringify(beforeReloadCounts) === JSON.stringify(afterReloadCounts), JSON.stringify({ before: beforeReloadCounts, after: afterReloadCounts }));
   await shot('H-home');
 

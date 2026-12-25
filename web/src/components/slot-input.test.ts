@@ -140,6 +140,22 @@ function clickSlot(c: SlotInput, index: number): void {
   })
 }
 
+function slotsRow(c: SlotInput): StubEl {
+  return ((c as unknown as { root?: StubEl }).root?.querySelector('[data-slot-row]') ?? null) as StubEl
+}
+
+function slotTarget(index: number): { prevented: boolean; target: unknown } {
+  return {
+    prevented: false,
+    target: {
+      closest: (selector: string) => (selector === '[data-slot]'
+        ? { dataset: { slot: String(index) }, getAttribute: () => null, hasAttribute: (name: string) => name === 'tabindex' }
+        : null),
+      getAttribute: () => null,
+    },
+  }
+}
+
 describe('SlotInput（L6：input.value 是 state.typing 的镜像）', () => {
   it('load / 打字 / 提交 / 退格 / 点槽 / 撤销后 input.value 都同步', () => {
     const { c, input } = mount()
@@ -382,6 +398,59 @@ describe('SlotInput（L6：input.value 是 state.typing 的镜像）', () => {
     inputJudge(c)
     key(c, ' ')
     expect(next).toHaveBeenCalledTimes(1)
+  })
+
+  it('检查态错槽带 tabindex，correct 槽不带', () => {
+    const { c } = mount()
+    c.load('one two three')
+    const input = c.input as unknown as StubEl
+    input.value = 'one bad'
+    input.fire('input')
+    key(c, ' ')
+    key(c, 'Enter')
+    expect(c.session.state.phase).toBe('checking')
+    const html = slotsRow(c).innerHTML
+    expect(/<span class="slot slot--filled slot-bad"[^>]*\btabindex="0"/.test(html)).toBe(true)
+    expect(/<span class="slot slot-miss"[^>]*\btabindex="0"/.test(html)).toBe(true)
+    expect(/<span class="slot slot--filled slot-ok"[^>]*\btabindex=/.test(html)).toBe(false)
+  })
+
+  it('检查态焦点在错槽上按 Enter 回改旧词并同步 input.value', () => {
+    const { c } = mount()
+    c.load('one two')
+    const input = c.input as unknown as StubEl
+    input.value = 'one bad'
+    input.fire('input')
+    key(c, ' ')
+    const event = slotTarget(1)
+    slotsRow(c).fire('keydown', {
+      key: 'Enter',
+      target: event.target,
+      preventDefault: () => { event.prevented = true },
+    })
+    expect(c.session.state.phase).toBe('typing')
+    expect(c.session.state.cur).toBe(1)
+    expect(c.session.state.typing).toBe('bad')
+    expect(c.input.value).toBe('bad')
+    expect(event.prevented).toBe(true)
+  })
+
+  it('检查态焦点在错槽上按 Space 同 Enter 且不触发 onNext', () => {
+    const next = vi.fn()
+    const { c } = mount()
+    const anyC = c as unknown as { cb: { onNext?: () => void } }
+    anyC.cb.onNext = next
+    c.load('one two')
+    const input = c.input as unknown as StubEl
+    input.value = 'one bad'
+    input.fire('input')
+    key(c, ' ')
+    const event = slotTarget(1)
+    slotsRow(c).fire('keydown', { key: ' ', target: event.target })
+    expect(c.session.state.phase).toBe('typing')
+    expect(c.session.state.cur).toBe(1)
+    expect(c.input.value).toBe('bad')
+    expect(next).not.toHaveBeenCalled()
   })
 
   it('Safari IME keyCode=229 不派发；compositionend 才应用输入', () => {

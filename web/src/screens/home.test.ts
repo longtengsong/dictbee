@@ -221,7 +221,13 @@ describe('home controller 六态与轮询', () => {
     root.fireClick({ act: 'retry', mediaId: 'm1' })
     console.log('handlers', (root as unknown as { clickHandlers: unknown[] }).clickHandlers.length)
     await vi.advanceTimersByTimeAsync(0)
-    expect(client.startParse).toHaveBeenCalledWith('http://127.0.0.1:8765', course.media.blob, 'unit4-modal.mp4')
+    expect(client.startParse).toHaveBeenCalledWith(
+      'http://127.0.0.1:8765',
+      course.media.blob,
+      'unit4-modal.mp4',
+      {},
+      expect.anything(),
+    )
     expect(root.innerHTML).toContain('解析中')
   })
 
@@ -256,8 +262,8 @@ describe('home controller 六态与轮询', () => {
       ;(repo.getCourse as Mock).mockResolvedValue(builtCourse(id, [null]))
     })
     await vi.advanceTimersByTimeAsync(1000)
-    expect(client.getJob).toHaveBeenCalledWith('http://127.0.0.1:8765', 'j1')
-    expect(client.getJobResult).toHaveBeenCalledWith('http://127.0.0.1:8765', 'j1')
+    expect(client.getJob).toHaveBeenCalledWith('http://127.0.0.1:8765', 'j1', expect.anything())
+    expect(client.getJobResult).toHaveBeenCalledWith('http://127.0.0.1:8765', 'j1', expect.anything())
     expect(sentences.validateSentenceJson).toHaveBeenCalledWith({ sentences: [] })
     expect(repo.importCourse).toHaveBeenCalledWith(id, { sentences: [] })
     expect(root.innerHTML).toContain('待核对')

@@ -68,8 +68,9 @@
   background: color-mix(in srgb, var(--sheet-3) 70%, transparent);
 }
 .slot-input .slot[data-act="slot-rewrite"]:focus-visible {
-  outline: 2px solid var(--honey-2);
-  outline-offset: 1px;
+  outline: 2px solid var(--honey);
+  outline-offset: 3px;
+  border-radius: var(--r-0);
 }
 
 .slot-input .slot--empty {

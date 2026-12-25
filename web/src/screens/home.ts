@@ -176,7 +176,7 @@ function ensurePolling(root: HTMLElement, seq: number): void {
 async function fetchJobs(): Promise<UnfinishedJob[] | null> {
   if (lifecycle?.signal.aborted) return null
   try {
-    return await listJobs(serveBase())
+    return await listJobs(serveBase(), lifecycle?.signal)
   } catch (err) {
     if (!(err instanceof CliError)) throw err
     return null
@@ -252,7 +252,7 @@ async function recoverJob(seq: number, card: CardModel): Promise<boolean> {
   if (!jobId) return false
   let progress: JobProgress
   try {
-    progress = await getJob(serveBase(), jobId)
+    progress = await getJob(serveBase(), jobId, lifecycle?.signal)
   } catch (err) {
     // 不可达保持任务记账；其余（含 404）交 applyMisses 按连续丢失计数。
     return false
@@ -271,7 +271,7 @@ async function recoverJob(seq: number, card: CardModel): Promise<boolean> {
   }
   if (progress.phase !== 'done') return false
   try {
-    const raw = await getJobResult(serveBase(), jobId)
+    const raw = await getJobResult(serveBase(), jobId, lifecycle?.signal)
     if (stale(seq)) return false
     const validated = validateSentenceJson(raw)
     if (!validated.ok) throw new Error(validated.errors.join('；'))
@@ -508,7 +508,7 @@ async function handleRetry(root: HTMLElement, mediaId: string): Promise<void> {
   parseMisses.delete(mediaId)
   failureReasons.delete(mediaId)
   try {
-    const { jobId } = await startParse(serveBase(), course.media.blob, course.media.fileName)
+    const { jobId } = await startParse(serveBase(), course.media.blob, course.media.fileName, {}, lifecycle?.signal)
     knownJobs.set(mediaId, jobId)
   } catch (err) {
     if (err instanceof CliError && err.kind === 'unavailable') {

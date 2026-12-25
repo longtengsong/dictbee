@@ -17,6 +17,11 @@ export const AUDITION_LOOP_GAP_MS = 600
 /** 「带前后衔接试听」的上下文延展量：区间前后各展 ~1s，听这句的起止切得是否自然（邻句有没有切进来） */
 export const AUDITION_CONTEXT_MS = 1000
 
+/** 按空白切词（导入与句单页共用口径）：纯状态预览与拆分词界都依赖它。 */
+export function wordsOf(text: string): string[] {
+  return text.trim().split(/\s+/).filter(Boolean)
+}
+
 /**
  * 「循环本段」开关 → SegmentPlayer 循环计划（回归：./sentences-edit.state.test）：
  * 关 = null（单次区间播放，playRange 语义原样）；开 = ∞ 次 + 句尾气口，stop() 可随时打断。
@@ -58,6 +63,85 @@ export function collapsedPanel(): Pick<
   'selectedId' | 'textDraft' | 'timeDraft' | 'originDraft' | 'originText' | 'splitId'
 > {
   return { selectedId: null, textDraft: '', timeDraft: null, originDraft: null, originText: null, splitId: null }
+}
+
+/** 核对进度（IMP-007）：当前句计入已核，显示 n/N；不新增持久化字段。 */
+export interface CheckProgress {
+  checked: number
+  total: number
+  percent: number
+}
+
+export function checkedProgressOf(
+  segs: readonly Pick<SegmentRow, 'id' | 'index'>[],
+  selectedId: string | null,
+): CheckProgress {
+  const current = selectedId === null ? -1 : segs.findIndex((s) => s.id === selectedId)
+  const total = segs.length
+  const checked = current >= 0 ? segs[current]!.index + 1 : 0
+  return {
+    checked,
+    total,
+    percent: total === 0 ? 0 : Math.round((checked / total) * 100),
+  }
+}
+
+/** 顺序核对：按落库 index 找相邻句；首句无上一句、末句无下一句。 */
+export function neighborRows(
+  segs: readonly SegmentRow[],
+  selectedId: string | null,
+): { prev: SegmentRow | null; next: SegmentRow | null } {
+  const current = selectedId === null ? -1 : segs.findIndex((s) => s.id === selectedId)
+  if (current < 0) return { prev: null, next: null }
+  return { prev: segs[current - 1] ?? null, next: segs[current + 1] ?? null }
+}
+
+/** 拆分点默认落在区间中点；±100ms 只在原句开区间内移动。 */
+export function initialSplitMs(seg: Pick<SegmentRow, 'startMs' | 'endMs'>): number {
+  return Math.round((seg.startMs + seg.endMs) / 2)
+}
+
+export function clampSplitMs(
+  seg: Pick<SegmentRow, 'startMs' | 'endMs'>,
+  value: number,
+): number {
+  if (!Number.isFinite(value)) return initialSplitMs(seg)
+  return Math.min(Math.max(Math.round(value), seg.startMs + 100), seg.endMs - 100)
+}
+
+export function clampSplitIndex(text: string, wordIndex: number): number {
+  const max = Math.max(1, wordsOf(text).length - 1)
+  return Math.min(Math.max(1, Math.floor(wordIndex)), max)
+}
+
+/** 拆分面板的即时预览（IMP-009/011）：文本、两半时间与试听范围由同一状态推导。 */
+export interface SplitPreview {
+  splitMs: number
+  wordIndex: number
+  firstText: string
+  secondText: string
+  firstRange: TimeDraft
+  secondRange: TimeDraft
+  canSplit: boolean
+}
+
+export function splitPreviewOf(
+  seg: Pick<SegmentRow, 'text' | 'startMs' | 'endMs'>,
+  wordIndex: number,
+  splitMsInput: number | null | undefined,
+): SplitPreview {
+  const words = wordsOf(seg.text)
+  const index = clampSplitIndex(seg.text, wordIndex)
+  const splitMs = clampSplitMs(seg, splitMsInput ?? initialSplitMs(seg))
+  return {
+    splitMs,
+    wordIndex: index,
+    firstText: words.slice(0, index).join(' '),
+    secondText: words.slice(index).join(' '),
+    firstRange: { startMs: seg.startMs, endMs: splitMs },
+    secondRange: { startMs: splitMs, endMs: seg.endMs },
+    canSplit: words.length >= 2,
+  }
 }
 
 /** 边界当前值相对展开前落库值是否动过（步进/输入即时落库，据此决定要不要回滚/报角标） */

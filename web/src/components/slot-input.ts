@@ -70,6 +70,7 @@ export class SlotInput {
     this.inputEl.addEventListener('compositionstart', this.onCompositionStart)
     this.inputEl.addEventListener('compositionend', this.onCompositionEnd)
     this.slotsEl.addEventListener('click', this.onSlotClick)
+    this.slotsEl.addEventListener('keydown', this.onSlotKeydown)
     this.render()
   }
 
@@ -128,6 +129,7 @@ export class SlotInput {
     this.inputEl.removeEventListener('compositionstart', this.onCompositionStart)
     this.inputEl.removeEventListener('compositionend', this.onCompositionEnd)
     this.slotsEl.removeEventListener('click', this.onSlotClick)
+    this.slotsEl.removeEventListener('keydown', this.onSlotKeydown)
     this.root.remove()
   }
 
@@ -173,7 +175,20 @@ export class SlotInput {
   }
 
   private onSlotClick = (ev: MouseEvent): void => {
-    const slot = (ev.target as HTMLElement | null)?.closest<HTMLElement>('[data-slot]')
+    const slot = (ev.target as HTMLElement | null)?.closest<HTMLElement>('[data-slot]') ?? null
+    this.rewriteSlot(slot)
+  }
+
+  /** KEY-008/A11Y-008：焦点落在可回改槽上时，Enter/Space 与点击走同一条 setBuffer 回改路径。 */
+  private onSlotKeydown = (ev: KeyboardEvent): void => {
+    if (ev.key !== 'Enter' && ev.key !== ' ') return
+    const slot = (ev.target as HTMLElement | null)?.closest<HTMLElement>('[data-slot]') ?? null
+    if (!slot || !slot.hasAttribute('tabindex')) return
+    ev.preventDefault()
+    this.rewriteSlot(slot)
+  }
+
+  private rewriteSlot(slot: HTMLElement | null): void {
     if (!slot || slot.getAttribute('aria-disabled') === 'true') return
     const index = Number(slot.dataset.slot)
     if (!Number.isInteger(index) || !this.sessionApi.goTo(index)) return
@@ -228,9 +243,9 @@ export class SlotInput {
         return `<span class="slot slot--filled slot-ok" aria-disabled="true"${attrs}>${this.esc(text)}<svg class="mark-icon" aria-hidden="true"><use href="/icons.svg#i-check"/></svg></span>`
       }
       if (final === 'wrong') {
-        return `<span class="slot slot--filled slot-bad" data-act="slot-rewrite" role="button"${attrs}><span class="word">${this.esc(text)}</span><i class="mark">→ ${this.esc(answer)}</i><svg class="mark-icon" aria-hidden="true"><use href="/icons.svg#i-x"/></svg></span>`
+        return `<span class="slot slot--filled slot-bad" data-act="slot-rewrite" role="button" tabindex="0"${attrs}><span class="word">${this.esc(text)}</span><i class="mark">→ ${this.esc(answer)}</i><svg class="mark-icon" aria-hidden="true"><use href="/icons.svg#i-x"/></svg></span>`
       }
-      return `<span class="slot slot-miss" data-act="slot-rewrite" role="button"${attrs}><i class="mark">漏</i></span>`
+      return `<span class="slot slot-miss" data-act="slot-rewrite" role="button" tabindex="0"${attrs}><i class="mark">漏</i></span>`
     }
 
     if (index === st.cur) {

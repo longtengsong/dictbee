@@ -13,10 +13,12 @@ import {
   probeServe,
   serveBase,
   serveProbeBases,
+  SERVE_JOB_MISSING_TEXT,
   startParse,
 } from './client'
 
 const BASE = serveBase()
+const outer = new AbortController()
 const jsonRes = (obj: unknown, status = 200): Response =>
   new Response(JSON.stringify(obj), { status, headers: { 'Content-Type': 'application/json' } })
 
@@ -190,20 +192,54 @@ describe('地址推导', () => {
     await expect(startParse(BASE, new Blob(), undefined, { maxWords: 20, pauseSplitMs: undefined })).resolves.toEqual({ jobId: 'j1' })
   })
 
-  it('probeServeUntil 在 maxAttempts 内收敛；回调收到探针结果', async () => {
-    mockFetch(() => jsonRes({ tool: 'dictbee-cli', version: '1', model: 'small' }))
-    const { probeServeUntil } = await import('./client')
-    const results: Array<unknown> = []
-    const cli = await probeServeUntil(BASE, (value: unknown) => results.push(value), () => false, 1, 10, 3)
-    expect(cli).toEqual({ tool: 'dictbee-cli', version: '1', model: 'small' })
-    expect(results.at(-1)).toEqual(cli)
+  it('404 响应保留 HTTP status 和 serve 真实任务丢失文案', async () => {
+    mockFetch(() => jsonRes({ error: `${SERVE_JOB_MISSING_TEXT}：j1` }, 404))
+    const err = await getJob(BASE, 'j1').catch((value: unknown) => value)
+    expect(err).toBeInstanceOf(CliError)
+    expect(err).toMatchObject({ kind: 'http', status: 404, message: `${SERVE_JOB_MISSING_TEXT}：j1` })
+  })
+})
+
+describe('AbortSignal 取消语义', () => {
+  it('网络函数透传外部 signal 给 fetch（上传 / 轮询 / 结果 / 列表 / 取消）', async () => {
+    const cases: Array<[() => Promise<unknown>, string, RequestInit?]> = [
+      [() => listJobs(BASE, outer.signal), '/api/jobs', undefined],
+      [() => getJob(BASE, 'j1', outer.signal), '/api/jobs/j1', undefined],
+      [() => getJobResult(BASE, 'j1', outer.signal), '/api/jobs/j1/result', undefined],
+      [() => cancelJob(BASE, 'j1', outer.signal), '/api/jobs/j1/cancel', undefined],
+    ]
+    for (const [call, path] of cases) {
+      const fetchMock = mockFetch((url, init) => {
+        expect(url).toBe(`${BASE}${path}`)
+        expect(init?.signal).toBeInstanceOf(AbortSignal)
+        return jsonRes(path.endsWith('/cancel') ? { jobId: 'j1', cancelled: true } : path === '/api/jobs' ? [] : { phase: 'done', pct: 100 })
+      })
+      await call()
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+    }
+    const fetchMock = mockFetch((_url, init) => {
+      expect(init?.signal).toBeInstanceOf(AbortSignal)
+      expect(init?.body).toBeInstanceOf(FormData)
+      return jsonRes({ jobId: 'j1' })
+    })
+    await expect(startParse(BASE, new Blob(), 'lesson.mp4', {}, outer.signal)).resolves.toEqual({ jobId: 'j1' })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
-  it('probeServeUntil 用尽次数返回 null；取消回调提前退出', async () => {
-    mockFetch(() => Promise.reject(new TypeError('offline')))
-    let { probeServeUntil } = await import('./client')
-    await expect(probeServeUntil(BASE, () => {}, () => false, 1, 1, 2)).resolves.toBeNull()
-    ;({ probeServeUntil } = await import('./client'))
-    await expect(probeServeUntil(BASE, () => {}, () => true, 1, 10, 3)).resolves.toBeNull()
+  it('已 abort 的 signal 直接转为 CliError.kind=cancelled，不把 AbortError 漏给调用方', async () => {
+    const controller = new AbortController()
+    controller.abort()
+    mockFetch((_url, init) => {
+      if (init?.signal?.aborted) throw new DOMException('aborted', 'AbortError')
+      return jsonRes({ phase: 'done', pct: 100 })
+    })
+    const error = await getJob(BASE, 'j1', controller.signal).catch((value: unknown) => value)
+    expect(error).toBeInstanceOf(CliError)
+    expect((error as CliError).kind).toBe('cancelled')
+  })
+
+  it('AbortError / cancelled 统一人话为「已取消」', () => {
+    expect(humanizeCliError(new DOMException('aborted', 'AbortError'))).toBe('已取消')
+    expect(humanizeCliError(new CliError('cancelled', '已取消'))).toBe('已取消')
   })
 })

@@ -90,18 +90,14 @@
 }
 
 /* ============================================================
-   @transition 批 2 删 —— 批 1b 后 import / sentences-edit / dev-player
-   与 settings 仍引用的旧「极简白」变量别名；批 2 改用方向 B token 后清零。
+   @transition 批 3 删（dev-player）—— dev-player.css 仍引用的旧「极简白」变量别名。
    ============================================================ */
 :root {
   --surface: var(--sheet);
   --surface-2: var(--sheet-2);
   --line: var(--hairline);
-  --primary-ink: var(--paper);
   --accent: var(--honey-2);
-  --accent-ink: var(--honey);
   --accent-soft: var(--honey-soft);
-  --font-sans: var(--font-ui);
 }
 
 /* 深色通道 · 显式 ?theme=dark */
