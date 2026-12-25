@@ -1,5 +1,5 @@
 /**
- * serve 桥接客户端（docs/design/mvp.md §4.6 / §1.3；U6 主流程；派发单元）。
+ * serve 桥接客户端（docs/design/mvp.md §4.5 / §1.3）。
  * 纯 fetch、零运行时依赖；依赖方向 cli → core（仅类型，§2.2）。契约（与 cli/server.py 对齐）：
  *   GET  /api/ping            探活 {"tool","version","model"}（探针 800ms 超时 = 「CLI 未运行」，RK9）
  *   POST /api/parse           multipart 上传（字段名必须是 file）+ 可选断句参数 → {"jobId"}
@@ -41,7 +41,7 @@ export interface JobProgress {
 }
 
 /**
- * 断句参数快照（§4.6 可选表单字段；不传 = CLI 默认 pauseSplitMs 900 /
+ * 断句参数快照（§4.5 可选表单字段；不传 = CLI 默认 pauseSplitMs 900 /
  * maxWords 30 / maxSec 20 / minWords 3）。pauseSplitMs = 强停顿必断阈值：
  * 词间隙 ≥ 该值必断且短句并入不跨越（停顿优先断句，用户实测回归：句内长静音）。
  */
@@ -154,7 +154,7 @@ async function requestJson<T>(
   return data as T
 }
 
-/** 探活（§4.6）。非 DictBee 服务占住端口 → bad-response（端口被其他程序占用） */
+/** 探活（§4.5）。非 DictBee 服务占住端口 → bad-response（端口被其他程序占用） */
 export async function ping(base: string, timeoutMs: number = PROBE_TIMEOUT_MS, signal?: AbortSignal): Promise<PingInfo> {
   const info = await requestJson<PingInfo>(base, '/api/ping', { signal }, timeoutMs)
   if (info === null || typeof info !== 'object' || typeof info.tool !== 'string') {
@@ -277,7 +277,7 @@ export function humanizeCliError(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
 }
 
-// ---- U5 追加（mvp.md §4.6 GET /api/jobs：home「解析中」卡片轮询用；仅新增导出，不动上面既有面）----
+// ---- GET /api/jobs：home「解析中」卡片轮询用 ----
 
 /** 未完成 job（server.py JobManager.list_unfinished：jobId/fileName/phase/pct；phase = queued|decode|transcribe|build） */
 export interface UnfinishedJob {
@@ -287,7 +287,7 @@ export interface UnfinishedJob {
   pct: number
 }
 
-/** 列出未完成 job（§4.6）。home 用它把「解析中」media 草稿（set 未建，无 jobId 映射）按 fileName 对上进度 */
+/** 列出未完成 job（§4.5）。home 用它把「解析中」media 草稿（set 未建，无 jobId 映射）按 fileName 对上进度 */
 export function listJobs(base: string, signal?: AbortSignal): Promise<UnfinishedJob[]> {
   return requestJson<UnfinishedJob[]>(base, '/api/jobs', { signal })
 }

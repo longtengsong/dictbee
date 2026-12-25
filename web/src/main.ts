@@ -21,12 +21,6 @@ const ROUTES: Route[] = [
   { pattern: '/review/:setId', title: '复盘', view: reviewView },
 ]
 
-// §A.2：dev-player 是批 1–2 手工验收工具，保留注册到批 3；旧整句 dev 屏与旧判定屏已删。
-if (import.meta.env.DEV) {
-  const { devPlayerView } = await import('./screens/dev-player')
-  ROUTES.push({ pattern: '/dev/player', title: '播放控制器 Dev', view: devPlayerView })
-}
-
 const view = document.getElementById('view')
 if (!view) throw new Error('#view 容器缺失：index.html 壳不完整')
 startRouter(view, ROUTES, resetBar) // 路由切换先清壳 app-bar 槽位

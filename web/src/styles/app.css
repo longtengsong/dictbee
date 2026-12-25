@@ -811,12 +811,8 @@ svg { display: block; }
   transition: none !important;
 }
 
-/* ============================================================
-   @transition 批 3 删（dev-player）—— dev-player.ts 仍引用的公共类。
-   ============================================================ */
 [hidden] { display: none !important; }
 
-.btn-danger-soft { background: var(--bad-soft); border-color: color-mix(in srgb, var(--bad) 35%, transparent); color: var(--bad); }
 .btn-sm { min-height: 36px; padding: 0 12px; font-size: var(--fs-12); }
 
 .card {

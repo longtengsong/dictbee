@@ -238,9 +238,10 @@ describe('mountVideoZone 纯交互 helper', () => {
     expect(root.isConnected).toBe(false)
   })
 
-  it('audio/media kind 写入 data-media；mask 编辑入口未注入时不渲染', () => {
-    const z = mount()
-    expect(z.root.attrs.get('data-media')).toBeUndefined()
+  it('audio kind 停靠形态标记音频并保留控制条；遮挡区入口不渲染', () => {
+    const z = mount(playerStub(), { mediaKind: 'audio' })
+    expect(z.root.dataset.media).toBe('audio')
+    expect(z.controls.isConnected).toBe(true)
     expect(z.controls.innerHTML).not.toContain('data-control="mask"')
   })
 

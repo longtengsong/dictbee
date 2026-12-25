@@ -1,6 +1,6 @@
 /**
  * SegmentPlayer 纯函数单测（§6 U7）。
- * DOM 播放逻辑不引 jsdom（§1.1 纪律：DOM 行为靠 #/dev/player 真机走查），
+ * DOM 播放逻辑不引 jsdom（§1.1 纪律：DOM 行为由 E2E 与听写页真机走查覆盖），
  * 这里只测从 player.ts 导出的纯判定：变速合法域、时钟文案、区间规整。
  */
 import { describe, expect, it } from 'vitest'

@@ -89,18 +89,7 @@
   --safe-b: 20px;            /* 底部留白 */
 }
 
-/* ============================================================
-   @transition 批 3 删（dev-player）—— dev-player.css 仍引用的旧「极简白」变量别名。
-   ============================================================ */
-:root {
-  --surface: var(--sheet);
-  --surface-2: var(--sheet-2);
-  --line: var(--hairline);
-  --accent: var(--honey-2);
-  --accent-soft: var(--honey-soft);
-}
-
-/* 深色通道 · 显式 ?theme=dark */
+/* 深色 · 显式覆盖钩子：:root[data-theme="dark"]（Web 端无 ?theme= 消费方，供手动 / 测试注入）；系统深色见下方 prefers-color-scheme 块 */
 :root[data-theme="dark"] {
   color-scheme: dark;
 

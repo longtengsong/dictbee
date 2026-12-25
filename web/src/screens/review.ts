@@ -5,6 +5,7 @@
  */
 import '../styles/screens/review.css'
 import { armDanger, type DangerArmHandle } from '../components/confirm'
+import { resolveRules } from '../core/normalize'
 import { showUndoToast } from '../components/undo-toast'
 import type { View } from '../router'
 import { STORE, allRows, withTransaction } from '../storage/db'
@@ -155,7 +156,8 @@ async function loadReview(token: number): Promise<void> {
       title,
       segments: course.segments,
       attempts,
-      rules: settings.normRules,
+      // 与听写判分同源（dictation.ts:96/177/328）：严格模式下复盘重建槽位必须用同一规则
+      rules: resolveRules(settings.normRules, settings.strictNorm),
     })
     state.selectedIds = new Set(state.model.retryIds)
     state.busy = false

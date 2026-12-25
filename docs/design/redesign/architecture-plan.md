@@ -28,7 +28,7 @@
 | 优化 | 17 | 接口或局部行为调整，主体保留 |
 | 重写 | 34 | 同一文件内重做（视觉/数据口径/交互全换） |
 | 新增 | 10 | 见 A.11（`components/` 6 个 + `core/session.ts` + 2 个组件 CSS + 守卫测试） |
-| 删除 | 17 | 旧交互/死代码/被取代的模块与设计稿（`design/dictation/*` 按 1 条计，实为 12 文件） |
+| 删除 | 17 | 旧交互/死代码/被取代的模块与设计稿（`design/dictation/*` 按 1 条计，实为 14 文件） |
 | **合计** | **90** | 覆盖 `web/src` 全部非测试文件 + `web/index.html` + `web/public/*` + `e2e/*` + `cli/dictbee_cli/*` + `cli/tests/*` + `docs/design/mvp.md` + `docs/PRD-dictation.md` + `design/dictation/*` |
 
 > 统计口径见 A.2–A.11 各表；同一文件只计一次。测试文件的处置单列在 G.1，不计入上表（除 `e2e/*` 与 `cli/tests/*` 这类「测试即契约」的文件）。
@@ -37,7 +37,7 @@
 
 | 路径 | 现状 | 裁决 | 理由 | 证据 | 关联测试 |
 |---|---|---|---|---|---|
-| `web/index.html` | 单 `header.app-bar` + `#bar-lead/#bar-slot` + 设置齿轮 + `#view`；`viewport-fit=cover`、manifest、蓝色 theme-color | **优化** | 壳结构正确（NAV-001）；删 manifest 链接与移动 viewport 语义，theme-color 改纸色 token；补 `lang`/`data-theme` 无需（深浅随系统） | `web/index.html:5`–`:9`, `:19`–`:33` | E2E A1 改 |
+| `web/index.html` | 单 `header.app-bar` + `#bar-lead/#bar-slot` + 设置齿轮 + `#view`；无 manifest、无 theme-color meta | **优化** | 壳结构正确（NAV-001）；删 manifest 链接与两条 theme-color meta；深浅色由 tokens 随系统切换，补 `lang`/`data-theme` 无需 | `web/index.html:3`–`:8`, `:10`–`:30` | E2E A1 改 |
 | `web/src/main.ts` | 注册 7 条路由（含 `#/verdict`、`/dictation/:setId/:segId`）+ 2 条 DEV 路由；捕获 A2HS | **优化** | 删 verdict 路由与 dev 路由注册、删 `captureInstallPrompt`；保留 `startRouter`/`initSettingsPanel` 接线 | `web/src/main.ts:17`, `:26`, `:32`–`:38` | E2E A3/A4 改 |
 | `web/src/router.ts` | hash 匹配、`document.title`、未知路由 `location.replace('#/home')` | **保留** | 46 行、零依赖、行为正确；旧 `#/verdict` 深链靠未知路由兜底回 home，不需要兼容分支 | `web/src/router.ts:30`–`:46`（`:42` 兜底） | 无直接单测；E2E A4 |
 | `web/src/screens/app-bar.ts` | 双槽位读写 + `data-act` 委托；`leadHtml` 由各屏返回固定 `#/home` 链接 | **优化** | 槽位机制保留；新增 `backHtml()`（`data-act="back"`）与壳层委托：有历史 `history.back()`，无历史回 `#/home`（NAV-004）；删除各屏硬编码 home 链接 | `web/src/screens/app-bar.ts:30`–`:46`, `:82`–`:108`；违规点 `web/src/screens/dictation-view.ts:42`、`review-view.ts:42`–`:44` | `app-bar.test.ts` 增 2 例（back 目标） |
@@ -151,7 +151,7 @@
 |---|---|---|---|---|
 | `docs/design/mvp.md` | 455 行架构契约；与代码有 10 处差异（serve 入口/路径/host/取消/断句/options/参数/phase/清理/文案） | **重写** | 按 E.5 章节清单改写，使契约与代码一致；§5.2 DP 对齐整节删除；§6 单元拆分改为本计划批次 | `docs/design/mvp.md:66`–`:118`, `:119`–`:193`, `:250`–`:267`, `:314`–`:323`；差异表 `report.md` §5.6 |
 | `docs/PRD-dictation.md` | 626 行产品需求；含提示阶梯/放弃/双模式/默认遮挡/iPad/独立判定页 | **重写** | 按规范附录 B 回写 8 条冲突（B01–B08）；流程图/路由表/U9 改内联判定；设备形态改 PC 三档 | `docs/design/interaction-spec.md:300`–`:311`（附录 B）；`docs/PRD-dictation.md` |
-| `design/dictation/*`（12 文件） | 旧原型（CURRENT CSS 类名来源） | **删除**（建议，见 H.2-Q2） | 已被方向 B 取代；保留会继续诱导「照旧原型抄类名」；方向 A 已作为对比稿保留 | `design/dictation/DESIGN.md`、`app.css`、`dictation.html` 等；`report.md` §0 |
+| `design/dictation/*`（14 文件） | 旧原型（CURRENT CSS 类名来源） | **批 3 已删除** | 已被方向 B 取代；删除后不再保留旧类名诱导；方向 A 已作为对比稿保留 | Git 状态：`design/dictation/DESIGN.md`、`app.css`、`dictation.html` 等 14 个删除；`report.md` §0 |
 | `design/redesign/direction-b/*` | 选定方向 B 设计稿 + 截图 | **保留** | 视觉事实源 | `design/redesign/direction-b/index.html:596`–`:621` |
 | `design/redesign/direction-a/*` | 落选方向 A 对比稿 | **保留** | 用户决策明确保留作对比 | `dictbee-ledger-memory/DECISIONS.md:29` |
 
@@ -193,7 +193,7 @@
 
 ## B. 目标架构
 
-### B.1 路由表（删 `#/verdict` 后）
+### B.1 路由表（判定已内联后）
 
 | hash | 屏模块 | title | 说明 |
 |---|---|---|---|
@@ -203,9 +203,9 @@
 | `#/dictation/:setId` | `screens/dictation.ts` | 听写 | 从 `nextSegment` 落首个 `outcome===null` |
 | `#/dictation/:setId/:segId` | `screens/dictation.ts` | 听写 | 复盘「错词整行/跳回原句」定位；segId 无效回退首个未完成句 |
 | `#/review/:setId` | `screens/review.ts` | 复盘 | — |
-| 其它/未知 | — | — | `router.ts:42` `location.replace('#/home')`；**`#/verdict/:setId/:attemptId` 不设专门分支**，走未知路由兜底 |
+| 其它/未知 | — | — | `router.ts:42` `location.replace('#/home')`；旧判定页深链不设专门分支，走未知路由兜底 |
 
-- 路由不变量：NAV-005（`docs/design/interaction-spec.md:44`）；`#/verdict` 只作深链兼容（NAV-006，`:45`）。
+- 路由不变量：NAV-005（`docs/design/interaction-spec.md:44`）；旧判定页深链只通过未知路由回 home（NAV-006，`:45`）。
 - 不新增 `#/settings`：设置是齿轮触发的站内弹层（NAV-009，`:48`），不占路由。
 
 ### B.2 屏模块结构约定（controller / view / css 三件套）
@@ -245,6 +245,7 @@ styles/screens/<name>.css  # 该屏样式，由 controller import
 core ────────────────→ （无）
 storage ─────────────→ core
 media ───────────────→ core
+media/mask-editor.ts → components/dialog（文档化例外）
 components ──────────→ core, media
 cli(client) ─────────→ core（仅类型）
 screens ─────────────→ core, storage, media, components, cli(client), 自己的 view/css
@@ -256,6 +257,7 @@ main/router ─────────→ screens, screens/app-bar
 - `components/**` 出现 `storage/` 或 `screens/` import 即违规。
 - `screens/A.ts` import `screens/B.ts` 即违规。
 - `storage/**` 出现 `screens/` import 即违规。
+- **文档化例外**：`media/mask-editor.ts:23` import `components/dialog.ts`，只复用焦点陷阱 / Esc / 焦点还原；`dialog.ts` 不引入 storage/screens 业务耦合。该例外由 `web/src/legacy-guard.test.ts:97`–`:105` 白名单钉住。
 
 ### B.5 目标目录树（节选）
 
@@ -275,7 +277,7 @@ web/src/
               screens/{home,import,sentences-edit,dictation,review,settings}.css
 ```
 
-删除后不再存在：`core/align.ts`、`core/free-text.ts`、`screens/{slots,free-text-input,free-text-view,verdict,verdict.view,a2hs,dev-free-text,dev-player,import.mock,sentences-edit.fwin}.ts`、`styles/screens/{verdict,dev-player}.css`、`web/public/manifest.webmanifest`。
+A.10 已列出全部被删除的旧纯函数、旧屏、旧样式与安装入口；当前目标树即上文所列文件，不再包含这些历史文件。
 
 ---
 
@@ -350,7 +352,7 @@ web/src/
 | `segmentId` | string | 索引 | 归属/复盘聚合 |
 | `seq` | number | ≥1，句内递增 | 历史/最难题 |
 | `outcome` | `Outcome` | — | 三档归档 |
-| `wordAttempts` | `WordAttempt[]` | 与答案槽 1:1 对齐 | 逐词回显/错词本 |
+| `wordAttempts` | `WordAttempt[]` | 与答案槽 1:1 对齐 | 槽位回显/错词本 |
 | `extraCount` | number | ≥0 | 多余词数（不占槽） |
 | `elapsedMs` | number | ≥0 | 用时统计 |
 | `at` | number | — | 时间 |
@@ -408,7 +410,7 @@ web/src/
 
 | 变更 | 说明 |
 |---|---|
-| 删 `options.gapMs` | 断句已不用弱停顿阈值；保留是死字段（`cli/dictbee_cli/split.py:276`） |
+| 删 `options.gapMs` | 断句已不用弱停顿阈值；保留是死字段 |
 | 删 `generator.modelDir` | Web 从不读；仅调试用（`cli/dictbee_cli/contract.py:35`） |
 | `options` 六字段全必填校验 | `padStartMs/dropLowConf` 从「透传不校验」升级为契约字段 |
 | `version: 2` | 无存量数据，直接升；Web/CLI 两端只认 2 |
@@ -597,7 +599,7 @@ outcome = !judge.passed ? 'failed'
 | `generator.{tool,toolVersion,engine,model,language,device,computeType}` | 保留 | — |
 | `generator.modelDir` | **删除** | Web 不读 |
 | `media.{fileName,durationMs,sizeBytes,fileHash?}` | 保留 | — |
-| `options.gapMs` | **删除** | 断句不用；`split.py:276` 明确「保留兼容」 |
+| `options.gapMs` | **删除** | 断句不用；两段式只用强停顿阈值 |
 | `options.pauseSplitMs` | **保留并必填** | 强停顿阈值 |
 | `options.padStartMs` | **保留并必填** | 句首气口 |
 | `options.maxWords/maxSec/minWords` | 保留 | — |
@@ -622,15 +624,15 @@ outcome = !judge.passed ? 'failed'
 |---|---|---|
 | §0 范围与目标 | 优化 | 补「PC 三档、单一整句判分、内联判定」 |
 | §1.1 前端 | 保留 | 零框架不变 |
-| §1.2 CSS 迁移 | **重写** | 事实源从 `design/dictation` 改为 `design/redesign/direction-b`；tokens 双主题 |
+| §1.2 CSS 迁移 | **重写** | 事实源改为方向 B 设计稿；tokens 双主题 |
 | §2.1 目录结构 | **重写** | 加 `components/`、`core/session.ts`；删 verdict/dev/align/free-text |
 | §2.2 依赖方向 | **优化** | 加 components 层规则与「screens 不得互 import」 |
-| §3.1 句单 JSON | **重写** | v2（删 gapMs/modelDir，options 六字段必填） |
+| §3.1 句单 JSON | **重写** | v2（删旧断句字段/modelDir，options 六字段必填） |
 | §3.2 IDB schema | **重写** | v2、`outcome` 三档、删 status/hint/mode/attemptsCount |
 | §3.2 不变量 | **重写** | 见 C.4（Attempt 删除仅两个入口；文本变更重置） |
 | §3.3 存储安全 | 保留 | 探针/persist/estimate |
 | §4.1 命令与参数 | **优化** | 删 `--gap-ms`；补 `--drop-low-conf` |
-| §4.4 断句算法 | **优化** | 删 gapMs 兼容段；两段式为准 |
+| §4.4 断句算法 | **优化** | 删旧字段兼容段；两段式为准 |
 | §4.6 serve HTTP API | **重写** | 路由 9 条、phase 含 queued/done/error/cancelled、参数表、result 清理、协作取消、host `::` |
 | §5.1 归一化管道 | **重写** | 只留 N1/N2/N6/N7/N8/N10；删 N3/N4/N5/N9 |
 | §5.2 词级对齐 DP | **删除** | 无调用方 |
@@ -677,7 +679,7 @@ outcome = !judge.passed ? 'failed'
 |---|---|---|
 | **WS-1A** core/storage/settings/client | `web/src/core/{types,normalize,judge,session,sentences,mask-rect}.ts`、`web/src/storage/{db,repo,editing,common,settings}.ts`、`web/src/screens/settings-panel.ts`、`web/src/screens/settings-view.ts`、`web/src/styles/screens/settings.css`、`web/src/cli/client.ts` | `types.ts` 新类型；`normalize` 4 规则；`judge.ts` 新增 `judgeSentence`（**暂留** `judgeAttempt/judgeFreeText` 供旧屏编译）；`session.ts` 新增；`sentences.ts` v2；`db.ts` v2（**过渡双写** outcome + 旧 status/passed/hintLevel/hintsUsed/attemptsCount）；`repo.ts` 新 `saveAttempt(outcome)`/`resetSegments`/`nextSegment(outcome)`；`editing.ts` 文本变更重置；`settings.ts` 新键集；`client.ts` blob 重传 + `phaseToStep` + 5s 探针 |
 | **WS-1B** 共享件/设计系统/壳 | `web/src/components/video-zone.ts`、`mask-dialog.ts`、`dialog.ts`、`confirm.ts`、`undo-toast.ts`、`web/src/styles/components/video-zone.css`、`web/src/styles/tokens.css`、`web/src/styles/app.css`、`web/src/styles/mask-editor.css`、`web/src/media/player.ts`、`web/src/media/mask-editor.ts`、`web/index.html`、`web/src/main.ts`、`web/src/router.ts`、`web/src/screens/app-bar.ts`、`web/src/screens/a2hs.ts`（删除）、`web/public/icons.svg`、`web/public/manifest.webmanifest`（删除） | 5 个共享件 + 两套 token + 壳（删 manifest 链接/verdict+dev 路由/a2hs 捕获，`backHtml` + 委托）；`media/mask-editor.ts` 接 `dialog.ts` |
-| **WS-1C** CLI 契约 | `cli/dictbee_cli/**`、`cli/tests/**`、`cli/tests/fixtures/**` | `contract.py` v2；`server.py` 删 gapMs；`split.py` 删 gap_ms；`dictbee_prep.py` 删 `--gap-ms`；夹具 v2；测试同步 |
+| **WS-1C** CLI 契约 | `cli/dictbee_cli/**`、`cli/tests/**`、`cli/tests/fixtures/**` | `contract.py` v2；`server.py` 删 `gapMs`；`split.py` 删 `gap_ms`；`dictbee_prep.py` 删 `--gap-ms`；夹具 v2；测试同步 |
 
 **1a 约束**：不删任何旧屏依赖的模块（`core/align.ts`、`core/free-text.ts`、`screens/slots.ts` 等留给 1b）；旧字段只写不读，1b 完成后由 1b 的写集删除（见下）。
 
@@ -723,9 +725,11 @@ node e2e/acceptance.mjs                       # 全绿（需 web:5180 + serve:87
 
 | 写集 | 允许的文件 glob | 交付物 |
 |---|---|---|
-| **WS-3A** 文档 | `docs/design/mvp.md`、`docs/PRD-dictation.md`、`e2e/README.md`、`README.md` | 按 E.5 改写 mvp；按附录 B 回写 PRD；E2E README 更新 |
-| **WS-3B** 清理 | 删除 `web/src/screens/dev-player.ts`、`web/src/styles/screens/dev-player.css`、`e2e/cdp.mjs`、`design/dictation/**`、`web/public/manifest.webmanifest`（若批 1 未删）；`web/src/screens/import.mock.ts`（若批 2 未删） | 死文件清零；`design/dictation` 删除需用户确认（H.2-Q2） |
-| **WS-3C** 守卫测试 | `web/src/legacy-guard.test.ts`（test-engineer 写集内） | 禁用词扫描：`#/verdict`、`submit-force`、`data-act="h2"`/`h3`/`peek`、`given-up`、`hintLevel`、`hintsUsed`、`firstTryPass`、`defaultMode`、`thumb-zone`、`no-thumb`、`maskOn`、`autoReplay`、`confirm(`、`alert(`、`prompt(` |
+| **WS-3A1** 契约文档 | `docs/design/mvp.md`、`cli/README.md`、`e2e/README.md`、`docs/design/redesign/architecture-plan.md` | 按 E.5 改写 mvp；同步 CLI/E2E 文档；登记计划勘误 |
+| **WS-3A2** 产品文档 | `docs/PRD-dictation.md`、`docs/design/interaction-spec.md`、`README.md`、`docs/design/redesign/HANDOFF.md` | 按附录 B 回写 PRD；根 README 清理过期入口；交互规范与 HANDOFF 对账 |
+| **WS-3B** 清理 | 删除 `web/src/screens/dev-player.ts`、`web/src/styles/screens/dev-player.css`、`e2e/cdp.mjs`、`design/dictation/**`（14 文件）；改 `web/src/main.ts`、`web/src/styles/tokens.css`、`web/src/styles/app.css`、`web/src/screens/app-bar.ts`、`web/index.html` | 死文件清零；main 去开发路由块；tokens 去旧 5 个别名；app.css 去 `.btn-danger-soft`；app-bar 注释对齐；index 去两条 theme-color meta |
+| **WS-3C** 守卫测试 | `web/src/legacy-guard.test.ts`、`web/src/media/player.test.ts`、`web/src/screens/import.test.ts`、`web/src/screens/sentences-edit.test.ts`、`web/src/components/video-zone.test.ts` | legacy-guard 补禁用 token；player 注释对齐；导入用例 +3；句单核对用例 +4；video-zone 测试对齐 |
+| **终审修复** | `web/src/screens/review.ts`、`docs/design/mvp.md`、`cli/README.md`、`e2e/README.md`、`docs/design/redesign/architecture-plan.md` | review.ts 严格模式同源 + 文档对账 |
 
 **批 3 验收**：三条回归命令全绿 + `legacy-guard` 通过 + 文档评审（契约与代码一致）。
 
@@ -741,7 +745,7 @@ node e2e/acceptance.mjs                       # 全绿（需 web:5180 + serve:87
 
 | 模块 | 验收条款 | 可观察结果 |
 |---|---|---|
-| 壳/路由 | NAV-001/004/005/006/009 | 单顶栏；返回走浏览器历史；五条路由 + 未知回 home；`#/verdict` 深链不白屏；齿轮开弹层 |
+| 壳/路由 | NAV-001/004/005/006/009 | 单顶栏；返回走浏览器历史；路由模式 + 未知回 home；旧判定页深链不白屏；齿轮开弹层 |
 | 听写 | DIC-001…022、KEY-001…004、VID-001…013、MSK-001…010、CFM-005 | 一词一槽固定宽居中；空格/退格/回车全链路；打字态中性、检查态三色；内联横幅 + 5 秒撤销；视频常驻、控件下方居中；1180 无滚动 |
 | 素材库 | HOME-001…012、STA-005/007、CFM-003 | 六态卡与底层事实一致；续读带直达；遮挡入口按钮；删除 5 秒撤销；失败卡重试不重选文件 |
 | 导入 | IMP-001…015、STA-006/010 | 选视频即解析；草稿≠解析中；取消回 ready；重试复用文件；三步进度；无遮挡步骤；唯一命令写法 |
@@ -786,7 +790,7 @@ node e2e/acceptance.mjs                       # 全绿（需 web:5180 + serve:87
 | `web/src/screens/verdict.view.test.ts` | **删除** | 模块删除 |
 | `web/src/storage/db.test.ts` | 重写 | v2 store/索引 |
 | `web/src/storage/repo.test.ts` | 重写 | outcome 记账、`resetSegments`、文本变更重置、v2 契约 roundtrip |
-| `web/src/styles/screens/dictation-slots.test.ts` | 重写 | 只钉三条：槽宽公式、`.slots` 居中且不换行、检查态不改变槽宽 |
+| `web/src/styles/components/slot-input.test.ts` | 重写 | 只钉三条：槽宽公式 `calc(max(var(--n) * 0.82em, 1.1em) + 8px)`、`.slots` safe center 且可换行、检查态不改变槽宽 |
 | `web/src/styles/screens/dictation-thumb.test.ts` | **删除** | 拇指区删除 |
 | `web/src/styles/screens/home-go-row.test.ts` | 重写 | 新 `.go` 行按钮不裁字（若新卡无需则删除） |
 | `web/src/legacy-guard.test.ts` | **新增** | G.4 禁用词扫描 |
@@ -795,7 +799,7 @@ node e2e/acceptance.mjs                       # 全绿（需 web:5180 + serve:87
 
 | 旧组 | 旧用例 | 处置 | 新用例（要点） |
 |---|---|---|---|
-| **A** 启动路由 | A1–A4 | 改 | A1 `#view`；A2 title；A3 五条路由 title；A4 未知路由回 home；**A5 `#/verdict/x/y` 深链回 home**（NAV-006） |
+| **A** 启动路由 | A1–A4 | 改 | A1 `#view`；A2 title；A3 路由 title；A4 未知路由回 home；A5 旧判定页深链回 home（NAV-006） |
 | **B** 种子+素材库 | B1–B3 | 改 | B1 v2 种子写入；B2 卡片文件名；B3 六态 chip（等待/解析中/失败/待核对/进行中/已完成）；B4 续读带「继续 · 第 N 句」；B5 遮挡区入口按钮（已设对勾）；B6 删除 → 5 秒撤销恢复 |
 | **C0** 槽位零重排 | C0-1…C0-10 | 改 | 去掉「切整句模式」（已是唯一模式）；保留首槽左缘恒定、槽宽公式、`.tw` 裁切滚尾、宽字母短词不裁切、交词前后布局静止 |
 | **C1** 整句键盘 | C1-1…C1-8 | 改 | 无 `.thumb-zone`；键位提示条随态切换；回车=判分；检查态回车=下一句；检查态退格=重写首错词；回退编辑态断 `inputEl.value`（L6）；点槽回改 |
@@ -815,14 +819,14 @@ node e2e/acceptance.mjs                       # 全绿（需 web:5180 + serve:87
 
 | 测试 | 保留的机制 | 钉住的不变量 | 处置 |
 |---|---|---|---|
-| `dictation-slots.test.ts` | 正则读 CSS 规则体 | ① `.slot`/`.slot-cur` 宽度公式完全一致：`calc(var(--n) * 0.62em + 8px)`（L5 系数不动）② `.slots { justify-content: safe center; flex-wrap: nowrap }` ③ 检查态（`.slot-ok/.slot-bad/.slot-miss`）不改 width | **重写**（3–4 例） |
+| `web/src/styles/components/slot-input.test.ts` | 正则读 CSS 规则体 | ① `.slot`/`.slot-cur` 宽度公式完全一致：`calc(max(var(--n) * 0.82em, 1.1em) + 8px)` ② `.slots { justify-content: safe center; flex-wrap: wrap }` ③ 检查态（`.slot-ok/.slot-bad/.slot-miss`）不改 width | **已按 HEAD 重写** |
 | `dictation-thumb.test.ts` | 正则读 grid/display | 旧两行/三行网格 | **删除** |
 | `home-go-row.test.ts` | 正则读 `min-width` | `.go` 行按钮不裁字 | **重写**（新卡若无需则删） |
 
 ### G.4 回归门禁：防旧交互残留
 
 1. **`legacy-guard.test.ts`**（纳入 `pnpm test`）：扫描 `web/src/**/*.{ts,css}` + `web/index.html`（排除 `*.test.ts` 与自身），出现以下任一 token 即失败：
-   `#/verdict`、`submit-force`、`data-act="h2"`、`data-act="h3"`、`data-act="peek"`、`given-up`、`hintLevel`、`hintsUsed`、`firstTryPass`、`defaultMode`、`thumb-zone`、`no-thumb`、`maskOn`、`autoReplay`、`confirm(`、`alert(`、`prompt(`。
+   A.10/H.2 已裁决的全部旧交互 token，以及原生 `confirm(` / `alert(` / `prompt(`。具体清单由 `web/src/legacy-guard.test.ts:9`–`:38` 钉住。
 2. **E2E A5/D 组**：旧深链回 home；判定内联、无独立页。
 3. **code-review 检查表**：DIC-014（无提示/放弃/模式/底部键帽）、MSK-001（两入口）、IMP-013（导入无遮挡步骤）、CFM-001（无原生 confirm）逐条过。
 4. **类型层**：删掉的枚举/字段让旧代码编译不过（`given-up`、`AttemptMode` 等不再存在），比 grep 更硬。
@@ -844,28 +848,28 @@ node e2e/acceptance.mjs                       # 全绿（需 web:5180 + serve:87
 
 | # | 风险 | 影响 | 缓解 |
 |---|---|---|---|
-| 1 | **槽宽/零重排回归（L5）**：听写页重写最容易动到 `.slot` 宽度公式与居中行为 | 每敲一字整行重排、光标漂移（历史 bug） | 宽度公式逐字保留 `calc(var(--n) * 0.62em + 8px)`；CSS 契约测试钉死；E2E C0 逐键量首槽坐标；1180 截图人工核对 |
+| 1 | **槽宽/零重排回归（L5）**：听写页重写最容易动到 `.slot` 宽度公式与居中行为 | 每敲一字整行重排、光标漂移（历史 bug） | HEAD 宽度公式为 `calc(max(var(--n) * 0.82em, 1.1em) + 8px)`；CSS 契约测试钉死；E2E C0 逐键量首槽坐标；三档视口截图核对 |
 | 2 | **键盘/焦点/缓冲回归（L6、DIC-021）**：隐藏 input + 多路径写缓冲 | 回退后一敲字整词被删、焦点丢失 | `setBuffer()` 唯一入口同步 `state + inputEl.value + 重绘`；单测断 `inputEl.value`；E2E C1 真实键盘回退编辑态；点非交互区不夺焦 |
 | 3 | **批 1 并行写集接口漂移**：7 个写集（1a 3 个 + 1b 4 个），components/core/storage 接口若实现偏差 | 集成期大量返工 | 本计划 B.3/C.2/D.1 把签名写死；1a 先落地接口、1b 再写屏；verifier 先 `typecheck` 再跑测；code-reviewer 查跨层 import |
 | 4 | **契约 v2 打断真实解析**：Web 校验器与 CLI 同时改 options | 导入失败、E2E 红 | 两端同一批改；夹具 v2；CLI unittest 全量；E2E 导入组先用 Fetch 桩，再跑 1 条真实 serve 冒烟 |
 | 5 | **范围蔓延**：方向 B 设计稿含规范未要求的「双语翻译 / 备份导出 / 手机 tabbar」 | 工期与数据模型膨胀 | 明确列入 H.2-Q6/Q7 不做；code-reviewer 对超范围实现直接驳回 |
 
-### H.2 仍需用户拍板 / 已按采纳规划的事项
+### H.2 裁决记录
 
-| # | 事项 | 本计划处理 | 需要用户 |
+| # | 事项 | 本计划处理 | 状态 |
 |---|---|---|---|
-| Q1 | 三档成绩口径（规范标「待确认」） | **已按采纳规划**：一次过 / 重写后过 / 未通过，落 `outcome` 字段 | 确认即可（不确认则回退到旧口径需重做 C/D/G） |
-| Q2 | `design/dictation/*` 旧原型 12 文件 | 建议删除（方向 B 已是事实源；旧原型会继续诱导抄旧类名） | **需拍板**；若保留则改为加 `SUPERSEDED.md` 并从 README 摘链 |
-| Q3 | PWA / A2HS（manifest + a2hs.ts） | 建议删除（PC-only、无 service worker、无安装入口） | **需拍板** |
-| Q4 | 归一化规则收敛为 4 条（删 N3 缩写展开 / N4 口语 / N5 填充词 / N9 数字等价） | 按设计稿 4 开关 + 严格模式规划；删掉的 4 条默认本就是关（N9 除外） | **需拍板**：若要保留数字等价（2=two），则保留 N9 并加第 5 个开关 |
-| Q5 | 重练是否清空该句历史 attempts | 建议清空（`resetSegments` 删 attempts + outcome=null），否则需加 `round` 字段才能满足 REV-010 | **需拍板**（影响复盘历史统计） |
-| Q6 | 设计稿「双语翻译 / 备份导出」 | 本轮不做（规范无要求、无数据源/导入路径） | 确认不做 |
-| Q7 | 设计稿 `home.html` 的手机底部 tabbar | 不实现（RWD-001 PC-only） | 确认不做 |
-| Q8 | 句单「已核 n/N」口径 | 取「当前句序号」推导（当前句之前 = 已核），不新增持久化字段 | 确认即可（若要跨刷新保留需加 `checked` 字段） |
+| Q1 | 三档成绩口径 | **已采纳**：一次过 / 重写后过 / 未通过，落 `outcome` 字段 | 已确认 |
+| Q2 | `design/dictation/*` 旧原型 14 文件 | 删除 | 已拍板：删除 |
+| Q3 | PWA / A2HS（manifest + a2hs.ts） | 删除 | 已拍板：删除 |
+| Q4 | 归一化规则收敛为 4 条开关（删缩写展开 / 口语 / 填充词 / 数字等价） | N1/N10 常开，N2/N6/N7/N8 可开关且默认全开；strict 是瞬时口径 | 已拍板：采纳 |
+| Q5 | 重练是否清空该句历史 attempts | 清空（`resetSegments` 删 attempts + outcome=null） | 已拍板：采纳 |
+| Q6 | 设计稿「双语翻译 / 备份导出」 | 本轮不做 | 已确认：不做 |
+| Q7 | 设计稿手机底部 tabbar | 不实现（PC-only） | 已确认：不做 |
+| Q8 | 句单「已核 n/N」口径 | 取「当前句序号」推导（当前句之前 = 已核），不新增持久化字段 | 已确认 |
 
 ### H.3 派发前提醒（总管）
 
-- 工作区当前有未提交改动：`AGENTS.md`（修改）、`.agents/roles/*.md`（8 个删除）。按总管规则「派发前查 `git status`，有未提交改动先问用户」——**先确认这些改动是否要保留/提交**，再开始批 1。
+- 原提醒「派发前先确认工作区未提交改动」**已处理（历史记录）**：总管已在派发前完成工作区核对并取得用户确认。
 - 回归基线静态计数与 `AGENTS.md` 记载不一致（Web 488 vs 491；E2E 约 81 vs 79）。以实施后的**运行结果**为准，不用静态数对账。
 
 ---
@@ -881,3 +885,18 @@ node e2e/acceptance.mjs                       # 全绿（需 web:5180 + serve:87
 | 现行实现 | `web/src/main.ts:19`–`:43`、`router.ts:30`–`:46`、`storage/db.ts:9`–`:119`、`storage/repo.ts:159`–`:259`、`storage/settings.ts:10`–`:31`、`screens/dictation.ts:124`–`:570`/`:801`–`:1018`、`screens/dictation-view.ts:45`–`:199`、`screens/home.ts:64`–`:82`/`:393`–`:412`、`screens/import.ts:33`–`:88`/`:198`–`:320`/`:387`–`:432`、`screens/sentences-edit.ts:518`–`:582`、`screens/review.ts:140`–`:172`、`screens/review-model.ts:87`–`:94`/`:182`–`:207`、`core/judge.ts:26`–`:124`、`core/normalize.ts:12`–`:199`、`core/sentences.ts:28`–`:177`、`media/player.ts:19`–`:75`/`:411`–`:420` |
 | CLI | `cli/dictbee_cli/server.py:40`–`:56`/`:128`–`:201`/`:290`–`:337`、`contract.py:15`–`:75`、`dictbee_prep.py:64`–`:103`/`:235`–`:265`、`split.py:261`–:`291` |
 | 记忆库 | `dictbee-ledger-memory/LESSONS.md`（L3/L4/L5/L6/E2/E8/E10）、`DECISIONS.md:20`–`:30` |
+
+## I. 勘误记录
+
+> 下表只保留历史原文，用于说明计划文档与 HEAD 的偏差；现行裁决以表内“现文”为准。
+
+| 日期 | 位置 | 原文 → 现文 | 依据 |
+|---|---|---|---|
+| 2026-12-25 | §G.3 CSS 契约测试 | `.slot`/`.slot-cur` 宽度公式由 `calc(var(--n) * 0.62em + 8px)` 改为 `calc(max(var(--n) * 0.82em, 1.1em) + 8px)`；`.slots` 由不换行改为 `safe center` + 换行；测试名/位置改为 `web/src/styles/components/slot-input.test.ts` | `web/src/styles/components/slot-input.css:2`、`:29`–`:30`、`:44`–`:45`；grep `0.82em web/src/**/*.test.ts` |
+| 2026-12-25 | §H.1 风险 1 | 缓解中的宽度公式同步改为 `calc(max(var(--n) * 0.82em, 1.1em) + 8px)` | 同上 |
+| 2026-12-25 | §B.4 依赖方向 | 补 `media/mask-editor.ts → components/dialog.ts` 文档化例外及理由 | `web/src/media/mask-editor.ts:23`；`web/src/legacy-guard.test.ts:97`–`:105` |
+| 2026-12-25 | §A.9 旧原型 | `design/dictation/*` 由“12 文件、建议删除”改为“14 文件、批 3 已删除” | Git staged deletion 列出 14 个该目录文件 |
+| 2026-12-25 | §F.4 批 3 写集 | 原 `WS-3A` 拆为契约文档 `WS-3A1` 与产品文档 `WS-3A2`；完整登记 `WS-3B` 清理、`WS-3C` 守卫/缺口测试与终审修复；manifest 与 import mock 分别已在批 1 / 批 2 删除 | 当前批 3 派发写集；`git status` 与目录核对 |
+| 2026-12-25 | §A.2 壳 | 原“theme-color 改纸色 token”改为“批 3 删除两条 theme-color meta”；深浅色由 tokens 随系统切换 | `web/index.html:3`–`:30`；Q3 已拍板删除 PWA 安装入口 |
+| 2026-12-25 | §H.2 / §H.3 | Q1/Q6/Q7/Q8 标为已确认；Q2 删除、Q3 删除、Q4 采纳、Q5 采纳标为已拍板；派发前工作区提醒标为已处理 | 2026-12-24/25 ledger 决策；当前批 3 前提 |
+| 2026-12-25 | §G.1 单测处置 | `web/src/styles/screens/dictation-slots.test.ts` 与“不换行”改为 `web/src/styles/components/slot-input.test.ts` 与“safe center 且可换行”，三条不变量与 §G.3 一致 | 依据同 §G.3 |

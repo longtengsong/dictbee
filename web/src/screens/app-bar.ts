@@ -1,6 +1,6 @@
 /**
  * 单 app-bar 壳控制器（收尾批次 A · 样式主项）：index.html 只有一条原型 app-bar
- * （design/dictation/app.css 类名照抄），各屏把自己的「返回 + 面包屑 + 进度 + 动作」
+ * （类名与方向 B 设计稿 design/redesign/direction-b 一致），各屏把自己的「返回 + 面包屑 + 进度 + 动作」
  * 经本模块写进壳的两个槽位（#bar-lead / #bar-slot，display:contents），屏内不再
  * 自绘第二条顶栏（原 .dict-bar / .verdict-bar / .review-bar / .edit-bar 全部收编）。
  *

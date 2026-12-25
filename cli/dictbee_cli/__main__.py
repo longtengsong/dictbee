@@ -1,4 +1,4 @@
-"""`python -m dictbee_cli`：one-shot 转写；`python -m dictbee_cli serve` 起 HTTP 服务（§4.6）。"""
+"""`python -m dictbee_cli`：one-shot 转写；`python -m dictbee_cli serve` 起 HTTP 服务（§4.5）。"""
 
 import sys
 

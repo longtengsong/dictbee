@@ -182,6 +182,14 @@ function timeTarget(value: string, field: 'start' | 'end' = 'start') {
   }
 }
 
+function splitTimeTarget(value: string) {
+  return {
+    dataset: {},
+    value,
+    matches: (selector: string) => selector.includes('input[data-ref="split-time"]'),
+  }
+}
+
 async function loadScreen() {
   const { sentencesEditScreen } = await import('./sentences-edit')
   return sentencesEditScreen
@@ -423,6 +431,32 @@ describe('句单核对 controller · 边界编辑', () => {
     expect(htmlOf(root)).toContain('请输入时间')
   })
 
+  it('非整数 / 负数时间输入被拒绝，不落库', async () => {
+    const { root } = await mount()
+    root.onchange?.({ target: timeTarget('1.5') as unknown as Event })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(repoMocks.updateSegmentBoundary).not.toHaveBeenCalled()
+    expect(htmlOf(root)).toContain('时间必须是 ≥0 的整数毫秒（收到「1.5」）')
+    root.onchange?.({ target: timeTarget('-100') as unknown as Event })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(repoMocks.updateSegmentBoundary).not.toHaveBeenCalled()
+    expect(htmlOf(root)).toContain('时间必须是 ≥0 的整数毫秒（收到「-100」）')
+  })
+
+  it('合法整毫秒时间输入按输入字段落库', async () => {
+    const { root, course } = await mount()
+    ;(repoMocks.updateSegmentBoundary as Mock).mockImplementation(async (id: string, patch: { startMs: number; endMs: number }) => {
+      const row = course.segments.find((item) => item.id === id)!
+      return { ...row, ...patch, boundaryAdjusted: true }
+    })
+    root.onchange?.({ target: timeTarget('500', 'start') as unknown as Event })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(repoMocks.updateSegmentBoundary).toHaveBeenLastCalledWith('set-1:0', { startMs: 500, endMs: 4_000 })
+    root.onchange?.({ target: timeTarget('4500', 'end') as unknown as Event })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(repoMocks.updateSegmentBoundary).toHaveBeenLastCalledWith('set-1:0', { startMs: 500, endMs: 4_500 })
+  })
+
   it('末句 Enter 先 flush，再提示已是最后一句', async () => {
     const { root, course } = await mount()
     root.fireClick({ act: 'edit', segId: 'set-1:2' })
@@ -513,6 +547,45 @@ describe('句单核对 controller · 拆分与并句（IMP-011）', () => {
     await vi.advanceTimersByTimeAsync(0)
     await vi.advanceTimersByTimeAsync(0)
     expect(repoMocks.mergeSegments).toHaveBeenCalledWith('set-1:0', 'set-1:1')
+  })
+
+  it('非法拆分点输入被拒绝，不触发拆分', async () => {
+    const { root } = await mount()
+    root.fireClick({ act: 'split', segId: 'set-1:0' })
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    root.onchange?.({ target: splitTimeTarget('1.5') as unknown as Event })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(repoMocks.splitSegment).not.toHaveBeenCalled()
+    expect(htmlOf(root)).toContain('拆分点必须是 ≥0 的整数毫秒（收到「1.5」）')
+    expect(htmlOf(root)).toContain('value="2000"')
+  })
+
+  it('±100ms 调整后前 / 后半试听共用同一预览边界（含钳界）', async () => {
+    const { root, course } = await mount()
+    root.fireClick({ act: 'split', segId: 'set-1:0' })
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    const audition = auditionInstances.at(-1)!
+
+    root.fireClick({ act: 'split-audition', half: 'a' })
+    expect(audition.play).toHaveBeenLastCalledWith(course.media.blob, 0, 2_000)
+    root.fireClick({ act: 'split-audition', half: 'b' })
+    expect(audition.play).toHaveBeenLastCalledWith(course.media.blob, 2_000, 4_000)
+
+    root.fireClick({ act: 'split-step', dir: '-1' })
+    await vi.advanceTimersByTimeAsync(0)
+    root.fireClick({ act: 'split-audition', half: 'a' })
+    expect(audition.play).toHaveBeenLastCalledWith(course.media.blob, 0, 1_900)
+    root.fireClick({ act: 'split-audition', half: 'b' })
+    expect(audition.play).toHaveBeenLastCalledWith(course.media.blob, 1_900, 4_000)
+
+    root.onchange?.({ target: splitTimeTarget('50') as unknown as Event })
+    await vi.advanceTimersByTimeAsync(0)
+    root.fireClick({ act: 'split-audition', half: 'a' })
+    expect(audition.play).toHaveBeenLastCalledWith(course.media.blob, 0, 100)
+    root.fireClick({ act: 'split-audition', half: 'b' })
+    expect(audition.play).toHaveBeenLastCalledWith(course.media.blob, 100, 4_000)
   })
 
   it('并句立即落库；撤销重新拆回两句', async () => {

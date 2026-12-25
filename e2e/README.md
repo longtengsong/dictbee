@@ -1,7 +1,6 @@
 # DictBee E2E 自验收
 
 `acceptance.mjs` 是零 npm 依赖的 CDP E2E，用 Chromium headless-shell 驱动 `http://127.0.0.1:5180`。
-`cdp.mjs` 只做无种子路由/设置冒烟；完整业务验收始终跑 `acceptance.mjs`。
 
 ## 运行
 
@@ -19,13 +18,13 @@ node e2e/acceptance.mjs
 4. 断言 DOM、`location`、IndexedDB 行和媒体遮挡区。
 5. 输出截图到 `e2e/shots/`（gitignore）。
 
-完整验收当前为 **131 个用例**；退出码非 0 表示存在失败用例。
+完整验收以运行 summary 为准；回归命令见项目 `AGENTS.md`。退出码非 0 表示存在失败用例。
 
 ## 覆盖范围
 
 | 组 | 用例数 | 测什么 |
 |---|---:|---|
-| A 启动路由 | 9 | `#view`、title、五条路由、未知路由回 home、旧 `#/verdict` 深链兜底 |
+| A 启动路由 | 9 | `#view`、title、路由模式与标题、未知路由回 home、旧判定页深链兜底 |
 | B 种子 + 素材库 | 16 | IDB v2 store / outcome 行形状；waiting / pending / active / done；`/api/jobs` Fetch 桩 parsing / failed；文件名卡、续读带、遮挡入口、删除 5 秒撤销 |
 | A07 三档无页面滚动 | 9 | 1180×820 / 1440×900 / 1920×1080 下 home 与长句听写页均无页面级横纵滚动；句单页 / 导入 idle 三档无横向滚动，1180 确认栏纵向堆叠 |
 | C0 槽位零重排 | 25 | `max(n×0.82em, 1.1em)+8px` 槽宽公式与 1.1em 地板、逐字左缘恒定、`.tw` 裁切与滚尾、宽字母短词、交词前后布局静止、检查态不改宽、14 词长句三档不裁切且至少两行 |
@@ -39,7 +38,7 @@ node e2e/acceptance.mjs
 | I Console | 2 | sentences 路由加载；全程无 JS 异常 |
 | H 持久化 | 2 | 刷新后素材卡仍在；segments / attempts / settings 行数不变 |
 
-真实 whisper CLI 解析不进默认 E2E；如需 serve 冒烟，可用 `DICTBEE_E2E_REAL_CLI=1` 自行另行验证。
+真实 whisper CLI 解析不进 E2E；手工解析验收走 `cli/README.md` 的 prep 命令。
 
 ## 关键设计决策
 

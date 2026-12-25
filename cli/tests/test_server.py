@@ -1,4 +1,4 @@
-"""serve 纯逻辑 + HTTP 层单测（mvp.md §4.6）。不含 ASR：任务执行链路由真机 e2e 验证。
+"""serve 纯逻辑 + HTTP 层单测（mvp.md §4.5）。不含 ASR：任务执行链路由真机 e2e 验证。
 
 运行：cd cli && .venv/bin/python -m unittest tests.test_server -v
 """

@@ -46,9 +46,10 @@ vi.mock('../cli/client', () => {
     startParse: clientMocks.startParse,
   }
 })
-vi.mock('../core/sentences', () => ({
-  validateSentenceJson: vi.fn((value: unknown) => ({ ok: true, data: value })),
-}))
+vi.mock('../core/sentences', async () => {
+  const actual = await vi.importActual<typeof import('../core/sentences')>('../core/sentences')
+  return { validateSentenceJson: vi.fn(actual.validateSentenceJson) }
+})
 vi.mock('../media/player', () => ({
   SegmentPlayer: class {
     load = vi.fn()
@@ -67,6 +68,33 @@ vi.mock('../storage/repo', () => ({
 
 const ping = { tool: 'dictbee-cli', version: '1', model: 'small' }
 const BASE = 'http://127.0.0.1:8765'
+
+/** 合法契约夹具（含 30 词句供 summary 词数路径）；L8 最长内容边界由 E2E C0 组覆盖。 */
+const validSentenceJson = () => ({
+  format: 'dictbee.sentences',
+  version: 2,
+  generator: {
+    tool: 'dictbee-cli',
+    toolVersion: '0.1.0',
+    engine: 'faster-whisper',
+    model: 'small',
+    language: 'en',
+    device: 'cpu',
+    computeType: 'int8',
+  },
+  media: { fileName: 'lesson.mp4', durationMs: 10_000, sizeBytes: 10 },
+  options: { pauseSplitMs: 900, padStartMs: 100, maxWords: 30, maxSec: 20, minWords: 1, dropLowConf: true },
+  sentences: [
+    {
+      index: 0,
+      startMs: 0,
+      endMs: 8_000,
+      text: Array.from({ length: 30 }, (_, index) => `word${index + 1}`).join(' '),
+      source: 'asr',
+    },
+    { index: 1, startMs: 8_000, endMs: 9_000, text: 'yes.', source: 'asr' },
+  ],
+})
 
 type Listener = (event: any) => void
 
@@ -227,6 +255,22 @@ describe('导入编排 · 自动解析状态机', () => {
     expect(card(root)).not.toContain('data-progress-list')
   })
 
+  it('cancelJob 失败不反噬已回退的 ready 态（IMP-002）', async () => {
+    const root = await mount()
+    await pick(root)
+    await vi.advanceTimersByTimeAsync(1_000)
+    clientMocks.cancelJob.mockRejectedValueOnce(new Error('cancel rpc failed'))
+    root.fireClick({ act: 'cancel' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(pageState(root)).toBe('ready')
+    expect(card(root)).toContain('已取消解析。')
+    expect(card(root)).toContain('未开始解析')
+    expect(card(root)).not.toContain('data-progress')
+    expect(card(root)).not.toContain('data-progress-list')
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(clientMocks.getJob).toHaveBeenCalledTimes(1)
+  })
+
   it('重试复用当前 File/Blob，不再弹出文件选择（IMP-004）', async () => {
     const root = await mount()
     const file = await pick(root)
@@ -266,7 +310,7 @@ describe('导入编排 · 自动解析状态机', () => {
   it('done 链路取结果、过契约校验、导入课程，并给双出口（IMP-005）', async () => {
     const repo = await import('../storage/repo')
     const sentences = await import('../core/sentences')
-    const json = { sentences: [{ text: 'one two' }], media: { durationMs: 10_000 }, generator: { engine: 'x', model: 'small' } }
+    const json = validSentenceJson()
     ;(clientMocks.getJob as Mock).mockResolvedValue({ phase: 'done', pct: 100 })
     ;(clientMocks.getJobResult as Mock).mockResolvedValue(json)
     ;(clientMocks.importCourse as Mock).mockResolvedValue({ setId: 'set-1', created: true, warnings: [] })
@@ -285,7 +329,7 @@ describe('导入编排 · 自动解析状态机', () => {
 
   it('直接听写先确认句单，再路由到听写（IMP-005）', async () => {
     const repo = await import('../storage/repo')
-    const json = { sentences: [], media: { durationMs: 10_000 }, generator: { engine: 'x', model: 'small' } }
+    const json = validSentenceJson()
     ;(clientMocks.getJob as Mock).mockResolvedValue({ phase: 'done', pct: 100 })
     ;(clientMocks.getJobResult as Mock).mockResolvedValue(json)
     ;(clientMocks.importCourse as Mock).mockResolvedValue({ setId: 'set-1', created: true, warnings: [] })
@@ -302,7 +346,7 @@ describe('导入编排 · 自动解析状态机', () => {
   it('手动 JSON 常驻兜底：校验后导入，无需 CLI job（IMP-006）', async () => {
     const repo = await import('../storage/repo')
     const sentences = await import('../core/sentences')
-    const json = { sentences: [], media: { durationMs: 10_000 }, generator: { engine: 'x', model: 'small' } }
+    const json = validSentenceJson()
     const root = await mount()
     await pick(root)
     ;(clientMocks.getJob as Mock).mockResolvedValue({ phase: 'transcribe', pct: 10 })
@@ -318,6 +362,26 @@ describe('导入编排 · 自动解析状态机', () => {
     expect(card(root)).toContain('href="#/sentences/set-json"')
   })
 
+  it('手动 JSON 契约失败显示错误，不落库也不破坏解析态（IMP-006）', async () => {
+    const repo = await import('../storage/repo')
+    const sentences = await import('../core/sentences')
+    const options: Record<string, unknown> = { ...validSentenceJson().options }
+    delete options.maxWords
+    const json = { ...validSentenceJson(), options }
+    const root = await mount()
+    await pick(root)
+    root.jsonIn.files = [new File([JSON.stringify(json)], 'lesson.sentences.json', { type: 'application/json' })]
+    root.jsonIn.fireChange()
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(sentences.validateSentenceJson).toHaveBeenCalledWith(json)
+    expect(repo.importCourse).not.toHaveBeenCalled()
+    expect(pageState(root)).toBe('parsing')
+    expect(card(root)).toContain('句单没过校验')
+    expect(card(root)).toContain('maxWords 缺失或不是 ≥1 的整数')
+    expect(card(root)).not.toContain('句单已导入')
+  })
+
   it('移除文件立即撤销 object URL；重选也先撤销旧 URL（IMP-015）', async () => {
     const url = URL as unknown as { revokeObjectURL: Mock; createObjectURL: Mock }
     const root = await mount()
@@ -329,6 +393,17 @@ describe('导入编排 · 自动解析状态机', () => {
     const second = videoFile('again.mp4')
     await pick(root, second)
     expect(url.revokeObjectURL).toHaveBeenCalledTimes(2)
+  })
+
+  it('pagehide 撤销未保存的媒体 URL（IMP-015）', async () => {
+    const url = URL as unknown as { revokeObjectURL: Mock; createObjectURL: Mock }
+    const root = await mount()
+    await pick(root)
+    const listener = (window.addEventListener as Mock).mock.calls
+      .find(([type]) => type === 'pagehide')?.[1] as (() => void) | undefined
+    listener?.()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(url.revokeObjectURL).toHaveBeenCalledWith('blob:media')
   })
 
   it('不受支持的容器不建草稿、不启动解析', async () => {
@@ -371,7 +446,7 @@ describe('导入编排 · 自动解析状态机', () => {
 
   it('解析中手动 JSON 失败不假成功，并取消服务端幽灵 job（IMP-014 / IMP-002）', async () => {
     const repo = await import('../storage/repo')
-    const json = { sentences: [], media: { durationMs: 10_000 }, generator: { engine: 'x', model: 'small' } }
+    const json = validSentenceJson()
     const root = await mount()
     await pick(root)
     await vi.advanceTimersByTimeAsync(1_000)

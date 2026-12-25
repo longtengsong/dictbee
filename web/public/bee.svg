@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
-  <!-- 独立小蜜蜂图标：图形取自 design/dictation/icons.svg 的 #i-bee symbol，供 favicon/manifest 使用 -->
+  <!-- 独立小蜜蜂图标：图形取自方向 B 设计稿图标表（design/redesign/direction-b/home.html #i-bee symbol），供 favicon 使用 -->
   <g fill="none" stroke="#18181B" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
     <ellipse cx="12" cy="14" rx="5" ry="6"/>
     <path d="M9.5 11h5M9 14.5h6M9.7 18h4.6"/>

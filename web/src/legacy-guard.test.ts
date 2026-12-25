@@ -6,6 +6,9 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
+// 拆开写，避免本测试文件本身被简单的死入口 grep 命中。
+const DEV_PLAYER_ROUTE = ['/dev/', 'player'].join('')
+const DEV_PLAYER_FILE = ['dev-', 'player'].join('')
 const LEGACY_TOKENS = [
   '#/verdict',
   'submit-force',
@@ -21,11 +24,22 @@ const LEGACY_TOKENS = [
   'no-thumb',
   'maskOn',
   'autoReplay',
+  DEV_PLAYER_ROUTE,
+  DEV_PLAYER_FILE,
+  'btn-danger-soft',
+  'a2hs',
+  'serviceWorker',
+  'manifest.webmanifest',
+  '--surface:',
+  '--surface-2:',
+  '--line:',
+  '--accent:',
+  '--accent-soft:',
 ] as const
 
 const NATIVE_DIALOG = /(?<![A-Za-z0-9_$])(confirm|alert|prompt)\s*\(/
 const IMPORT_SOURCE = /(?:\bfrom\s+|\bimport\s+|\bimport\s*\(\s*)['"]([^'"]+)['"]/g
-const SCREEN_ROLE_SUFFIXES = ['view', 'model', 'state', 'panel', 'mock', 'audition', 'fwin', 'io']
+const SCREEN_ROLE_SUFFIXES = ['view', 'model', 'state', 'panel', 'audition', 'io']
 
 function walk(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry: { name: string; isDirectory(): boolean }) => {
@@ -104,7 +118,7 @@ function dependencyViolations(relPath: string, source: string): string[] {
 }
 
 describe('legacy guard（§G.4）', () => {
-  it('批 2 幸存屏和全局样式不得保留旧交互 / 旧状态 API', () => {
+  it('现行屏和全局样式不得保留旧交互 / 旧状态 API / 已删除死文件入口', () => {
     const root = fileURLToPath(new URL('../', import.meta.url))
     const files = [...walk(join(root, 'src')), join(root, 'index.html')]
     const hits: string[] = []

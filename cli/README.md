@@ -32,7 +32,7 @@ cd web && pnpm dev          # 起网页 dev；导入页会自动探测 8765 上�
   4. `cd cli && python3.13 -m dictbee_cli serve`（模块入口；系统解释器没装 faster-whisper 时只能起 serve 供探活，真正解析请用前三种）
 - 报 `Address already in use` 说明 8765 上已有 serve 在跑：先 `lsof -tiTCP:8765 | xargs kill` 再起，或换 `--port`。
 
-对音/视频做 whisper 词级转写 + 规则断句，产出网页可导入的「句单 JSON v1」（`dictbee.sentences`，契约见 `docs/design/mvp.md` §3.1）。
+对音/视频做 whisper 词级转写 + 规则断句，产出网页可导入的「句单 JSON v2」（`dictbee.sentences`，契约见 `docs/design/mvp.md` §3.1）。
 解码走 PyAV（faster-whisper 自带），mp4/m4a/mp3/wav 直接读，**无需系统 ffmpeg**。
 
 ## 故障排查：导入页 chip 显示「CLI 未运行」
@@ -43,7 +43,7 @@ chip 每 5s 自动重探，成功即翻绿「CLI 已连接」。持续不翻时�
 |---|---|---|
 | ① **serve 没起** | 日志里没有 `[serve] listening http://127.0.0.1:8765` 行；`curl http://127.0.0.1:8765/api/ping` 连接被拒 | `cd cli && ./serve.sh` 单独起；`.venv` 缺失按提示先 `uv sync` |
 | ② **serve 起了但崩/被杀** | 有 `[serve] listening …`，随后出现 `exited with code SIGTERM`（或 Traceback）。最常见：**5180/8765 被残留进程占用** → 新 web 起不来（`Port 5180 is already in use`），concurrently `--kill-others` 连带杀掉刚起的 serve，而残留 vite 还在喂页面——看起来「页面正常但 CLI 永远未运行」 | 本项目残留已由启动预检**自动清理**后正常启动（根 dev.sh 与 web/ 直跑共用 `scripts/preflight.sh`）；仅当占用者是非本项目进程时才拦截提示（含 pid 与 `kill` 命令），确认后手动 kill 再重跑 `pnpm dev` |
-| ③ **探针时序（CLI 比 vite 慢）** | 页面先打开、serve 数秒后才就绪；chip 几秒内自动翻绿 | 等翻绿再点「开始解析」；前端已周期重试，无需刷新/重启 |
+| ③ **探针时序（CLI 比 vite 慢）** | 页面先打开、serve 数秒后才就绪；chip 几秒内自动翻绿 | 就绪后自动开始解析；取消后回到已选草稿可再开始，失败时可用「重新解析」；前端已周期重试，无需刷新/重启 |
 
 另：8765 被非 DictBee 程序占用时，chip/点击提示会写明「探测到的不是 DictBee CLI」，`lsof -iTCP:8765` 确认占用者后处理。
 
@@ -94,7 +94,7 @@ uv run dictbee-prep ~/Desktop/1.mp4          # 产出 ~/Desktop/1.sentences.json
 
 模型档位默认 small。**推荐先 `./download-model.sh` 装到 `cli/models/`（见「模型」一节），装好后默认离线可用**；没有本地模型时才从 HuggingFace 自动下载 `Systran/faster-whisper-<model>`（small ≈ 461MiB int8，缓存在 `~/.cache/huggingface`）。国内加速自动下载：`export HF_ENDPOINT=https://hf-mirror.com` 后再跑。
 
-## serve：本机 HTTP 解析服务（mvp.md §4.6，网页导入页主流程）
+## serve：本机 HTTP 解析服务（mvp.md §4.5，网页导入页主流程）
 
 ```bash
 cd cli && .venv/bin/python -m dictbee_cli serve            # http://127.0.0.1:8765，model=small
@@ -104,19 +104,19 @@ cd cli && .venv/bin/python -m dictbee_cli serve            # http://127.0.0.1:87
 | 端点 | 语义 |
 |---|---|
 | `GET /api/ping` | 探活 `{"tool":"dictbee-cli","version":…,"model":…}` |
-| `POST /api/parse` | multipart 上传（字段名 `file`，可选 `gapMs/maxWords/maxSec/minWords`）→ `{"jobId":"j1"}` |
-| `GET /api/jobs/<id>` | 进度 `{"phase":"decode\|transcribe\|build","pct":0-100,"etaSec":…,"error":null}` |
-| `GET /api/jobs/<id>/result` | 终态返回句单 JSON v1（取走后清理临时文件） |
+| `POST /api/parse` | multipart 上传（字段名 `file`，可选 `pauseSplitMs/maxWords/maxSec/minWords/padStartMs/initialPrompt/hotwords`）→ `{"jobId":"j1"}` |
+| `GET /api/jobs/<id>` | 进度 `{"phase":"queued\|decode\|transcribe\|build\|done\|error\|cancelled","pct":0-100,"etaSec":…,"error":null}` |
+| `GET /api/jobs/<id>/result` | 终态返回句单 JSON v2（取走后清理临时文件） |
 | `POST /api/jobs/<id>/cancel` | 取消（段粒度协作取消，转 cancelled） |
 | `GET /api/jobs` | 未完成 job 列表（home「解析中」卡片轮询） |
 
-所有响应带 `Access-Control-Allow-Origin: *`（设计文档 §4.6 口径，覆盖本地 dev origin）。单 job 串行执行（同一时刻最多 1 个转写，其余排队）；job 在内存（serve 重启即失，前端 ping 失败→重连后引导重传）；临时文件在结果被取走或 24h 后清理；进度同时打在 stderr（`[serve] job=j1 phase=… pct=…`）。
+所有响应带 `Access-Control-Allow-Origin: *`（设计文档 §4.5 口径，覆盖本地 dev origin）。单 job 串行执行（同一时刻最多 1 个转写，其余排队）；job 在内存（serve 重启即失，前端 ping 失败→重连后引导重传）；临时文件在结果被取走或 24h 后清理；进度同时打在 stderr（`[serve] job=j1 phase=… pct=…`）。
 
 curl 走一遍：
 
 ```bash
 curl http://127.0.0.1:8765/api/ping
-curl -F file=@1.mp4 -F gapMs=600 http://127.0.0.1:8765/api/parse   # → {"jobId":"j1"}
+curl -F file=@1.mp4 -F pauseSplitMs=900 http://127.0.0.1:8765/api/parse   # → {"jobId":"j1"}
 curl http://127.0.0.1:8765/api/jobs/j1                              # 轮询进度
 curl http://127.0.0.1:8765/api/jobs/j1/result > 1.sentences.json
 ```
@@ -130,27 +130,29 @@ curl http://127.0.0.1:8765/api/jobs/j1/result > 1.sentences.json
 | `--model` | `small` | `tiny/base/small/medium`（int8 量化，medium 一行参数升级） |
 | `--language` | `en` | 教材朗读固定英文 |
 | `--device` | `auto` | `auto/cpu`（M 系 Mac 用 cpu + int8 已够快） |
-| `--gap-ms` | `600` | （兼容保留）两段式下不再参与断句；参数与契约快照保留，仅做下界校验 |
 | `--pause-split-ms` | `900` | 句内分段阈值（两段式第二阶段：语法句内词间隙 ≥ 该值拆段并打同组标记；短段合并不跨越） |
 | `--max-words` | `30` | 单句词数上限 |
 | `--max-sec` | `20` | 单句时长上限（秒） |
 | `--min-words` | `3` | 短句并入阈值 |
+| `--pad-start-ms` | `150` | 句首气口毫秒（`startMs = max(0, 首词 start − 该值)`） |
+| `--drop-low-conf` / `--no-drop-low-conf` | 开 | 低置信孤立词段防线开关 |
+| `--initial-prompt` | — | 可选转写提示文本 |
+| `--hotwords` | — | 空格分隔的偏门词/人名/术语 |
 | `--model-dir` | — | 本地模型目录（离线复用/预置） |
 | `--overwrite` | 关 | 覆盖已存在输出 |
 
 退出码：`0` 成功；`2` 参数/文件错误；`3` 解码失败；`4` 模型下载失败。进度与统计（句数/中位词数/耗时/模型名）打在 stderr，stdout 只输出产物路径。
 
-serve（网页导入）同名透传：parse 表单字段 `gapMs` / `pauseSplitMs` / `maxWords` / `maxSec` / `minWords`（`pauseSplitMs` 网页端默认按 900 随表单提交）。
+serve（网页导入）按 job 透传：parse 表单字段 `pauseSplitMs` / `maxWords` / `maxSec` / `minWords` / `padStartMs` / `initialPrompt` / `hotwords`；`dropLowConf` 由服务端固定默认开，不是表单字段。
 
 ## 断句规则（mvp.md §4.4，v3 两段式：标点定句、句内停顿分段）
 
 用户拍板的两段式：**句 = 语法句，边界完全按标点**；语音停顿只在语法句内部起作用。
-（v1 标点优先会把句中 5–10s 强停顿并回句内；v2 停顿优先解决了静音回流，但句边界
-跟随停顿、可能切在语法中间；v3 综合两者——语法结构稳定，长停顿降级为句内分段。）
+（早期标点优先会把句中 5–10s 强停顿并回句内；停顿优先解决了静音回流，但句边界
+跟随停顿、可能切在语法中间；现行两段式综合两者——语法结构稳定，长停顿降级为句内分段。）
 
 1. **第一阶段（语法断句）**：句末标点（`.?!`，容忍尾引号如 `said."`）→ 断句；
-   整个词流没有任何句末标点 → 整个词流是一个语法句。弱停顿/强停顿均不产生句边界
-   （`--gap-ms` 保留兼容但不再参与断句）。
+   整个词流没有任何句末标点 → 整个词流是一个语法句。弱停顿/强停顿均不产生句边界。
 2. **第二阶段（句内语音分段）**：语法句内部与下一词间隙 ≥ `--pause-split-ms`
    （默认 900ms）→ 在该处拆成多个「段」（sub-part），各段打同组标记
    `groupId`/`partIndex`/`partCount`；句内停顿都不长 → 整句一段，不设组字段。
@@ -164,7 +166,7 @@ serve（网页导入）同名透传：parse 表单字段 `gapMs` / `pauseSplitMs
 可解释不变量：每个输出句（段）句内最长词间隙 < `--pause-split-ms`（强停顿必在段边界）；
 同一语法句的各段文本按序拼回 = 该语法句完整词文本（无丢词、无重排）。
 
-### 同一语法句的组标记（句单 JSON v1 可选附加字段）
+### 同一语法句的组标记（句单 JSON v2 可选附加字段）
 
 语法句因句内长停顿/上限兜底被拆成 ≥2 段时，各段**保留同属一个语法句的标记**——
 听写仍按段进行，界面与数据上体现「同一语法句的第 n 段」：
@@ -180,8 +182,8 @@ serve（网页导入）同名透传：parse 表单字段 `gapMs` / `pauseSplitMs
 - `text` 保持该段实际转写文本，不改写、不补标点。
 - 短段合并只在语法句内发生并遵守不跨强停顿，因此**不再出现**跨语法句的「混合段」，
   组标记总是完整覆盖被拆语法句的全部段。
-- 兼容性：v1 契约的可选附加字段——`validateSentenceJson` 只校验既有键、附加键透传，
-  旧版 Web 导入不受影响；`contract.py` 不改（版本仍为 1）。
+- 契约定位：v2 契约的可选附加字段——`validateSentenceJson` 校验核心字段，
+  组标记由 CLI 产出并在 Web 行内透传/重算；两端都只接受 version 2。
 
 **校准结论（2026-12 两段式，真实素材 `~/Desktop/1.mp4` 287s/132 词、`2.mp4` 97s/38 词，small 模型，
 同一份词级转写分别按 v2/v3 断句对比；另有 say + 9.5s 静音合成音频走全管线验证）**：
@@ -196,7 +198,7 @@ serve（网页导入）同名透传：parse 表单字段 `gapMs` / `pauseSplitMs
 | 语法句完整性（组拼回 = 语法句文本） | **不成立** | **成立**（词级拼回亦无损） |
 
 - 1.mp4 主回归句：语法句 `She turns right and Susu stops.`（跨度 14.4s，内埋 9.89s 静音）
-  → v3 拆 2 段并正确标组（`g8` 1/2、2/2），句边界仍按标点；v1 时代「24.4s 句」是
+  → 两段式拆 2 段并正确标组（`g8` 1/2、2/2），句边界仍按标点；旧短句并回口径里的「24.4s 句」是
   短句并回后的口径，两段式下该语法句本身 14.4s。
 - v2 在同一素材产出跨语法句混合句（如 `the hospital. She turns right and`——句中混入
   上一语法句的尾巴且组标记缺失），两段式下不再出现。

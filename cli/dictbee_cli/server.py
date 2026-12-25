@@ -1,4 +1,4 @@
-"""serve HTTP API（mvp.md §4.6）：stdlib ThreadingHTTPServer，零新增依赖。
+"""serve HTTP API（mvp.md §4.5）：stdlib ThreadingHTTPServer，零新增依赖。
 
 所有响应带 Access-Control-Allow-Origin: *（设计文档口径，覆盖本地 dev origin），
 数据 JSON（UTF-8）；错误返回 {"error": "人话信息"} + 4xx/5xx。
@@ -170,7 +170,7 @@ class JobManager:
                 return 404, {"error": f"job 不存在：{jid}（serve 重启后内存 job 会丢失，请重传）"}
             if job.phase == "done":
                 if not job.tmp_gone:
-                    job.path.unlink(missing_ok=True)  # 结果被取走 → 临时文件清理（§4.6）
+                    job.path.unlink(missing_ok=True)  # 结果被取走 → 临时文件清理（§4.5）
                     job.tmp_gone = True
                 return 200, job.result
             if job.phase in ("error", "cancelled"):
@@ -379,7 +379,7 @@ def make_server(manager: JobManager, host: str = "::", port: int = DEFAULT_PORT)
 
 def main(argv: Optional[list[str]] = None) -> int:
     p = argparse.ArgumentParser(prog="dictbee-serve",
-                                description="DictBee serve：本机 HTTP 解析服务（§4.6），供网页导入页调用。")
+                                description="DictBee serve：本机 HTTP 解析服务（§4.5），供网页导入页调用。")
     p.add_argument("--host", default="::",
                    help='监听地址（默认 "::" 双栈：::1 与 127.0.0.1 皆可达；0.0.0.0 供局域网/iPad）')
     p.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"监听端口（默认 {DEFAULT_PORT}）")
