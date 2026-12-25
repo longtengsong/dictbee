@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>复盘 · DictBee 方向 A</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<script>
+  (function () {
+    var p = new URLSearchParams(location.search);
+    var t = p.get('theme');
+    if (t !== 'light' && t !== 'dark') t = null;
+    document.documentElement.setAttribute('data-theme', t || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
+  })();
+</script>
+<style>
+  .review-main { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; padding: 16px 24px 24px; }
+  .review-inner { width: 100%; max-width: 1640px; margin: 0 auto; display: grid; gap: 12px; min-width: 0; }
+  .head-row { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .head-row h1 { font-size: 28px; line-height: 1.1; letter-spacing: -0.03em; white-space: nowrap; }
+  .head-sub { color: var(--muted); font-size: var(--fs-13); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .head-row .btn { margin-left: auto; flex: none; }
+
+  .review-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; align-items: start; }
+  .stack-col, .data-col { display: grid; gap: 12px; min-width: 0; }
+  .card-pad { padding: 16px; display: grid; gap: 12px; min-width: 0; }
+  .card-head { display: flex; align-items: baseline; gap: 8px; }
+  .card-head h2 { font-size: var(--fs-17); letter-spacing: -0.01em; margin-right: auto; }
+  .card-head svg { width: 19px; height: 19px; color: var(--muted); align-self: center; flex: none; }
+  .card-stat { font-size: var(--fs-12); color: var(--faint); white-space: nowrap; }
+
+  .score-top { display: flex; align-items: flex-end; gap: 9px; }
+  .score-top b { font-size: 36px; line-height: 1; font-variant-numeric: tabular-nums; }
+  .score-top span { color: var(--muted); font-size: var(--fs-13); padding-bottom: 3px; }
+  .stack { display: flex; height: 16px; overflow: hidden; border-radius: var(--r-full); background: var(--surface-2); }
+  .stack i { display: block; height: 100%; }
+  .stack .s1 { background: var(--honey); }
+  .stack .s2 { background: var(--accent); }
+  .stack .s3 { background: color-mix(in srgb, var(--bad) 72%, transparent); }
+  .tiers { display: grid; gap: 8px; }
+  .tier { display: grid; grid-template-columns: 10px minmax(0, 1fr) 38px 34px; align-items: center; gap: 8px; min-height: 32px; color: var(--muted); font-size: var(--fs-13); }
+  .tier small { display: block; color: var(--faint); font-size: var(--fs-11); }
+  .tier .pct, .tier b { text-align: right; color: var(--ink); font-variant-numeric: tabular-nums; font-weight: 700; }
+  .tier .dot { width: 8px; height: 8px; }
+  .caliber { padding: 10px 12px; border-radius: 10px; background: var(--surface-2); color: var(--muted); font-size: var(--fs-12); line-height: 1.65; }
+  .caliber b { color: var(--ink); }
+
+  .words { display: grid; gap: 4px; }
+  .wrow {
+    width: 100%; min-width: 0; display: grid; grid-template-columns: minmax(88px, 130px) minmax(0, 1fr) 48px minmax(82px, 108px);
+    align-items: center; gap: 9px; min-height: 44px; padding: 3px 8px 3px 11px;
+    border-radius: 10px; color: var(--ink); text-align: left; transition: background .15s;
+  }
+  .wrow:hover { background: var(--surface-2); }
+  .wrow .wd { font-family: var(--font-book); font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .wrow .forms { color: var(--muted); font-size: var(--fs-12); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .wrow .count { color: var(--honey); font-weight: 700; font-variant-numeric: tabular-nums; text-align: right; }
+  .wrow .src { color: var(--accent-ink); font-size: var(--fs-12); font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .word-foot { display: flex; align-items: center; gap: 8px; padding-top: 4px; border-top: 1px solid var(--line); }
+  .word-foot .chip { margin-right: auto; }
+
+  .retry-list { display: grid; gap: 4px; }
+  .retry-row { display: grid; grid-template-columns: 26px minmax(0, 1fr) auto; align-items: center; gap: 9px; min-height: 44px; padding: 3px 8px 3px 10px; border-radius: 10px; color: var(--ink); background: transparent; text-align: left; }
+  .retry-row:hover { background: var(--surface-2); }
+  .retry-row .sentence { font-family: var(--font-book); font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .retry-row .time { color: var(--faint); font-size: var(--fs-12); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .retry-actions { display: flex; align-items: center; gap: 8px; }
+  .retry-actions .chip { margin-right: auto; }
+
+  .export-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+  .data-list { display: grid; gap: 8px; }
+  .data-row { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; align-items: center; gap: 9px; min-height: 38px; color: var(--muted); font-size: var(--fs-13); }
+  .data-row svg { width: 17px; height: 17px; color: var(--faint); }
+  .data-row b { color: var(--ink); font-weight: 650; }
+  .data-row span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .danger-zone { padding: 12px; border-radius: 12px; display: grid; gap: 8px; }
+  .danger-copy b { display: block; color: var(--bad); font-size: var(--fs-15); }
+  .danger-copy p { color: var(--muted); font-size: var(--fs-12); line-height: 1.55; }
+  .danger-actions { display: flex; align-items: center; gap: 8px; }
+  .danger-actions .btn-danger-soft { flex: 1; }
+  .danger-cancel { flex: none; }
+
+  @media (max-width: 1290px) {
+    .review-main { padding: 14px 16px 20px; }
+    .review-grid { grid-template-columns: minmax(0, 1fr); }
+    .head-row { flex-wrap: wrap; }
+    .head-sub { flex-basis: 100%; white-space: normal; }
+    .head-row .btn { margin-left: 0; width: 100%; }
+    .export-grid { grid-template-columns: minmax(0, 1fr); }
+    .wrow { grid-template-columns: minmax(76px, 108px) minmax(0, 1fr) 42px; }
+    .wrow .src { grid-column: 1 / -1; justify-self: end; }
+  }
+</style>
+</head>
+<body>
+<svg aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden">
+  <symbol id="i-bee" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="14" rx="5" ry="6"/><path d="M9.5 11h5M9 14.5h6M9.7 18h4.6"/><path d="M7.5 8.5C5.5 6 3 6.5 3.5 8.5S7 11 8 10"/><path d="M16.5 8.5c2-2.5 4.5-2 4 0s-3.5 2.5-4.5 1.5"/><path d="M12 8V5.5"/></g></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8l1.2 2.6 2.8-.6 1 2.6 2.7 1-.6 2.8 2.1 1.8-2.1 1.8.6 2.8-2.7 1-1 2.6-2.8-.6L12 21.2l-1.2-2.6-2.8.6-1-2.6-2.7-1 .6-2.8L2.8 11l2.1-1.8-.6-2.8 2.7-1 1-2.6 2.8.6z"/></g></symbol>
+  <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 20V9M10 20V4M16 20v-8M21 20H3.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+  <symbol id="i-target" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none"/></g></symbol>
+  <symbol id="i-replay" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 5v5h5"/><path d="M4.6 13.5a8 8 0 101.2-6.4L3.5 10"/></g></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5v11M7.5 10l4.5 4.5L16.5 10"/><path d="M4 17.5v2A1.5 1.5 0 005.5 21h13a1.5 1.5 0 001.5-1.5v-2"/></g></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8.5 10.5V8a3.5 3.5 0 017 0v2.5"/><circle cx="12" cy="15.5" r="1.3" fill="currentColor" stroke="none"/></g></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M4.5 12.5l5 5L19.5 7" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6.5h15M9.5 6V4.5A1.5 1.5 0 0111 3h2a1.5 1.5 0 011.5 1.5V6"/><path d="M6.5 6.5l1 13A1.5 1.5 0 009 21h6a1.5 1.5 0 001.5-1.5l1-13"/><path d="M10 10.5v6M14 10.5v6"/></g></symbol>
+</svg>
+
+<div class="app">
+  <header class="app-bar">
+    <a class="icon-btn" href="home.html" aria-label="返回素材库"><svg><use href="#i-back"/></svg></a>
+    <a class="brand" href="home.html"><svg class="bee"><use href="#i-bee"/></svg>DictBee<small>英语听写训练</small></a>
+    <div class="bar-crumb"><span>复盘</span><span class="sep">/</span><b>M1 · The quick brown fox…</b></div>
+    <span class="bar-grow"></span>
+    <span class="chip chip-honey"><svg class="chip-icon"><use href="#i-check"/></svg>一次过率 58%</span>
+    <button class="icon-btn" type="button" aria-label="设置"><svg><use href="#i-gear"/></svg></button>
+  </header>
+
+  <main class="review-main">
+    <div class="review-inner">
+      <div class="head-row">
+        <h1>本课复盘</h1>
+        <span class="head-sub">最近练习 今天 16:34 · 总用时 09:42 · 12 句已到终态 · 2 句未开始</span>
+        <a class="btn btn-primary" href="dictation.html"><svg><use href="#i-play"/></svg>继续听写 · 剩 2 句</a>
+      </div>
+
+      <div class="review-grid">
+        <div class="stack-col">
+          <section class="card card-pad" aria-labelledby="score-title">
+            <div class="card-head"><svg><use href="#i-chart"/></svg><h2 id="score-title">成绩分布</h2><span class="card-stat">12 句 · 全部按同一口径</span></div>
+            <div class="score-top"><b>12</b><span>句到达终态 · 2 句未开始 / 听写中</span></div>
+            <div class="stack" role="img" aria-label="成绩分布：一次过 7 句，重写后过 3 句，未通过 2 句"><i class="s1" style="width:58%"></i><i class="s2" style="width:25%"></i><i class="s3" style="width:17%"></i></div>
+            <div class="tiers">
+              <div class="tier"><span class="dot dot-honey"></span><span>一次过<small>首次判分全对</small></span><span class="pct">58%</span><b>7</b></div>
+              <div class="tier"><span class="dot dot-accent"></span><span>重写后过<small>当场改错后通过</small></span><span class="pct">25%</span><b>3</b></div>
+              <div class="tier"><span class="dot dot-bad"></span><span>未通过<small>到达终态时仍不对</small></span><span class="pct">17%</span><b>2</b></div>
+            </div>
+            <div class="caliber"><b>口径</b>：一次过 = 首次判分全对；当场改对记「重写后过」，错词仍进错词本。未通过句进入下方重练列表。</div>
+          </section>
+
+          <section class="card card-pad" aria-labelledby="retry-title">
+            <div class="card-head"><svg><use href="#i-replay"/></svg><h2 id="retry-title">错句重练</h2><span class="card-stat">默认全选 · 可只练部分</span></div>
+            <div class="retry-list">
+              <button class="retry-row" type="button" aria-pressed="true"><span class="check" aria-checked="true"><svg><use href="#i-check"/></svg></span><span class="sentence">Bright vixens jump; dozy fowl quack.</span><span class="time">句 08 · 3 次</span></button>
+              <button class="retry-row" type="button" aria-pressed="true"><span class="check" aria-checked="true"><svg><use href="#i-check"/></svg></span><span class="sentence">The job requires extra pluck and zeal from every young wage earner.</span><span class="time">句 11 · 4 次</span></button>
+            </div>
+            <div class="retry-actions">
+              <span class="chip">已选 2/2 句 · 练习顺序保持原句序</span>
+              <a class="btn btn-ghost" href="dictation.html"><svg><use href="#i-replay"/></svg>重练选中的 2 句</a>
+            </div>
+          </section>
+        </div>
+
+        <div class="data-col">
+          <section class="card card-pad" aria-labelledby="words-title">
+            <div class="card-head"><svg><use href="#i-target"/></svg><h2 id="words-title">错词本</h2><span class="card-stat">整行点回原句</span></div>
+            <div class="words">
+              <button class="wrow" type="button" aria-label="vixens，错形 veixens，共 3 次，跳到句 08"><span class="wd">vixens</span><span class="forms">写成 veixens</span><span class="count">×3</span><span class="src">句 08 ↗</span></button>
+              <button class="wrow" type="button" aria-label="dozy，漏写 1 次、错形 dozey，共 2 次，跳到句 08"><span class="wd">dozy</span><span class="forms">漏写 · 写成 dozey</span><span class="count">×2</span><span class="src">句 08 ↗</span></button>
+              <button class="wrow" type="button" aria-label="wage earner，错形 wages earner，共 2 次，跳到句 11"><span class="wd">wage earner</span><span class="forms">写成 wages earner</span><span class="count">×2</span><span class="src">句 11 ↗</span></button>
+              <button class="wrow" type="button" aria-label="requires，漏写 1 次，共 1 次，跳到句 11"><span class="wd">requires</span><span class="forms">漏写</span><span class="count">×1</span><span class="src">句 11 ↗</span></button>
+            </div>
+            <div class="word-foot"><span class="chip">5 个词次来自重写后过</span><span class="small muted">整行点击可回到原句</span></div>
+          </section>
+
+          <section class="card card-pad" aria-labelledby="export-title">
+            <div class="card-head"><svg><use href="#i-download"/></svg><h2 id="export-title">导出成绩</h2><span class="card-stat">文件保存在本机下载目录</span></div>
+            <div class="export-grid">
+              <button class="btn btn-ghost" type="button"><svg><use href="#i-download"/></svg>成绩 JSON</button>
+              <button class="btn btn-ghost" type="button"><svg><use href="#i-download"/></svg>导出错词 CSV</button>
+            </div>
+          </section>
+
+          <section class="card card-pad" aria-labelledby="data-title">
+            <div class="card-head"><svg><use href="#i-lock"/></svg><h2 id="data-title">数据与隐私</h2><span class="card-stat">仅存本机 · 无后端</span></div>
+            <div class="data-list">
+              <div class="data-row"><svg><use href="#i-check"/></svg><span><b>持久化已开启</b> · 系统不会自动清理</span><span class="chip">12.4 MB / 约 1 GB</span></div>
+              <div class="data-row"><svg><use href="#i-lock"/></svg><span>课程、句单、判定记录与设置全在本机浏览器</span><a class="btn btn-ghost" href="#"><svg><use href="#i-download"/></svg>备份导出</a></div>
+            </div>
+            <div class="danger-zone" data-confirm="clear-all">
+              <div class="danger-copy"><b>清除全部数据</b><p>会删除所有课程、句单、复盘、错词本与设置。此操作不可恢复。</p></div>
+              <div class="danger-actions">
+                <button class="btn btn-danger-soft" type="button" aria-label="确认清除全部数据"><svg><use href="#i-trash"/></svg>确认清除全部数据</button>
+                <button class="btn btn-ghost danger-cancel" type="button">取消</button>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+  </main>
+</div>
+</body>
+</html>

@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="dsh-design" content="direction-b · paper/editorial · PC 1180-1920">
+<title>复盘 · DictBee · 方向 B 纸页教材</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<style>
+  html, body { height: auto; }
+  .review-page { display: grid; gap: 16px; }
+
+  .score-card { display: grid; gap: 14px; padding: 18px 20px; overflow: hidden; }
+  .score-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 14px; padding-bottom: 11px; border-bottom: 3px double var(--hairline-2); }
+  .score-head h2 { font-family: var(--font-display); font-size: var(--fs-24); font-weight: 600; letter-spacing: -.01em; }
+  .score-head .sub { margin-top: 4px; color: var(--muted); font-size: var(--fs-12); }
+  .rate { text-align: right; color: var(--muted); font-size: var(--fs-11); letter-spacing: .1em; }
+  .rate b { display: block; font-family: var(--font-display); font-size: var(--fs-38); line-height: 1.1; color: var(--honey); font-variant-numeric: tabular-nums; }
+  .stack {
+    display: flex;
+    height: 16px;
+    border: 1px solid var(--hairline-2);
+    overflow: hidden;
+    background: var(--sheet-2);
+  }
+  .stack i { min-width: 0; }
+  .stack .t1 { background: var(--honey); }
+  .stack .t2 { background: var(--ink-2); }
+  .stack .t3 { background: var(--bad); }
+  .tier-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  .tier { min-width: 0; padding: 10px 12px; border: 1px solid var(--hairline); background: var(--paper); }
+  .tier .name { display: flex; align-items: center; gap: 6px; color: var(--ink-2); font-size: var(--fs-12); font-weight: 600; }
+  .tier .name i { width: 6px; height: 6px; border-radius: 50%; flex: none; }
+  .tier .count { display: flex; align-items: baseline; gap: 5px; margin-top: 5px; }
+  .tier .count b { font-family: var(--font-display); font-size: var(--fs-24); font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ink); }
+  .tier .count small { color: var(--muted); font-size: var(--fs-11); font-variant-numeric: tabular-nums; }
+  .definition { padding: 9px 12px; border-left: 2px solid var(--honey-2); background: var(--honey-wash); color: var(--ink-2); font-size: var(--fs-12); line-height: 1.7; }
+
+  .board { display: grid; grid-template-columns: minmax(0, 1.18fr) minmax(320px, .82fr); gap: 16px; align-items: start; }
+  .card { overflow: hidden; }
+  .card-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    min-height: 46px;
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--hairline);
+    background: color-mix(in srgb, var(--sheet-2) 74%, transparent);
+  }
+  .card-head h3 { font-family: var(--font-display); font-size: var(--fs-17); font-weight: 600; color: var(--ink); margin-right: auto; }
+  .card-head .stat { color: var(--faint); font-size: var(--fs-11); }
+
+  /* 错词：整行是一张出处书签 */
+  .word-list { display: grid; }
+  .word-row {
+    grid-template-columns: 132px minmax(0, 1fr) auto;
+    column-gap: 12px;
+    min-height: 46px;
+    padding: 5px 16px;
+    cursor: pointer;
+  }
+  .word-row .word { min-width: 0; font-family: var(--font-book); font-size: var(--fs-17); color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .word-row .form { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--bad); font-size: var(--fs-12); }
+  .word-row .src { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: var(--fs-12); font-variant-numeric: tabular-nums; }
+  .word-row .src svg { width: 13px; height: 13px; }
+  .word-row .src i { width: 4px; height: 4px; border-radius: 50%; background: var(--hairline-2); }
+  .word-row:hover .src { color: var(--honey); }
+  .word-row:hover .word { color: var(--honey); }
+  .count-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 32px; height: 24px; padding: 0 7px; border: 1px solid var(--hairline); border-radius: var(--r-full); color: var(--ink-2); font-size: var(--fs-11); font-weight: 600; background: var(--sheet-2); }
+
+  /* 错句重练：可勾选的书签清单 */
+  .retry-list { display: grid; }
+  .retry-row { grid-template-columns: auto minmax(0, 1fr) auto; padding: 7px 16px; }
+  .retry-row .sentence { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-book); font-size: var(--fs-14); color: var(--ink); }
+  .retry-row .why { color: var(--bad); font-size: var(--fs-11); }
+  .check {
+    width: 22px;
+    height: 22px;
+    border: 1px solid var(--hairline-2);
+    border-radius: var(--r-1);
+    accent-color: var(--honey-2);
+  }
+  .empty-note { padding: 20px 16px; color: var(--muted); font-size: var(--fs-13); text-align: center; }
+  .card-foot { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 12px 16px 14px; border-top: 1px solid var(--hairline); flex-wrap: wrap; }
+
+  /* 数据卡与危险书签 */
+  .data-card { display: grid; gap: 0; }
+  .data-row { grid-template-columns: auto minmax(0, 1fr); gap: 10px; padding: 9px 16px; }
+  .data-row svg { width: 15px; height: 15px; color: var(--good); margin-top: 3px; }
+  .data-row .title { color: var(--ink-2); font-size: var(--fs-14); font-weight: 600; }
+  .data-row .desc { margin-top: 1px; color: var(--muted); font-size: var(--fs-12); line-height: 1.55; }
+  .danger-zone { margin: 12px 16px 16px; }
+  .confirm-note { display: none; margin-top: 7px; color: var(--bad); font-size: var(--fs-11); font-weight: 600; }
+  .confirm-note.show { display: block; }
+
+  @media (max-width: 1279px) {
+    .board { grid-template-columns: minmax(0, 1fr); }
+    .tier-row { grid-template-columns: minmax(0, 1fr); }
+    .word-row { grid-template-columns: minmax(0, 1fr) auto; }
+    .word-row .form { grid-column: 1 / -1; grid-row: 2; white-space: normal; }
+    .word-row .word { grid-row: 1; }
+    .word-row .src { grid-row: 1; }
+  }
+  @media (min-width: 1600px) {
+    .review-cols { max-width: 1600px; margin: 0 auto; }
+  }
+</style>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
+  <symbol id="i-bee" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="14" rx="5" ry="6"/><path d="M9.5 11h5M9 14.5h6M9.7 18h4.6"/><path d="M7.5 8.5C5.5 6 3 6.5 3.5 8.5S7 11 8 10"/><path d="M16.5 8.5c2-2.5 4.5-2 4 0s-3.5 2.5-4.5 1.5"/><path d="M12 8V5.5"/></g></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.1"/><path d="M12 2.9l1.1 2.5 2.7-.6 1 2.5 2.6 1-.6 2.7 2 1.7-2 1.7.6 2.7-2.6 1-1 2.5-2.7-.6L12 21.1l-1.1-2.5-2.7.6-1-2.5-2.6-1 .6-2.7-2-1.7 2-1.7-.6-2.7 2.6-1 1-2.5 2.7.6z"/></g></symbol>
+  <symbol id="i-arrow-r" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 12h15"/><path d="M13.5 6l6 6-6 6"/></g></symbol>
+  <symbol id="i-replay" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 5v5h5"/><path d="M4.6 13.5a8 8 0 101.2-6.4L3.5 10"/></g></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M7.5 11L12 15.5 16.5 11"/><path d="M4 20h16"/></g></symbol>
+  <symbol id="i-target" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r="1" fill="currentColor" stroke="none"/></g></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="5" y="10.5" width="14" height="10" rx="1.5"/><path d="M8 10.5V7.5a4 4 0 018 0v3"/></g></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M4.5 12.5l5 5L19.5 7" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4.5 6.5h15M9 6.5V4.8A1.3 1.3 0 0110.3 3.5h3.4A1.3 1.3 0 0115 4.8v1.7"/><path d="M6.5 6.5l.9 13a1.5 1.5 0 001.5 1.4h6.2a1.5 1.5 0 001.5-1.4l.9-13"/><path d="M10 10.5v6M14 10.5v6"/></g></symbol>
+  <symbol id="i-external" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13 6h5v5"/><path d="M18 6L8 16"/><path d="M18 13v5H6V6h5"/></g></symbol>
+</svg>
+
+<div class="app">
+  <header class="app-bar">
+    <a class="icon-btn" href="home.html" aria-label="返回素材库"><svg><use href="#i-back"/></svg></a>
+    <div class="brand"><span class="brand-mark"><svg><use href="#i-bee"/></svg></span><span class="brand-word">DictBee</span><span class="brand-sub">英语听写训练</span></div>
+    <div class="bar-crumb"><span>复盘</span><span class="sep">/</span><b>The quick brown fox</b></div>
+    <span class="grow"></span>
+    <div class="bar-progress" aria-label="完成进度"><span>完成</span><b>7</b><span>/ 8</span><span class="track"><i style="width:88%"></i></span></div>
+    <span class="chip chip-good"><svg><use href="#i-check"/></svg>一次过率 57%</span>
+    <a class="btn btn-primary btn-40" href="dictation.html"><svg><use href="#i-play"/></svg>继续听写 · 剩 1 句</a>
+    <div class="bar-actions"><button class="icon-btn" type="button" data-open-settings aria-label="设置"><svg><use href="#i-gear"/></svg></button></div>
+  </header>
+
+  <div class="page-viewport">
+    <main class="page review-page review-cols">
+      <section class="sheet score-card" aria-label="成绩分布">
+        <div class="score-head">
+          <div>
+            <h2>本课复盘</h2>
+            <p class="sub">最近练习 今天 16:34 · 总用时 08:12 · 7 / 8 句完成</p>
+          </div>
+          <div class="rate">一次过率<b>57%</b></div>
+        </div>
+        <div class="stack" role="img" aria-label="成绩分布：一次过 4，重写后过 2，未通过 1">
+          <i class="t1" style="width:57%"></i><i class="t2" style="width:29%"></i><i class="t3" style="width:14%"></i>
+        </div>
+        <div class="tier-row">
+          <div class="tier"><span class="name"><i style="background:var(--honey)"></i>一次过</span><span class="count"><b>4</b><small>57%</small></span></div>
+          <div class="tier"><span class="name"><i style="background:var(--ink-2)"></i>重写后过</span><span class="count"><b>2</b><small>29%</small></span></div>
+          <div class="tier"><span class="name"><i style="background:var(--bad)"></i>未通过</span><span class="count"><b>1</b><small>14%</small></span></div>
+        </div>
+        <p class="definition"><b>口径</b>　一次过 = 首次判分全对；重写后过 = 判分后有修改并通过；未通过 = 最近一次判分未通过。当场改对的词仍进入错词本。</p>
+      </section>
+
+      <div class="board">
+        <section class="sheet card" aria-label="错词本">
+          <div class="card-head"><h3>错词本</h3><span class="stat">按次数降序 · 9 词次</span></div>
+          <div class="word-list">
+            <a class="paper-row word-row" href="dictation.html" title="跳到出处句">
+              <span class="word">vexingly</span><span class="form">写成 vexing / 漏写 1 次</span><span class="src">×3 <i aria-hidden="true"></i>句 03 <svg><use href="#i-external"/></svg></span>
+            </a>
+            <a class="paper-row word-row" href="dictation.html" title="跳到出处句">
+              <span class="word">zebras</span><span class="form">写成 zebra's</span><span class="src">×2 <i aria-hidden="true"></i>句 03 <svg><use href="#i-external"/></svg></span>
+            </a>
+            <a class="paper-row word-row" href="dictation.html" title="跳到出处句">
+              <span class="word">quartz</span><span class="form">写成 quarts</span><span class="src">×2 <i aria-hidden="true"></i>句 04 <svg><use href="#i-external"/></svg></span>
+            </a>
+            <a class="paper-row word-row" href="dictation.html" title="跳到出处句">
+              <span class="word">jugs</span><span class="form">写成 jug / 漏写 1 次</span><span class="src">×1 <i aria-hidden="true"></i>句 02 <svg><use href="#i-external"/></svg></span>
+            </a>
+            <a class="paper-row word-row" href="dictation.html" title="跳到出处句">
+              <span class="word">sphinx</span><span class="form">写成 sphynx</span><span class="src">×1 <i aria-hidden="true"></i>句 04 <svg><use href="#i-external"/></svg></span>
+            </a>
+          </div>
+        </section>
+
+        <section class="sheet card" aria-label="错句重练与导出">
+          <div class="card-head"><h3>错句重练</h3><label class="mini-switch"><input type="checkbox" id="select-all" checked><i aria-hidden="true"></i><span>全选</span></label></div>
+          <div class="retry-list" id="retry-list">
+            <label class="paper-row retry-row"><input class="check" type="checkbox" checked><span class="sentence">How vexingly quick daft zebras jump over the old wall.</span><span class="why">未通过 · 错 2 词</span></label>
+            <label class="paper-row retry-row"><input class="check" type="checkbox" checked><span class="sentence">Bright vixens jump; dozy fowl quack.</span><span class="why">重写后过 · 错 1 词</span></label>
+            <label class="paper-row retry-row"><input class="check" type="checkbox" checked><span class="sentence">Quick zephyrs blow, vexing daft Jim.</span><span class="why">重写后过 · 错 1 词</span></label>
+          </div>
+          <div class="card-foot">
+            <button class="btn btn-ghost btn-40" type="button"><svg><use href="#i-download"/></svg>导出成绩 JSON</button>
+            <button class="btn btn-ghost btn-40" type="button"><svg><use href="#i-download"/></svg>导出错词 CSV</button>
+            <button class="btn btn-ghost btn-40" type="button" id="retry-btn"><svg><use href="#i-replay"/></svg>重练选中的 3 句</button>
+          </div>
+
+          <div class="rule"></div>
+          <section class="data-card" aria-label="数据与备份">
+            <div class="card-head"><h3>数据</h3><span class="stat">仅存本机 · 无后端</span></div>
+            <div class="paper-row data-row"><svg><use href="#i-lock"/></svg><div><div class="title">持久化存储已开启</div><div class="desc">IndexedDB 正常 · 已用 12.4 MB / 配额约 2.0 GB</div></div></div>
+            <div class="paper-row data-row"><svg><use href="#i-check"/></svg><div><div class="title">上次备份 昨天 21:10</div><div class="desc">课程、成绩与错词本一并保存为 JSON。</div></div></div>
+            <div class="card-foot"><button class="btn btn-ghost btn-40" type="button"><svg><use href="#i-download"/></svg>备份导出</button></div>
+
+            <div class="danger-zone">
+              <div class="danger-title"><svg><use href="#i-trash"/></svg>独立危险区 · 清除全部数据</div>
+              <p class="danger-copy">会删除全部课程、成绩、错词本与备份。此操作不进入撤销条。</p>
+              <button class="btn confirm-btn btn-40" id="clear-btn" type="button">清除全部数据</button>
+              <p class="confirm-note" id="clear-note">再点一次确认清除 · 5 秒内无操作会自动收回</p>
+            </div>
+          </section>
+        </section>
+      </div>
+    </main>
+  </div>
+</div>
+
+<script>
+  (function () {
+    var q = new URLSearchParams(location.search);
+    var t = q.get('theme');
+    if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
+    if (q.get('static') === '1') document.documentElement.setAttribute('data-static', '');
+    var boxes = Array.from(document.querySelectorAll('.retry-list .check'));
+    var all = document.getElementById('select-all');
+    var btn = document.getElementById('retry-btn');
+    function sync() {
+      var n = boxes.filter(function (b) { return b.checked; }).length;
+      btn.textContent = '';
+      var icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      icon.innerHTML = '<use href="#i-replay"></use>';
+      btn.appendChild(icon);
+      btn.appendChild(document.createTextNode(' 重练选中的 ' + n + ' 句'));
+      btn.disabled = n === 0;
+      all.checked = n === boxes.length;
+      all.indeterminate = n > 0 && n < boxes.length;
+    }
+    boxes.forEach(function (b) { b.addEventListener('change', sync); });
+    all.addEventListener('change', function () { boxes.forEach(function (b) { b.checked = all.checked; }); sync(); });
+    sync();
+
+    var clear = document.getElementById('clear-btn');
+    var note = document.getElementById('clear-note');
+    var timer = 0;
+    clear.addEventListener('click', function () {
+      var armed = clear.classList.contains('armed');
+      if (armed) {
+        clear.classList.remove('armed');
+        clear.textContent = '清除全部数据';
+        note.classList.remove('show');
+        clearTimeout(timer);
+        return;
+      }
+      clear.classList.add('armed');
+      clear.textContent = '确认清除全部数据';
+      note.classList.add('show');
+      clearTimeout(timer);
+      timer = setTimeout(function () {
+        clear.classList.remove('armed');
+        clear.textContent = '清除全部数据';
+        note.classList.remove('show');
+      }, 5000);
+    });
+  })();
+</script>
+</body>
+</html>

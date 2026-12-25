@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="zh-CN" data-state="idle">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>导入 · DictBee 方向 A</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<script>
+  (function () {
+    var p = new URLSearchParams(location.search);
+    var t = p.get('theme');
+    if (t !== 'light' && t !== 'dark') t = null;
+    document.documentElement.setAttribute('data-theme', t || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
+    var s = p.get('state');
+    if (['idle', 'ready', 'parsing', 'done', 'error', 'cli-off'].includes(s)) document.documentElement.setAttribute('data-state', s);
+    if (p.get('notice') === 'cancelled') document.documentElement.setAttribute('data-cancelled', 'true');
+  })();
+</script>
+<style>
+  .import-main {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(380px, 430px);
+    gap: 18px;
+    padding: 18px 24px 20px;
+    overflow: hidden;
+  }
+  .import-inner { max-width: 1640px; margin: 0 auto; width: 100%; display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; }
+  .stage {
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    background: transparent;
+  }
+  .media {
+    height: 36vh;
+    aspect-ratio: 2 / 1;
+    max-width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 14px 20px 12px;
+    font-size: var(--fs-13);
+  }
+  .media p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .media .pg-head { margin-bottom: 7px; }
+  .media .is-current { position: relative; padding-left: 10px; }
+  .media .is-current::before { content: ""; position: absolute; left: 0; top: 2px; bottom: 2px; width: 2px; border-radius: 2px; background: var(--honey); }
+
+  .pick-area { max-width: 520px; display: grid; justify-items: center; text-align: center; gap: 10px; }
+  .pick-area h1 { font-size: 28px; line-height: 1.15; letter-spacing: -0.03em; }
+  .pick-area p { color: var(--muted); font-size: var(--fs-13); max-width: 430px; }
+  .pick-actions { display: flex; align-items: center; justify-content: center; gap: 10px; margin-top: 4px; }
+
+  .player-controls {
+    width: fit-content; max-width: 100%; display: flex; align-items: center; justify-content: center; gap: 2px;
+    padding: 4px 6px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); box-shadow: var(--shadow-1);
+  }
+  .pc-btn { min-width: 36px; height: 36px; display: inline-flex; align-items: center; justify-content: center; gap: 5px; padding: 0 8px; border-radius: 8px; color: var(--muted); font-size: var(--fs-12); font-weight: 650; }
+  .pc-btn svg { width: 17px; height: 17px; }
+  .pc-btn:hover { background: var(--surface-2); color: var(--ink); }
+  .pc-btn.is-on { background: var(--ink); color: var(--primary-ink); }
+  .pc-play { width: 40px; }
+  .pc-div { width: 1px; height: 20px; background: var(--line); margin: 0 4px; }
+  .pc-label { font-size: 10px; color: var(--faint); white-space: nowrap; padding: 0 4px; }
+
+  .flow { min-width: 0; min-height: 0; overflow-y: auto; scrollbar-width: thin; }
+  .steps { display: flex; align-items: center; gap: 7px; margin-bottom: 12px; white-space: nowrap; }
+  .step { display: flex; align-items: center; gap: 7px; color: var(--faint); font-size: var(--fs-12); }
+  .step i { width: 22px; height: 22px; border: 1px solid var(--line); border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-style: normal; font-size: 11px; font-weight: 700; background: var(--surface); }
+  .step.done { color: var(--muted); }
+  .step.done i { background: var(--good-soft); color: var(--good); border-color: transparent; }
+  .step.now { color: var(--ink); font-weight: 650; }
+  .step.now i { background: var(--ink); color: var(--primary-ink); border-color: var(--ink); }
+  .steps .sep { width: 18px; height: 1px; background: var(--line-strong); flex: none; }
+  html[data-state="idle"] .s1 { color: var(--ink); font-weight: 650; } html[data-state="idle"] .s1 i { background: var(--ink); color: var(--primary-ink); border-color: var(--ink); }
+  html[data-state="ready"] .s1, html[data-state="error"] .s1, html[data-state="cli-off"] .s1 { color: var(--muted); } html[data-state="ready"] .s1 i, html[data-state="error"] .s1 i, html[data-state="cli-off"] .s1 i { background: var(--good-soft); color: var(--good); border-color: transparent; }
+  html[data-state="ready"] .s2, html[data-state="parsing"] .s2, html[data-state="error"] .s2, html[data-state="cli-off"] .s2 { color: var(--ink); font-weight: 650; } html[data-state="ready"] .s2 i, html[data-state="parsing"] .s2 i, html[data-state="error"] .s2 i, html[data-state="cli-off"] .s2 i { background: var(--ink); color: var(--primary-ink); border-color: var(--ink); }
+  html[data-state="done"] .s1, html[data-state="done"] .s2 { color: var(--muted); } html[data-state="done"] .s1 i, html[data-state="done"] .s2 i { background: var(--good-soft); color: var(--good); border-color: transparent; }
+  html[data-state="done"] .s3 { color: var(--ink); font-weight: 650; } html[data-state="done"] .s3 i { background: var(--ink); color: var(--primary-ink); border-color: var(--ink); }
+
+  .state-panel { display: none; flex-direction: column; gap: 14px; padding: 18px; }
+  html[data-state="ready"] .panel-ready, html[data-state="parsing"] .panel-parsing,
+  html[data-state="done"] .panel-done, html[data-state="error"] .panel-error, html[data-state="cli-off"] .panel-cli { display: flex; }
+  .panel-head { display: flex; align-items: center; gap: 8px; }
+  .panel-head h2 { font-size: var(--fs-17); letter-spacing: -0.01em; margin-right: auto; }
+  .panel-copy { color: var(--muted); font-size: var(--fs-13); line-height: 1.6; }
+  .panel-copy b { color: var(--ink); }
+  .summary { display: flex; flex-wrap: wrap; gap: 7px; }
+  .phase { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; align-items: center; gap: 8px; min-height: 40px; color: var(--faint); font-size: var(--fs-13); }
+  .phase b { color: var(--ink); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .phase i { width: 24px; height: 24px; border: 1px solid var(--line); border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-style: normal; font-size: 11px; color: var(--muted); background: var(--surface); }
+  .phase.done { color: var(--muted); } .phase.done i { background: var(--good-soft); border-color: transparent; color: var(--good); }
+  .phase.run { color: var(--ink); } .phase.run i { background: var(--ink); border-color: var(--ink); color: var(--primary-ink); }
+  .phase .pct { color: var(--honey); font-weight: 700; font-variant-numeric: tabular-nums; }
+  .progress { margin: 2px 0; }
+  .run-meta { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: var(--fs-12); }
+  .code-guide { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-2); color: var(--ink); font-family: var(--font-mono); font-size: 12px; }
+  .code-guide span { font-family: var(--font-sans); color: var(--muted); }
+  .state-actions { display: flex; align-items: center; gap: 10px; padding-top: 3px; border-top: 1px solid var(--line); }
+  .state-actions .btn:first-child { flex: 1; }
+  .notice { padding: 9px 12px; border-left: 3px solid var(--honey); background: var(--honey-soft); color: var(--honey); border-radius: 8px; font-size: var(--fs-12); font-weight: 650; }
+  .error-copy { padding: 10px 12px; border-left: 3px solid var(--bad); background: var(--bad-soft); color: var(--bad); font-size: var(--fs-13); line-height: 1.6; }
+  [data-cancelled="true"] .cancelled { display: inline-flex; }
+  .cancelled { display: none; }
+
+  @media (max-width: 1290px) {
+    .import-main { grid-template-columns: minmax(0, 1fr) minmax(340px, 370px); padding: 14px 16px 16px; gap: 12px; }
+    .steps { overflow-x: auto; scrollbar-width: none; }
+    .steps::-webkit-scrollbar { display: none; }
+  }
+</style>
+</head>
+<body>
+<svg aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden">
+  <symbol id="i-bee" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="14" rx="5" ry="6"/><path d="M9.5 11h5M9 14.5h6M9.7 18h4.6"/><path d="M7.5 8.5C5.5 6 3 6.5 3.5 8.5S7 11 8 10"/><path d="M16.5 8.5c2-2.5 4.5-2 4 0s-3.5 2.5-4.5 1.5"/><path d="M12 8V5.5"/></g></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8l1.2 2.6 2.8-.6 1 2.6 2.7 1-.6 2.8 2.1 1.8-2.1 1.8.6 2.8-2.7 1-1 2.6-2.8-.6L12 21.2l-1.2-2.6-2.8.6-1-2.6-2.7-1 .6-2.8L2.8 11l2.1-1.8-.6-2.8 2.7-1 1-2.6 2.8.6z"/></g></symbol>
+  <symbol id="i-film" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M7.5 4.5v15M16.5 4.5v15M3 9.5h4.5M3 14.5h4.5M16.5 9.5H21M16.5 14.5H21"/></g></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5l11 6.5-11 6.5z" fill="currentColor"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5.5h3v13H8zM13 5.5h3v13h-3z" fill="currentColor"/></symbol>
+  <symbol id="i-replay" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 5v5h5"/><path d="M4.6 13.5a8 8 0 101.2-6.4L3.5 10"/></g></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8.5 10.5V8a3.5 3.5 0 017 0v2.5"/><circle cx="12" cy="15.5" r="1.3" fill="currentColor" stroke="none"/></g></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M4.5 12.5l5 5L19.5 7" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M8.5 6.5h12M8.5 12h12M8.5 17.5h12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><circle cx="4.2" cy="6.5" r="1.1" fill="currentColor"/><circle cx="4.2" cy="12" r="1.1" fill="currentColor"/><circle cx="4.2" cy="17.5" r="1.1" fill="currentColor"/></symbol>
+</svg>
+
+<div class="app">
+  <header class="app-bar">
+    <a class="icon-btn" href="home.html" aria-label="返回素材库"><svg><use href="#i-back"/></svg></a>
+    <a class="brand" href="home.html"><svg class="bee"><use href="#i-bee"/></svg>DictBee<small>英语听写训练</small></a>
+    <div class="bar-crumb"><span>导入</span><span class="sep">/</span><b>新建课程</b></div>
+    <span class="bar-grow"></span>
+    <span class="chip"><svg class="chip-icon"><use href="#i-lock"/></svg>本地解析</span>
+    <button class="icon-btn" type="button" aria-label="设置"><svg><use href="#i-gear"/></svg></button>
+  </header>
+
+  <main class="import-main">
+    <section class="stage" aria-label="视频预览">
+      <div class="pick-area state-idle-only">
+        <svg style="width:30px;height:30px;color:var(--muted)"><use href="#i-film"/></svg>
+        <h1>选择一个视频或音频</h1>
+        <p>点击选择文件，或把文件拖到这里。解析会在本机完成，音频与文本不出设备。</p>
+        <div class="pick-actions">
+          <button class="btn btn-primary" type="button"><svg><use href="#i-film"/></svg>选择视频</button>
+          <span class="chip"><svg class="chip-icon"><use href="#i-lock"/></svg>mp4 · m4a · mp3 · wav</span>
+        </div>
+      </div>
+
+      <div class="media page-frame selected-media">
+        <div style="width:100%">
+          <div class="pg-head"><span>Unit 3 · p.14</span><span>VIDEO PREVIEW</span></div>
+          <p>The quick brown fox jumps over the lazy dog again.</p>
+          <p>Pack my box with five dozen liquor jugs.</p>
+          <p class="is-current">第 4 句 · How vexingly quick daft zebras jump!</p>
+          <p>The five boxing wizards jump quickly.</p>
+        </div>
+      </div>
+
+      <div class="player-controls selected-controls" role="group" aria-label="预览播放控制">
+        <span class="pc-label">预览</span>
+        <button class="pc-btn pc-play" type="button" aria-label="播放或暂停"><svg><use href="#i-play"/></svg></button>
+        <button class="pc-btn" type="button" aria-label="重播"><svg><use href="#i-replay"/></svg></button>
+        <span class="pc-div"></span>
+        <button class="pc-btn" type="button" aria-label="0.75 倍速"><b>0.75×</b></button>
+        <button class="pc-btn is-on" type="button" aria-label="1 倍速"><b>1×</b></button>
+        <button class="pc-btn" type="button" aria-label="1.25 倍速"><b>1.25×</b></button>
+      </div>
+    </section>
+
+    <section class="flow" aria-label="解析流程">
+      <div class="steps">
+        <div class="step s1"><i>1</i>选视频</div><span class="sep"></span>
+        <div class="step s2"><i>2</i>自动解析</div><span class="sep"></span>
+        <div class="step s3"><i>3</i>核对句单</div><span class="sep"></span>
+        <div class="step s4"><i>4</i>听写</div>
+      </div>
+
+      <article class="card state-panel panel-idle">
+        <div class="panel-head"><h2>新建课程</h2><span class="chip"><svg class="chip-icon"><use href="#i-lock"/></svg>本地解析</span></div>
+        <p class="panel-copy">支持 <b>mp4 / m4a / mp3 / wav</b>。mkv、mov、avi 可先无损转 mp4；解析以视频中的音轨为准。</p>
+        <div class="state-actions"><button class="btn btn-primary" type="button"><svg><use href="#i-film"/></svg>选择视频</button></div>
+      </article>
+
+      <article class="card state-panel panel-ready">
+        <div class="panel-head"><h2>已选视频 · 未开始解析</h2><span class="chip chip-good"><svg class="chip-icon"><use href="#i-check"/></svg>CLI 已连接</span></div>
+        <div class="summary">
+          <span class="chip"><svg class="chip-icon"><use href="#i-film"/></svg>daily-shadowing.mp4 · 48.2 MB</span>
+          <span class="chip">时长 06:12</span>
+          <span class="cancelled chip chip-honey"><svg class="chip-icon"><use href="#i-x"/></svg>解析已取消</span>
+        </div>
+        <p class="panel-copy">确认素材无误后开始解析。流程会自动转写、断句并对齐词级时间戳。</p>
+        <div class="state-actions"><button class="btn btn-primary" type="button"><svg><use href="#i-play"/></svg>开始解析</button><button class="btn btn-ghost" type="button">换一个视频</button></div>
+      </article>
+
+      <article class="card state-panel panel-parsing">
+        <div class="panel-head"><h2>正在解析</h2><span class="chip chip-accent">预计还需 48s</span></div>
+        <div>
+          <div class="phase done"><i><svg style="width:13px;height:13px"><use href="#i-check"/></svg></i><b>读取视频元信息与音轨</b><span></span></div>
+          <div class="phase done"><i><svg style="width:13px;height:13px"><use href="#i-check"/></svg></i><b>提取音频（16kHz mono）</b><span></span></div>
+          <div class="phase run"><i>3</i><b>faster-whisper 转写 + 断句</b><span class="pct">64%</span></div>
+          <div class="phase"><i>4</i><b>生成句单（词级时间戳对齐）</b><span></span></div>
+        </div>
+        <div class="progress is-honey"><i style="width:64%"></i></div>
+        <div class="run-meta"><span>总进度 64%</span><span>完成后自动跳到句单核对</span></div>
+        <div class="state-actions"><button class="btn btn-ghost" type="button">取消解析</button></div>
+      </article>
+
+      <article class="card state-panel panel-done">
+        <div class="panel-head"><h2>解析完成</h2><span class="chip chip-good"><svg class="chip-icon"><use href="#i-check"/></svg>词级时间戳</span></div>
+        <div class="summary">
+          <span class="chip"><b>12</b> 句</span><span class="chip">中位 8 词</span><span class="chip">最长 14 词</span><span class="chip">总时长 06:12</span><span class="chip">whisper 直出</span>
+        </div>
+        <p class="panel-copy">推荐先核对断句与专有名词；也可直接开始，句单随后仍能修改。</p>
+        <div class="state-actions">
+          <a class="btn btn-primary" href="sentences-edit.html">核对句单 · 推荐<svg><use href="#i-arrow"/></svg></a>
+          <a class="btn btn-ghost" href="dictation.html">直接听写</a>
+        </div>
+      </article>
+
+      <article class="card state-panel panel-error">
+        <div class="panel-head"><h2>解析没有完成</h2><span class="chip chip-bad"><svg class="chip-icon"><use href="#i-x"/></svg>音频解码失败</span></div>
+        <p class="error-copy">这段音轨在第 2 分钟附近无法读取。原视频仍保留，句单草稿没有变化；可以先重试，若仍失败再转成 mp4 后重选。</p>
+        <div class="state-actions"><button class="btn btn-primary" type="button"><svg><use href="#i-replay"/></svg>重试解析</button><button class="btn btn-ghost" type="button">换一个视频</button></div>
+      </article>
+
+      <article class="card state-panel panel-cli">
+        <div class="panel-head"><h2>CLI 未运行</h2><span class="chip chip-bad"><svg class="chip-icon"><use href="#i-x"/></svg>每 5 秒自动重试</span></div>
+        <p class="panel-copy">已选视频会在本机保留为草稿。在项目目录启动本机服务；连接恢复后这一行会变为已连接，然后自动开始解析。</p>
+        <div class="code-guide"><code>cd cli &amp;&amp; ./serve.sh</code><span>127.0.0.1:8765</span></div>
+        <div class="state-actions"><button class="btn btn-primary" type="button">重试连接</button></div>
+      </article>
+    </section>
+  </main>
+</div>
+
+<style>
+  /* 导入态素材可见性：idle 用引导，其余状态显示视频与控制条 */
+  html[data-state="idle"] .selected-media, html[data-state="idle"] .selected-controls { display: none; }
+  html:not([data-state="idle"]) .state-idle-only { display: none; }
+</style>
+</body>
+</html>

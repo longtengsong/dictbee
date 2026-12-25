@@ -1,0 +1,358 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="dsh-design" content="direction-b · paper/editorial · PC 1180-1920">
+<meta name="dsh-states" content="list:句列表, edit:展开编辑, split:拆句">
+<title>句单核对 · DictBee · 方向 B 纸页教材</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<style>
+  html, body { height: auto; }
+  .sentence-page { display: grid; gap: 11px; }
+
+  /* 时间轴：像页边索引，不是进度卡 */
+  .timeline {
+    display: grid;
+    gap: 7px;
+    padding: 11px 14px;
+    background: var(--sheet);
+    border: 1px solid var(--hairline);
+    box-shadow: var(--shadow-1);
+  }
+  .timeline-head { display: flex; justify-content: space-between; gap: 10px; color: var(--faint); font-size: var(--fs-11); letter-spacing: .05em; }
+  .tl-track { position: relative; display: flex; height: 34px; border: 1px solid var(--hairline-2); background: var(--paper); }
+  .tl-block {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 0;
+    overflow: hidden;
+    border-right: 1px solid var(--paper);
+    color: var(--paper);
+    font-family: var(--font-display);
+    font-size: var(--fs-11);
+    font-variant-numeric: tabular-nums;
+  }
+  .tl-block:nth-child(odd) { background: var(--ink-2); }
+  .tl-block:nth-child(even) { background: var(--muted); }
+  .tl-block.checked { background: var(--good); }
+  .tl-block.on { background: var(--honey); color: #FFFDF6; }
+  .tl-block span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tl-scale { display: flex; justify-content: space-between; color: var(--faint); font-size: var(--fs-10, 10px); font-variant-numeric: tabular-nums; }
+
+  /* 句单目录卡 */
+  .list-card { overflow: hidden; }
+  .list-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    min-height: 44px;
+    padding: 9px 16px;
+    border-bottom: 1px solid var(--hairline);
+    background: color-mix(in srgb, var(--sheet-2) 76%, transparent);
+  }
+  .list-head b { font-family: var(--font-display); font-size: var(--fs-17); font-weight: 600; color: var(--ink); }
+  .list-head .check-count { margin-left: auto; }
+  .audition-switches { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .check-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 26px;
+    padding: 0 9px;
+    border: 1px solid var(--hairline);
+    border-radius: var(--r-full);
+    color: var(--ink-2);
+    font-size: var(--fs-11);
+    font-weight: 600;
+    letter-spacing: .06em;
+    background: var(--sheet);
+  }
+  .check-pill svg { width: 12px; height: 12px; color: var(--good); }
+  .mini-switch {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 32px;
+    color: var(--muted);
+    font-size: var(--fs-12);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .mini-switch input { position: absolute; opacity: 0; width: 0; height: 0; }
+  .mini-switch i {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 16px;
+    border: 1px solid var(--hairline-2);
+    border-radius: var(--r-full);
+    background: var(--sheet-2);
+    transition: background .15s ease;
+  }
+  .mini-switch i::after { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--sheet); border: 1px solid var(--hairline-2); transition: transform .15s ease; }
+  .mini-switch input:checked + i { background: var(--ink); border-color: var(--ink); }
+  .mini-switch input:checked + i::after { transform: translateX(12px); border-color: transparent; }
+  .mini-switch input:focus-visible + i { outline: 2px solid var(--honey-2); outline-offset: 2px; }
+
+  .row {
+    display: grid;
+    grid-template-columns: 58px 104px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 8px;
+    padding: 3px 12px 3px 16px;
+    color: inherit;
+  }
+  .row .no { display: inline-flex; align-items: center; gap: 5px; color: var(--faint); font-family: var(--font-display); font-size: var(--fs-13); font-variant-numeric: tabular-nums; }
+  .row .no svg { width: 13px; height: 13px; color: var(--good); flex: none; }
+  .row .time { color: var(--muted); font-size: var(--fs-12); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .row .tx { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-book); font-size: var(--fs-15); color: var(--ink); }
+  .row .tools { display: flex; align-items: center; gap: 2px; flex: none; }
+  .row > .edit-panel, .row > .split-panel { grid-column: 1 / -1; }
+  .row:hover { background: var(--sheet-2); }
+  .row.on { background: var(--honey-wash); box-shadow: inset 2px 0 0 var(--honey-2); }
+  .row.on .no { color: var(--honey); }
+
+  /* 编辑面板：注文从行底展开，自动保存 */
+  .edit-panel {
+    display: none;
+    padding: 13px 16px 14px;
+    border-top: 1px solid var(--hairline);
+    background: var(--sheet);
+  }
+  .edit-grid { display: grid; gap: 10px; }
+  .field-label { display: block; margin-bottom: 4px; color: var(--faint); font-size: var(--fs-10, 10px); font-weight: 600; letter-spacing: .14em; }
+  .text-input {
+    width: 100%;
+    min-height: 40px;
+    padding: 0 12px;
+    border: 1px solid var(--hairline-2);
+    border-radius: var(--r-1);
+    background: var(--sheet);
+    color: var(--ink);
+    font: inherit;
+  }
+  .time-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .time-control { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+  .time-input {
+    width: 92px;
+    min-height: 32px;
+    padding: 0 8px;
+    border: 1px solid var(--hairline-2);
+    border-radius: var(--r-1);
+    background: var(--sheet);
+    color: var(--ink);
+    font-size: var(--fs-13);
+    font-variant-numeric: tabular-nums;
+  }
+  .edit-tools { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+  .edit-tools .grow { flex: 1; min-width: 0; }
+  .auto-save {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 32px;
+    color: var(--muted);
+    font-size: var(--fs-11);
+    letter-spacing: .04em;
+  }
+  .auto-save svg { width: 13px; height: 13px; color: var(--good); }
+
+  /* 拆句：点词选界 */
+  .split-panel { display: none; padding: 13px 16px 14px; border-top: 1px solid var(--hairline); background: var(--sheet); }
+  .split-words { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px; }
+  .split-word {
+    min-height: 32px;
+    padding: 0 9px;
+    border: 1px solid var(--hairline);
+    border-radius: var(--r-1);
+    color: var(--ink-2);
+    font-family: var(--font-book);
+    font-size: var(--fs-13);
+  }
+  .split-word:hover { background: var(--sheet-2); color: var(--ink); }
+  .split-word.on { border-color: var(--honey-2); background: var(--honey-wash); color: var(--honey); font-weight: 700; }
+  .split-preview { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; margin-top: 9px; color: var(--muted); font-size: var(--fs-12); }
+  .split-preview b { color: var(--ink); font-family: var(--font-book); }
+  .split-actions { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+  .split-actions .meter-note { flex: 1; min-width: 0; }
+
+  .confirm-bar {
+    position: sticky;
+    bottom: 0;
+    z-index: 5;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    min-height: 56px;
+    padding: 8px 16px;
+    border-top: 1px solid var(--hairline);
+    background: color-mix(in srgb, var(--sheet) 92%, transparent);
+    backdrop-filter: blur(8px);
+  }
+  .confirm-bar .note { min-width: 0; color: var(--muted); font-size: var(--fs-12); }
+  .confirm-bar .btn { margin-left: auto; flex: none; }
+
+  /* 状态控制 */
+  [data-state="edit"] #row-2 .edit-panel { display: grid; }
+  [data-state="split"] #row-3 .split-panel { display: grid; }
+  [data-state="split"] #row-3 { background: var(--honey-wash); box-shadow: inset 2px 0 0 var(--honey-2); }
+  [data-state="split"] .confirm-bar .btn-primary { display: none; }
+  [data-state="split"] .confirm-bar .split-lock { display: inline-flex; }
+  .split-lock { display: none; align-items: center; justify-content: center; margin-left: auto; }
+
+  @media (max-width: 1279px) {
+    .row { grid-template-columns: 48px 92px minmax(0, 1fr) auto; padding-right: 8px; }
+    .time-row { grid-template-columns: minmax(0, 1fr); }
+    .confirm-bar .btn { margin-left: 0; width: 100%; }
+    .split-lock { width: 100%; }
+    .split-lock .btn { width: 100%; }
+  }
+</style>
+</head>
+<body data-state="list">
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
+  <symbol id="i-bee" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="14" rx="5" ry="6"/><path d="M9.5 11h5M9 14.5h6M9.7 18h4.6"/><path d="M7.5 8.5C5.5 6 3 6.5 3.5 8.5S7 11 8 10"/><path d="M16.5 8.5c2-2.5 4.5-2 4 0s-3.5 2.5-4.5 1.5"/><path d="M12 8V5.5"/></g></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.1"/><path d="M12 2.9l1.1 2.5 2.7-.6 1 2.5 2.6 1-.6 2.7 2 1.7-2 1.7.6 2.7-2.6 1-1 2.5-2.7-.6L12 21.1l-1.1-2.5-2.7.6-1-2.5-2.6-1 .6-2.7-2-1.7 2-1.7-.6-2.7 2.6-1 1-2.5 2.7.6z"/></g></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M7.5 11L12 15.5 16.5 11"/><path d="M4 20h16"/></g></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 6.5h12M8 12h12M8 17.5h12"/><circle cx="4" cy="6.5" r="1" fill="currentColor" stroke="none"/><circle cx="4" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="4" cy="17.5" r="1" fill="currentColor" stroke="none"/></g></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z" fill="currentColor" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8.5 5.5v13M15.5 5.5v13" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></symbol>
+  <symbol id="i-replay" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 5v5h5"/><path d="M4.6 13.5a8 8 0 101.2-6.4L3.5 10"/></g></symbol>
+  <symbol id="i-pencil" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20l4-1 11-11a2.1 2.1 0 00-3-3L5 16z"/><path d="M13.5 6.5l3 3"/></g></symbol>
+  <symbol id="i-split" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v6M12 15v6"/><path d="M7 7H4v10h3"/><path d="M17 7h3v10h-3"/></g></symbol>
+  <symbol id="i-merge" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21V8"/><path d="M6 3h12"/><path d="M8 8l4-4 4 4"/></g></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M4.5 12.5l5 5L19.5 7" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-arrow-r" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 12h15"/><path d="M13.5 6l6 6-6 6"/></g></symbol>
+  <symbol id="i-arrow-l" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M19.5 12h-15"/><path d="M10.5 6l-6 6 6 6"/></g></symbol>
+  <symbol id="i-undo" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9h9a6 6 0 010 12H7"/><path d="M8 5L4 9l4 4"/></g></symbol>
+</svg>
+
+<div class="app">
+  <header class="app-bar">
+    <a class="icon-btn" href="home.html" aria-label="返回素材库"><svg><use href="#i-back"/></svg></a>
+    <div class="brand"><span class="brand-mark"><svg><use href="#i-bee"/></svg></span><span class="brand-word">DictBee</span><span class="brand-sub">英语听写训练</span></div>
+    <div class="bar-crumb"><span>课的准备</span><span class="sep">/</span><b>The quick brown fox</b></div>
+    <span class="grow"></span>
+    <div class="bar-progress" aria-label="核对进度"><span>已核</span><b>2</b><span>/ 6</span><span class="track"><i style="width:33%"></i></span></div>
+    <span class="chip chip-honey"><svg><use href="#i-list"/></svg>待核对</span>
+    <button class="chip chip-btn" type="button"><svg><use href="#i-download"/></svg>导出句单</button>
+    <div class="bar-actions"><button class="icon-btn" type="button" data-open-settings aria-label="设置"><svg><use href="#i-gear"/></svg></button></div>
+  </header>
+
+  <div class="page-viewport">
+    <main class="page sentence-page">
+      <section class="video-zone" aria-label="课程视频区">
+        <div class="video-stage sm"><div class="video-frame"><div class="video-still" aria-hidden="true"></div></div></div>
+        <div class="player-controls" aria-label="播放控制">
+          <button class="pc-btn" type="button"><svg><use href="#i-play"/></svg>播放</button>
+          <button class="pc-btn" type="button"><svg><use href="#i-replay"/></svg>重播</button>
+          <span class="pc-divider"></span><span class="pc-label">速度</span>
+          <span class="seg" role="group" aria-label="播放速度"><button type="button">0.75×</button><button type="button" class="on">1.0×</button><button type="button">1.25×</button></span>
+          <span class="pc-divider"></span><span class="pc-label">00:04.0 / 01:00.0</span>
+        </div>
+      </section>
+
+      <section class="timeline" aria-label="句块时间轴">
+        <div class="timeline-head"><span>句块分布 · 点击句块定位</span><span>全课 01:00</span></div>
+        <div class="tl-track">
+          <button class="tl-block checked" type="button" style="width:15%"><span>01</span></button>
+          <button class="tl-block checked" type="button" style="width:14%"><span>02</span></button>
+          <button class="tl-block on" type="button" style="width:22%"><span>03</span></button>
+          <button class="tl-block" type="button" style="width:19%"><span>04</span></button>
+          <button class="tl-block" type="button" style="width:17%"><span>05</span></button>
+          <button class="tl-block" type="button" style="width:13%"><span>06</span></button>
+        </div>
+        <div class="tl-scale"><span>0:00</span><span>0:30</span><span>1:00</span></div>
+      </section>
+
+      <section class="sheet list-card" aria-label="句单目录">
+        <div class="list-head">
+          <b>句单 · 6 句</b>
+          <span class="audition-switches">
+            <label class="mini-switch"><input type="checkbox" checked><i aria-hidden="true"></i><span>循环本段</span></label>
+            <label class="mini-switch"><input type="checkbox"><i aria-hidden="true"></i><span>带前后衔接</span></label>
+          </span>
+          <span class="check-count check-pill"><svg><use href="#i-check"/></svg>已核 2 / 6</span>
+        </div>
+
+        <div class="row paper-row" id="row-1">
+          <span class="no"><svg><use href="#i-check"/></svg>01</span><span class="time">0:00.0 – 0:08.0</span><span class="tx">The quick brown fox jumps over the lazy dog.</span>
+          <div class="tools"><button class="tool tool-icon" type="button" aria-label="试听第 1 句"><svg><use href="#i-play"/></svg></button><button class="tool tool-icon" type="button" aria-label="编辑第 1 句"><svg><use href="#i-pencil"/></svg></button><button class="tool tool-icon" type="button" aria-label="拆分第 1 句"><svg><use href="#i-split"/></svg></button><button class="tool tool-icon" type="button" disabled aria-label="第一句不能并句"><svg><use href="#i-merge"/></svg></button></div>
+        </div>
+
+        <div class="row paper-row" id="row-2">
+          <span class="no"><svg><use href="#i-check"/></svg>02</span><span class="time">0:08.0 – 0:16.0</span><span class="tx">Pack my box with five dozen liquor jugs.</span>
+          <div class="tools"><button class="tool tool-icon" type="button" aria-label="试听第 2 句"><svg><use href="#i-play"/></svg></button><button class="tool tool-icon" type="button" aria-label="编辑第 2 句"><svg><use href="#i-pencil"/></svg></button><button class="tool tool-icon" type="button" aria-label="拆分第 2 句"><svg><use href="#i-split"/></svg></button><button class="tool tool-icon" type="button" aria-label="并到上一句"><svg><use href="#i-merge"/></svg></button></div>
+          <div class="edit-panel">
+            <div class="edit-grid">
+              <div><label class="field-label" for="sent-text">文本 · 已自动保存</label><input id="sent-text" class="text-input" type="text" value="Pack my box with five dozen liquor jugs."></div>
+              <div class="time-row">
+                <div><label class="field-label" for="start-time">起点</label><div class="time-control"><button class="tool" type="button">−100ms</button><input id="start-time" class="time-input" value="0:08.0" inputmode="decimal"><button class="tool" type="button">＋100ms</button></div></div>
+                <div><label class="field-label" for="end-time">终点</label><div class="time-control"><button class="tool" type="button">−100ms</button><input id="end-time" class="time-input" value="0:16.0" inputmode="decimal"><button class="tool" type="button">＋100ms</button></div></div>
+              </div>
+              <div class="edit-tools">
+                <button class="tool" type="button"><svg><use href="#i-play"/></svg>试听 0:08.0 – 0:16.0</button>
+                <label class="mini-switch"><input type="checkbox" checked><i aria-hidden="true"></i><span>循环本段</span></label>
+                <label class="mini-switch"><input type="checkbox"><i aria-hidden="true"></i><span>带前后衔接</span></label>
+                <span class="grow"></span>
+                <button class="tool" type="button"><svg><use href="#i-arrow-l"/></svg>上一句</button>
+                <button class="tool" type="button">下一句<svg><use href="#i-arrow-r"/></svg></button>
+              </div>
+              <div class="auto-save"><svg><use href="#i-check"/></svg>改动即时保存 · 本次编辑可撤销</div>
+              <div class="edit-tools"><span class="grow"></span><button class="tool tool-danger" type="button"><svg><use href="#i-undo"/></svg>撤销本次改动</button></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="row paper-row" id="row-3">
+          <span class="no">03</span><span class="time">0:16.0 – 0:31.0</span><span class="tx">How vexingly quick daft zebras jump over the old wall.</span>
+          <div class="tools"><button class="tool tool-icon" type="button" aria-label="试听第 3 句"><svg><use href="#i-play"/></svg></button><button class="tool tool-icon" type="button" aria-label="编辑第 3 句"><svg><use href="#i-pencil"/></svg></button><button class="tool tool-icon" type="button" aria-label="拆分第 3 句"><svg><use href="#i-split"/></svg></button><button class="tool tool-icon" type="button" aria-label="并到上一句"><svg><use href="#i-merge"/></svg></button></div>
+          <div class="split-panel">
+            <label class="field-label">点词选拆分界 · 默认区间中点 0:23.5</label>
+            <div class="split-words">
+              <button class="split-word" type="button">How</button><button class="split-word" type="button">vexingly</button><button class="split-word" type="button">quick</button><button class="split-word" type="button">daft</button><button class="split-word on" type="button">zebras</button><button class="split-word" type="button">jump</button><button class="split-word" type="button">over</button><button class="split-word" type="button">the</button><button class="split-word" type="button">old</button><button class="split-word" type="button">wall.</button>
+            </div>
+            <div class="split-preview"><span>前半</span><b>How vexingly quick daft</b><span class="tab-num">0:16.0 – 0:23.5</span><span class="pc-divider"></span><span>后半</span><b>zebras jump over the old wall.</b><span class="tab-num">0:23.5 – 0:31.0</span></div>
+            <div class="split-actions">
+              <button class="tool" type="button">拆分点 −100ms</button><input class="time-input" value="0:23.5" aria-label="拆分点时间" inputmode="decimal"><button class="tool" type="button">拆分点 ＋100ms</button>
+              <button class="btn btn-primary btn-40" type="button"><svg><use href="#i-split"/></svg>确认拆分</button>
+              <button class="btn btn-ghost btn-40" type="button">取消</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="row paper-row"><span class="no">04</span><span class="time">0:31.0 – 0:40.0</span><span class="tx">Sphinx of black quartz, judge my vow.</span><div class="tools"><button class="tool tool-icon" type="button" aria-label="试听第 4 句"><svg><use href="#i-play"/></svg></button><button class="tool tool-icon" type="button" aria-label="编辑第 4 句"><svg><use href="#i-pencil"/></svg></button><button class="tool tool-icon" type="button" aria-label="拆分第 4 句"><svg><use href="#i-split"/></svg></button><button class="tool tool-icon" type="button" aria-label="并到上一句"><svg><use href="#i-merge"/></svg></button></div></div>
+        <div class="row paper-row"><span class="no">05</span><span class="time">0:40.0 – 0:50.0</span><span class="tx">Bright vixens jump; dozy fowl quack.</span><div class="tools"><button class="tool tool-icon" type="button" aria-label="试听第 5 句"><svg><use href="#i-play"/></svg></button><button class="tool tool-icon" type="button" aria-label="编辑第 5 句"><svg><use href="#i-pencil"/></svg></button><button class="tool tool-icon" type="button" aria-label="拆分第 5 句"><svg><use href="#i-split"/></svg></button><button class="tool tool-icon" type="button" aria-label="并到上一句"><svg><use href="#i-merge"/></svg></button></div></div>
+        <div class="row paper-row"><span class="no">06</span><span class="time">0:50.0 – 1:00.0</span><span class="tx">Quick zephyrs blow, vexing daft Jim.</span><div class="tools"><button class="tool tool-icon" type="button" aria-label="试听第 6 句"><svg><use href="#i-play"/></svg></button><button class="tool tool-icon" type="button" aria-label="编辑第 6 句"><svg><use href="#i-pencil"/></svg></button><button class="tool tool-icon" type="button" aria-label="拆分第 6 句"><svg><use href="#i-split"/></svg></button><button class="tool tool-icon" type="button" aria-label="并到上一句"><svg><use href="#i-merge"/></svg></button></div></div>
+
+        <div class="confirm-bar">
+          <span class="chip chip-honey"><span class="dot"></span>改动即存 · 重导入不覆盖已修正句</span>
+          <span class="note">建议逐句听边界；确认后开始听写。</span>
+          <button class="btn btn-primary btn-40" type="button"><svg><use href="#i-check"/></svg>确认句单 · 开始听写</button>
+          <div class="split-lock"><button class="btn btn-ghost btn-40" type="button" disabled>先确认拆分，再开始听写</button></div>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+
+<script>
+  (function () {
+    var q = new URLSearchParams(location.search);
+    var t = q.get('theme');
+    if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
+    if (q.get('static') === '1') document.documentElement.setAttribute('data-static', '');
+    var state = q.get('state');
+    if (state === 'edit' || state === 'split') document.body.setAttribute('data-state', state);
+  })();
+</script>
+</body>
+</html>

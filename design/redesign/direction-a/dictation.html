@@ -1,0 +1,786 @@
+<!doctype html>
+<html lang="zh-CN" data-state="typing">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>听写 · DictBee 方向 A</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<script>
+  (function () {
+    var p = new URLSearchParams(location.search);
+    var t = p.get('theme');
+    if (t !== 'light' && t !== 'dark') t = null;
+    document.documentElement.setAttribute('data-theme', t || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
+    var s = p.get('state');
+    if (s === 'typing' || s === 'checked') document.documentElement.setAttribute('data-state', s);
+  })();
+</script>
+<style>
+  /* ============ 听写页 · 方向 A ============ */
+  .dict-app { --bar-h: 56px; }
+  .dict-bar { gap: 10px; padding: 0 20px; }
+  .dict-bar .brand small { color: var(--muted); }
+  .dict-bar .bar-crumb { max-width: 260px; }
+  .dict-bar .bar-progress { width: clamp(90px, 14vw, 190px); }
+  .dict-bar .btn-ghost { min-height: var(--tap); padding: 0 14px; font-size: var(--fs-13); }
+
+  .dict-main {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(300px, 48vh) minmax(0, 1fr);
+    gap: 10px;
+    padding: 10px 20px 20px;
+    overflow: hidden;
+  }
+
+  /* ---- 视频区：透明容器 + 画面下方控制条 ---- */
+  .stage {
+    position: relative;
+    min-height: 0;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+  }
+  .player {
+    position: relative;
+    inset: auto;
+    width: 100%;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    background: transparent;
+    border: 0;
+    box-shadow: none;
+    border-radius: 0;
+    overflow: visible;
+  }
+  .player::before { display: none; }
+  .player.is-audio .page-mock { display: none; }
+  .player.is-audio { justify-content: flex-end; }
+  .page-mock {
+    position: relative;
+    left: auto;
+    top: auto;
+    transform: none;
+    flex: 0 1 auto;
+    height: 42vh;
+    max-height: calc(100% - 44px);
+    width: auto;
+    aspect-ratio: 2 / 1;
+    max-width: 100%;
+    padding: 14px 20px 12px;
+    font-size: var(--fs-13);
+    line-height: 1.55;
+    z-index: 1;
+    cursor: pointer;
+  }
+  .page-mock .pg-head { margin-bottom: 6px; }
+  .page-mock p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .page-mock .is-current {
+    position: relative;
+    padding-left: 10px;
+    color: var(--paper-ink);
+  }
+  .page-mock .is-current::before {
+    content: "";
+    position: absolute;
+    left: 0; top: 2px; bottom: 2px;
+    width: 2px;
+    border-radius: 2px;
+    background: var(--honey);
+  }
+  .page-mock .cur-mark {
+    font-family: var(--font-sans);
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    color: var(--honey);
+    margin-right: 6px;
+    vertical-align: 1px;
+  }
+
+  /* 控制条在视频下方，水平居中，不遮挡画面 */
+  .player-controls {
+    position: static;
+    width: fit-content;
+    max-width: 100%;
+    min-height: 0;
+    margin: 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    padding: 4px 6px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--surface);
+    box-shadow: var(--shadow-1);
+    color: var(--ink);
+  }
+  .pc-btn {
+    min-width: 36px;
+    height: 36px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    padding: 0 8px;
+    border-radius: 8px;
+    color: var(--muted);
+    font-size: var(--fs-12);
+    font-weight: 650;
+    white-space: nowrap;
+  }
+  .pc-btn svg { width: 17px; height: 17px; }
+  .pc-btn b { font-size: var(--fs-12); font-weight: 700; }
+  .pc-btn:hover { background: var(--surface-2); color: var(--ink); }
+  .pc-btn.is-on { background: var(--ink); color: var(--primary-ink); }
+  .pc-play { width: 40px; }
+  .pc-div { width: 1px; height: 20px; background: var(--line); margin: 0 4px; flex: none; }
+  .pc-label { font-size: 10px; color: var(--faint); white-space: nowrap; padding: 0 4px; }
+  .pc-seg {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 0;
+    border-radius: 8px;
+    background: transparent;
+  }
+  .pc-seg button {
+    min-width: 36px;
+    height: 36px;
+    border-radius: 8px;
+    color: var(--muted);
+    font-size: var(--fs-12);
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+  }
+  .pc-seg button:hover { background: var(--surface-2); color: var(--ink); }
+  .pc-seg button.on { background: var(--ink); color: var(--primary-ink); }
+  .pc-quiet { margin-left: 4px; color: var(--muted); }
+  .pc-quiet:hover { color: var(--ink); }
+
+  /* ---- 作答卡 ---- */
+  .input-card {
+    min-height: 0;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 11px 18px 10px;
+    overflow: hidden;
+  }
+  .status-strip {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 30px;
+    border-bottom: 1px solid var(--line);
+    padding-bottom: 7px;
+  }
+  .ss-left { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+  .ss-left b { font-size: var(--fs-15); font-weight: 700; }
+  .ss-left .slash { color: var(--faint); font-size: var(--fs-12); }
+  .ss-left .chip { min-height: 24px; padding: 0 8px; font-size: var(--fs-11); }
+  .ss-mid { flex: 1; text-align: center; font-size: var(--fs-11); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ss-h1 { color: var(--ink); font-weight: 650; }
+  .ss-right { display: flex; align-items: center; gap: 5px; }
+  .ss-right .chip { min-height: 24px; padding: 0 8px; font-size: var(--fs-11); }
+
+  .answer-body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    overflow: hidden;
+  }
+  .slots-wrap {
+    flex: 0 1 auto;
+    width: 100%;
+    min-height: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+  }
+  .slots {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: center;
+    gap: 22px 16px;
+    padding-top: 18px;
+    max-width: 100%;
+  }
+  .slot {
+    --n: 4;
+    position: relative;
+    display: inline-flex;
+    align-items: flex-end;
+    justify-content: center;
+    width: calc(max(var(--n) * 0.62em, 1.1em) + 14px);
+    min-height: 38px;
+    padding: 0 2px 7px;
+    border-bottom: 2px solid var(--line-strong);
+    font-family: var(--font-book);
+    font-size: 27px;
+    line-height: 1.15;
+    color: var(--ink);
+    text-align: center;
+    white-space: nowrap;
+  }
+  .slot .typing { color: var(--accent); }
+  .slot .caret {
+    display: inline-block;
+    width: 2px;
+    height: 0.95em;
+    margin-left: 1px;
+    background: var(--accent);
+    vertical-align: -0.12em;
+    animation: caret-blink 1.05s steps(1) infinite;
+  }
+  @keyframes caret-blink { 0%, 55% { opacity: 1; } 56%, 100% { opacity: 0; } }
+  .slot-cur { border-bottom-color: var(--accent); }
+  .slot-ok {
+    color: var(--good);
+    border-bottom-color: var(--good);
+    background: linear-gradient(180deg, transparent 55%, var(--good-soft) 55%);
+    border-radius: 5px 5px 2px 2px;
+  }
+  .slot-bad {
+    color: var(--bad);
+    border-bottom-color: var(--bad);
+    background: linear-gradient(180deg, transparent 55%, var(--bad-soft) 55%);
+    border-radius: 5px 5px 2px 2px;
+  }
+  .slot-bad s { text-decoration: line-through; text-decoration-thickness: 1.5px; }
+  .slot-miss {
+    color: var(--miss);
+    border-bottom-style: dashed;
+    border-bottom-color: var(--miss);
+    background: linear-gradient(180deg, transparent 55%, var(--miss-soft) 55%);
+    border-radius: 5px 5px 2px 2px;
+  }
+  .slot .mark {
+    position: absolute;
+    top: -19px;
+    left: 50%;
+    transform: translateX(-50%);
+    font-family: var(--font-sans);
+    font-size: var(--fs-11);
+    font-weight: 750;
+    line-height: 1;
+    white-space: nowrap;
+    letter-spacing: 0.01em;
+  }
+  .slot-bad .mark { color: var(--bad); }
+  .slot-miss .mark { color: var(--miss); }
+  .slot-cur .mark { color: var(--accent); }
+  .slot--w { border-bottom-color: var(--line); }
+  .slots.is-checked .slot { border-bottom-width: 2px; }
+  .slots.is-checked .slot { min-height: 44px; }
+  .slots.is-checked .slot-cur { border-bottom-color: var(--line-strong); }
+
+  .legend {
+    flex: none;
+    align-self: center;
+    justify-content: center;
+    width: fit-content;
+    max-width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    font-size: var(--fs-11);
+    color: var(--muted);
+    min-height: 20px;
+  }
+  .legend span { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+  .legend .dot { width: 12px; height: 3px; border-radius: 2px; }
+  .legend .legend-key { margin-left: auto; color: var(--faint); }
+  .legend .kbd { min-width: 22px; height: 20px; font-size: 10px; border-bottom-width: 1px; }
+
+  .shortcut-bar {
+    flex: none;
+    align-self: center;
+    justify-content: center;
+    width: fit-content;
+    max-width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    flex-wrap: wrap;
+    min-height: 28px;
+    padding: 4px 10px;
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    background: var(--surface-2);
+    font-size: var(--fs-11);
+    color: var(--muted);
+  }
+  .sc { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+  .sc b { color: var(--ink); font-weight: 650; }
+  .shortcut-bar .kbd { min-width: 24px; height: 21px; font-size: 10px; border-bottom-width: 1px; box-shadow: none; }
+
+  /* ---- 检查态：判定回显 + 可撤销 ---- */
+  .verdict-strip {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 36px;
+    padding: 0 10px;
+    border-radius: 9px;
+    background: var(--good-soft);
+    color: var(--good);
+    font-size: var(--fs-12);
+    border: 1px solid color-mix(in srgb, var(--good) 22%, transparent);
+  }
+  .verdict-strip .vmark {
+    width: 20px; height: 20px;
+    display: inline-flex; align-items: center; justify-content: center;
+    border-radius: 50%;
+    background: var(--good);
+    color: #FFFDF8;
+    font-size: 12px;
+    font-weight: 800;
+    flex: none;
+  }
+  .verdict-strip b { font-weight: 700; }
+  .verdict-strip .vmeta { color: var(--muted); }
+  .verdict-strip .undo-link {
+    margin-left: auto;
+    min-height: var(--tap);
+    padding: 0 8px;
+    border-radius: 6px;
+    color: var(--good);
+    font-size: var(--fs-11);
+    font-weight: 700;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+  .verdict-strip .undo-link:hover { background: color-mix(in srgb, var(--good) 10%, transparent); }
+
+  /* ---- 状态切换：整句打字 → 一次性检查 ---- */
+  .checked-only { display: none; }
+  [data-state="checked"] .checked-only { display: flex; }
+  [data-state="checked"] .typing-only { display: none; }
+  [data-state="checked"] .slots-typing { display: none; }
+  [data-state="typing"] .slots-checked { display: none; }
+
+  /* 打字态：已填词保持中性，只在检查态一次性出现对错色 */
+  .slot-filled { color: var(--ink); border-bottom-color: var(--line-strong); }
+  .slot-skip {
+    color: var(--faint);
+    border-bottom-style: dashed;
+    border-bottom-color: var(--line-strong);
+  }
+  .slot-skip .mark { color: var(--faint); }
+
+  /* ---- 检查态图例与卡内快捷键提示 ---- */
+  .legend.checked-only,
+  .shortcut-bar.checked-only { display: none; }
+  [data-state="checked"] .legend.checked-only,
+  [data-state="checked"] .shortcut-bar.checked-only { display: flex; }
+
+  .mask-layer {
+    position: fixed;
+    inset: 0;
+    z-index: 70;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 28px;
+    background: color-mix(in srgb, var(--scrim) 68%, transparent);
+    backdrop-filter: blur(10px);
+  }
+  .mask-layer.is-open { display: flex; }
+  .mask-dialog {
+    width: min(880px, 100%);
+    height: min(672px, 100%);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    border-radius: var(--r-xl);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    box-shadow: var(--shadow-3);
+  }
+  .mask-head {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 58px;
+    padding: 9px 12px 9px 20px;
+    border-bottom: 1px solid var(--line);
+  }
+  .mask-head svg { width: 19px; height: 19px; color: var(--honey); flex: none; }
+  .mask-title {
+    min-width: 0;
+    overflow: hidden;
+    font-size: var(--fs-17);
+    font-weight: 650;
+    letter-spacing: -0.01em;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .mask-title span { color: var(--faint); font-weight: 500; }
+  .mask-body {
+    flex: 1;
+    min-height: 0;
+    padding: 18px;
+    display: flex;
+    min-width: 0;
+  }
+  .mask-stage {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    border-radius: 0;
+    overflow: visible;
+    background: transparent;
+    border: 0;
+    box-shadow: none;
+  }
+  .mask-stage::before { display: none; }
+  .mask-frame {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -58%);
+    height: min(70%, 292px);
+    width: auto;
+    aspect-ratio: 2 / 1;
+    max-width: min(600px, 100%);
+    padding: 13px 18px 11px;
+    font-size: 13px;
+    z-index: 1;
+  }
+  .mask-frame p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mask-rect {
+    position: absolute;
+    left: 15%;
+    top: 61%;
+    width: 70%;
+    height: 24%;
+    z-index: 3;
+    border: 1.5px dashed var(--honey);
+    background: rgba(19, 18, 15, 0.62);
+  }
+  .mask-rect i {
+    position: absolute;
+    width: 22px;
+    height: 22px;
+    margin: -11px;
+    border-radius: 50%;
+    background: #FFFDF8;
+    border: 2px solid var(--honey);
+    box-shadow: 0 2px 7px rgba(0, 0, 0, 0.28);
+  }
+  .mask-rect i:nth-child(1) { left: -11px; top: -11px; }
+  .mask-rect i:nth-child(2) { right: -11px; top: -11px; }
+  .mask-rect i:nth-child(3) { left: -11px; bottom: -11px; }
+  .mask-rect i:nth-child(4) { right: -11px; bottom: -11px; }
+  .mask-hint {
+    position: absolute;
+    left: 12px;
+    right: 12px;
+    bottom: 0;
+    z-index: 4;
+    min-height: 30px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 4px 8px;
+    border-radius: 8px;
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    font-size: var(--fs-11);
+    font-weight: 600;
+    text-align: center;
+    backdrop-filter: none;
+  }
+  .mask-hint svg { width: 15px; height: 15px; flex: none; color: var(--honey); }
+  .mask-actions {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    min-height: 68px;
+    padding: 11px 20px;
+    border-top: 1px solid var(--line);
+    background: var(--surface);
+  }
+  .mask-actions .btn { min-width: 104px; }
+  .mask-actions .btn-clear { margin-right: auto; }
+  .mask-actions .btn:disabled { opacity: 0.42; transform: none; cursor: not-allowed; }
+  .mask-toast {
+    position: fixed;
+    left: 50%;
+    top: calc(var(--bar-h) + 14px);
+    z-index: 90;
+    transform: translateX(-50%) translateY(-8px);
+    max-width: calc(100% - 32px);
+    opacity: 0;
+    visibility: hidden;
+    transition: opacity 0.18s, transform 0.18s, visibility 0.18s;
+  }
+  .mask-toast.is-show { opacity: 1; visibility: visible; transform: translateX(-50%) translateY(0); }
+
+  /* ============ 响应式：仅 PC 三档 ============ */
+  @media (min-width: 1300px) {
+    .dict-main { padding: 14px 28px 20px; gap: 12px; grid-template-rows: minmax(320px, 48vh) minmax(0, 1fr); }
+    .input-card { padding: 12px 24px 11px; }
+    .page-mock { height: 42vh; max-height: calc(100% - 44px); font-size: var(--fs-15); }
+    .slot { font-size: 29px; }
+  }
+
+  /* 1920 大屏：内容区限宽约 1680，居中不无限拉伸 */
+  @media (min-width: 1600px) {
+    .dict-main {
+      width: 100%;
+      max-width: 1680px;
+      margin: 0 auto;
+      padding: 16px 28px 24px;
+      gap: 14px;
+    }
+    .page-mock { height: 42vh; max-height: calc(100% - 44px); font-size: var(--fs-17); }
+    .slot { font-size: 32px; }
+    .input-card { padding: 14px 28px 12px; }
+  }
+</style>
+</head>
+<body>
+<svg aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden">
+  <symbol id="i-bee" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="14" rx="5" ry="6"/><path d="M9.5 11h5M9 14.5h6M9.7 18h4.6"/><path d="M7.5 8.5C5.5 6 3 6.5 3.5 8.5S7 11 8 10"/><path d="M16.5 8.5c2-2.5 4.5-2 4 0s-3.5 2.5-4.5 1.5"/><path d="M12 8V5.5"/></g></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8l1.2 2.6 2.8-.6 1 2.6 2.7 1-.6 2.8 2.1 1.8-2.1 1.8.6 2.8-2.7 1-1 2.6-2.8-.6L12 21.2l-1.2-2.6-2.8.6-1-2.6-2.7-1 .6-2.8L2.8 11l2.1-1.8-.6-2.8 2.7-1 1-2.6 2.8.6z"/></g></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z" fill="currentColor" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8.5 5.5v13M15.5 5.5v13" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></symbol>
+  <symbol id="i-replay" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 5v5h5"/><path d="M4.6 13.5a8 8 0 101.2-6.4L3.5 10"/></g></symbol>
+  <symbol id="i-loop" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3.5l3 3-3 3"/><path d="M20 6.5H8A4.5 4.5 0 003.5 11v1"/><path d="M7 20.5l-3-3 3-3"/><path d="M4 17.5h12a4.5 4.5 0 004.5-4.5v-1"/></g></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 12S6 5.8 12 5.8 21.5 12 21.5 12 18 18.2 12 18.2 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/></g></symbol>
+  <symbol id="i-eye-off" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4l16 16"/><path d="M9.9 5.2A9.5 9.5 0 0112 5c6 0 9.5 7 9.5 7a17.6 17.6 0 01-3.2 3.9M6.1 7.3A16.9 16.9 0 002.5 12S6 19 12 19c1.6 0 3-.4 4.2-1.1"/><path d="M9.6 9.8a3.2 3.2 0 004.5 4.5"/></g></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M4.5 12.5l5 5L19.5 7" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M8.5 6.5h12M8.5 12h12M8.5 17.5h12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><circle cx="4.2" cy="6.5" r="1.1" fill="currentColor"/><circle cx="4.2" cy="12" r="1.1" fill="currentColor"/><circle cx="4.2" cy="17.5" r="1.1" fill="currentColor"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-fwd" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8.5 10.5V8a3.5 3.5 0 017 0v2.5"/><circle cx="12" cy="15.5" r="1.3" fill="currentColor" stroke="none"/></g></symbol>
+  <symbol id="i-help" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M9.6 9.2a2.5 2.5 0 114.1 1.9c-.9.8-1.7 1.2-1.7 2.4"/><circle cx="12" cy="16.8" r="1" fill="currentColor" stroke="none"/></g></symbol>
+</svg>
+
+<div class="app dict-app">
+  <header class="app-bar dict-bar">
+    <a class="icon-btn" href="home.html" aria-label="返回素材库"><svg><use href="#i-back"/></svg></a>
+    <a class="brand" href="home.html"><svg class="bee"><use href="#i-bee"/></svg>DictBee<small>英语听写训练</small></a>
+    <div class="bar-crumb"><span>听写</span><span class="sep">/</span><b>M1 · The quick brown fox…</b></div>
+    <span class="bar-grow"></span>
+    <div class="bar-progress" role="progressbar" aria-label="课程进度"><i style="width:33%"></i></div>
+    <span class="chip">句 4/12</span>
+    <span class="chip chip-once"><svg class="chip-icon"><use href="#i-check"/></svg>一次过 2</span>
+    <a class="btn btn-sm btn-ghost" href="review.html">结束并复盘</a>
+    <button class="icon-btn" type="button" aria-label="设置"><svg><use href="#i-gear"/></svg></button>
+  </header>
+
+  <main class="dict-main">
+    <section class="stage">
+      <div class="player">
+        <div class="page-mock page-frame" id="videoSurface" role="button" tabindex="0" aria-label="视频画面，点击播放或暂停">
+          <div class="pg-head"><span>Unit 3 · p.14</span><span>PRESENT PERFECT</span></div>
+          <p>I have just cleaned my room.</p>
+          <p>They have lived here for ten years.</p>
+          <p class="is-current"><span class="cur-mark">第 4 句</span>The quick brown fox jumps over the lazy dog again.</p>
+          <p>Have you ever been to Japan?</p>
+        </div>
+
+        <div class="player-controls" role="group" aria-label="播放控制">
+          <span class="pc-label">播放/暂停 · 重播</span>
+          <button class="pc-btn pc-play" id="playToggle" type="button" aria-label="播放/暂停"><svg><use id="playIcon" href="#i-pause"/></svg></button>
+          <button class="pc-btn" type="button" aria-label="重播本句"><svg><use href="#i-replay"/></svg><span>重播</span></button>
+          <span class="pc-div"></span>
+          <span class="pc-label">速度</span>
+          <button class="pc-btn" type="button" aria-label="0.75 倍速"><b>0.75×</b></button>
+          <button class="pc-btn is-on" type="button" aria-label="当前速度 1.0 倍"><b>1.0×</b></button>
+          <button class="pc-btn" type="button" aria-label="1.25 倍速"><b>1.25×</b></button>
+          <span class="pc-div"></span>
+          <span class="pc-label">循环</span>
+          <div class="pc-seg" role="group" aria-label="循环次数">
+            <button type="button">1</button><button type="button">2</button><button type="button" class="on">3</button><button type="button">5</button><button type="button">∞</button>
+          </div>
+          <span class="pc-div"></span>
+          <span class="pc-label">间停</span>
+          <button class="pc-btn" type="button" aria-label="循环间停 300 毫秒"><b>300</b><small>ms</small></button>
+          <button class="pc-btn is-on" type="button" aria-label="当前循环间停 600 毫秒"><b>600</b><small>ms</small></button>
+          <button class="pc-btn" type="button" aria-label="循环间停 1000 毫秒"><b>1000</b><small>ms</small></button>
+          <button class="pc-btn" type="button" aria-label="循环间停 1500 毫秒"><b>1500</b><small>ms</small></button>
+          <span class="pc-div"></span>
+          <button class="pc-btn pc-quiet" id="openMaskEditor" type="button" aria-haspopup="dialog" aria-label="设置遮挡区"><svg><use href="#i-eye-off"/></svg><span>设置遮挡区</span></button>
+        </div>
+      </div>
+    </section>
+
+    <section class="input-card card">
+      <div class="status-strip">
+        <div class="ss-left"><b>第 4 句</b><span class="slash">/ 12</span></div>
+        <div class="ss-mid"><span class="ss-h1">10 词 · 01:00</span> · 循环 3 次 · 间停 600ms · 1.0x</div>
+        <div class="ss-right"><span class="chip chip-once"><svg class="chip-icon"><use href="#i-check"/></svg>一次过 2</span></div>
+      </div>
+
+      <div class="verdict-strip checked-only">
+        <span class="vmark">✓</span>
+        <b>通过 · 8 对 · 1 错 · 1 漏</b>
+        <span class="vmeta">10 词 · 01:00 · 用时 24s</span>
+        <button class="undo-link" type="button">撤销判定</button>
+      </div>
+
+      <div class="answer-body">
+        <div class="slots-wrap">
+          <div class="slots slots-typing typing-only" aria-label="整句判分槽位">
+            <span class="slot slot-filled" style="--n:3">The</span>
+            <span class="slot slot-filled" style="--n:5">quick</span>
+            <span class="slot slot-filled" style="--n:5">brown</span>
+            <span class="slot slot-filled" style="--n:3">fox</span>
+            <span class="slot slot-cur" style="--n:5"><span class="typing">jum</span><span class="caret"></span><i class="mark">进行中</i></span>
+            <span class="slot slot--w" style="--n:4"></span>
+            <span class="slot slot--w" style="--n:3"></span>
+            <span class="slot slot--w" style="--n:4"></span>
+            <span class="slot slot-skip" style="--n:3"><i class="mark">跳过</i></span>
+            <span class="slot slot--w" style="--n:5"></span>
+          </div>
+          <div class="slots slots-checked is-checked checked-only" aria-label="检查回显">
+            <span class="slot slot-ok" style="--n:3">The</span>
+            <span class="slot slot-ok" style="--n:5">quick</span>
+            <span class="slot slot-ok" style="--n:5">brown</span>
+            <span class="slot slot-ok" style="--n:3">fox</span>
+            <span class="slot slot-bad" style="--n:5">jum<i class="mark">jumps</i></span>
+            <span class="slot slot-ok" style="--n:4">over</span>
+            <span class="slot slot-ok" style="--n:3">the</span>
+            <span class="slot slot-ok" style="--n:4">lazy</span>
+            <span class="slot slot-miss" style="--n:3"><i class="mark">漏</i></span>
+            <span class="slot slot-ok" style="--n:5">again</span>
+          </div>
+        </div>
+
+        <div class="legend checked-only">
+          <span><i class="dot dot-good"></i>对</span>
+          <span><i class="dot dot-bad"></i>错 · 点槽回改</span>
+          <span><i class="dot dot-honey"></i>漏</span>
+        </div>
+        <div class="shortcut-bar typing-only">
+          <span class="sc"><span class="kbd">空格</span> 交词前进</span>
+          <span class="sc"><span class="kbd">退格</span> 回上一词</span>
+          <span class="sc"><span class="kbd">回车</span> <b>判分</b>（填满自动判分）</span>
+        </div>
+        <div class="shortcut-bar checked-only">
+          <span class="sc"><span class="kbd">回车</span> 下一句</span>
+          <span class="sc"><span class="kbd">退格</span> <b>重写</b>（定位首个错词）</span>
+          <span class="sc">点错槽 回改</span>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+  <div class="mask-layer" id="maskLayer" aria-hidden="true">
+    <section class="mask-dialog" role="dialog" aria-modal="true" aria-labelledby="maskTitle">
+      <header class="mask-head">
+        <svg><use href="#i-eye-off"/></svg>
+        <h2 class="mask-title" id="maskTitle">设置遮挡区 · M1 <span>· The quick brown fox…</span></h2>
+      </header>
+      <div class="mask-body">
+        <div class="mask-stage">
+          <div class="mask-frame page-frame" aria-hidden="true">
+            <div class="pg-head"><span>Unit 3 · p.14</span><span>PRESENT PERFECT</span></div>
+            <p>The quick brown fox jumps over the lazy dog.</p>
+            <p>Pack my box with five dozen liquor jugs.</p>
+            <p>How vexingly quick daft zebras jump!</p>
+            <p>The five boxing wizards jump quickly.</p>
+          </div>
+          <div class="mask-rect" aria-hidden="true">
+            <i></i><i></i><i></i><i></i>
+          </div>
+          <div class="mask-hint"><svg><use href="#i-eye-off"/></svg>拖动框住字幕区 · 只遮字幕，画面可见</div>
+        </div>
+      </div>
+      <footer class="mask-actions">
+        <button class="btn btn-ghost btn-clear" id="maskClear" type="button" disabled>清除</button>
+        <button class="btn btn-ghost" id="maskCancel" type="button">取消</button>
+        <button class="btn btn-primary" id="maskSave" type="button">保存</button>
+      </footer>
+    </section>
+  </div>
+  <div class="toast mask-toast" id="maskToast" role="status" aria-live="polite">
+    <svg><use href="#i-check"/></svg>
+    <b>遮挡区已保存 · 听写时只遮字幕区</b>
+  </div>
+<script>
+  (function () {
+    var layer = document.getElementById('maskLayer');
+    var openButton = document.getElementById('openMaskEditor');
+    var save = document.getElementById('maskSave');
+    var cancel = document.getElementById('maskCancel');
+    var toast = document.getElementById('maskToast');
+    var videoSurface = document.getElementById('videoSurface');
+    var playToggle = document.getElementById('playToggle');
+    var playIcon = document.getElementById('playIcon');
+    var playing = true;
+    var timer;
+
+    function open() {
+      layer.classList.add('is-open');
+      layer.setAttribute('aria-hidden', 'false');
+      save.focus();
+    }
+    function close() {
+      layer.classList.remove('is-open');
+      layer.setAttribute('aria-hidden', 'true');
+    }
+    function showToast() {
+      toast.classList.add('is-show');
+      clearTimeout(timer);
+      timer = setTimeout(function () { toast.classList.remove('is-show'); }, 5000);
+    }
+    function togglePlay() {
+      playing = !playing;
+      playIcon.setAttribute('href', playing ? '#i-pause' : '#i-play');
+      playToggle.setAttribute('aria-label', playing ? '暂停' : '播放');
+    }
+
+    openButton.addEventListener('click', open);
+    playToggle.addEventListener('click', togglePlay);
+    videoSurface.addEventListener('click', togglePlay);
+    videoSurface.addEventListener('keydown', function (event) {
+      if (event.key === ' ' || event.key === 'Enter') {
+        event.preventDefault();
+        togglePlay();
+      }
+    });
+    save.addEventListener('click', function () { close(); showToast(); });
+    cancel.addEventListener('click', close);
+    layer.addEventListener('click', function (event) { if (event.target === layer) close(); });
+    document.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape' && layer.classList.contains('is-open')) close();
+    });
+    if (new URLSearchParams(location.search).get('mask') === '1') open();
+  })();
+</script>
+</body>
+</html>

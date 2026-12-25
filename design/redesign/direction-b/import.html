@@ -1,0 +1,364 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="dsh-design" content="direction-b · paper/editorial · PC 1180-1920">
+<meta name="dsh-states" content="idle:选择视频, ready:已选未开始, parsing:解析中, done:完成, error:解析失败, cli-off:CLI 未就绪">
+<title>导入 · DictBee · 方向 B 纸页教材</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<style>
+  html, body { height: auto; }
+  .import-page { display: grid; gap: 14px; }
+  .steps {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    overflow-x: auto;
+    padding-bottom: 2px;
+    scrollbar-width: none;
+  }
+  .steps::-webkit-scrollbar { display: none; }
+  .step {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-height: 32px;
+    color: var(--faint);
+    font-size: var(--fs-12);
+    font-weight: 600;
+    letter-spacing: .04em;
+    white-space: nowrap;
+  }
+  .step i {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    border: 1px solid var(--hairline-2);
+    border-radius: 50%;
+    background: var(--sheet);
+    font-family: var(--font-display);
+    font-style: normal;
+    font-size: var(--fs-11);
+  }
+  .step.done { color: var(--ink-2); }
+  .step.now, .step.run { color: var(--ink); }
+  .step.now i { border-color: var(--honey-2); background: var(--honey-wash); color: var(--honey); }
+  .step.done i { color: var(--good); }
+  .step-link { width: 16px; height: 1px; background: var(--hairline-2); flex: none; }
+
+  /* 空选区：透明书位，不套背景卡 */
+  .drop-zone {
+    height: 36vh;
+    min-height: 210px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: 1px dashed var(--hairline-2);
+    color: var(--muted);
+    text-align: center;
+    cursor: pointer;
+  }
+  .drop-zone:hover, .drop-zone:focus-visible { border-color: var(--honey-2); background: var(--honey-wash); color: var(--ink); }
+  .drop-copy { display: grid; gap: 8px; justify-items: center; max-width: min(480px, 90%); }
+  .drop-copy svg { width: 28px; height: 28px; color: var(--faint); }
+  .drop-copy h2 { font-family: var(--font-display); font-size: var(--fs-30); font-weight: 600; letter-spacing: -.02em; color: var(--ink); }
+  .drop-copy p { font-size: var(--fs-13); line-height: 1.75; }
+  .drop-copy .kbd { margin-top: 3px; }
+
+  /* 入库台：一侧书脊进度，另一侧状态摘要 */
+  .import-sheet {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(300px, 38%);
+    gap: 0;
+    overflow: hidden;
+  }
+  .work { min-width: 0; padding: 18px 22px 18px 20px; }
+  .work-head {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-height: 34px;
+    border-bottom: 1px solid var(--hairline);
+  }
+  .work-head h2 { font-family: var(--font-display); font-size: var(--fs-24); font-weight: 600; letter-spacing: -.01em; color: var(--ink); }
+  .work-head .grow { flex: 1; min-width: 0; }
+  .summary { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 14px; }
+  .phase-list { display: grid; gap: 9px; margin-top: 16px; }
+  .phase {
+    display: grid;
+    grid-template-columns: 22px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 9px;
+    min-height: 34px;
+    color: var(--faint);
+    font-size: var(--fs-13);
+  }
+  .phase i {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    border: 1px solid var(--hairline);
+    border-radius: 50%;
+    font-family: var(--font-display);
+    font-style: normal;
+    font-size: var(--fs-11);
+  }
+  .phase.run { color: var(--ink); }
+  .phase.run i { border-color: var(--honey-2); color: var(--honey); background: var(--honey-wash); }
+  .phase.done { color: var(--ink-2); }
+  .phase.done i { color: var(--good); border-color: color-mix(in srgb, var(--good) 42%, transparent); }
+  .phase .pct { font-variant-numeric: tabular-nums; color: var(--honey); font-weight: 600; }
+  .spine-progress {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 18px 22px;
+    border-left: 1px solid var(--hairline);
+    background: color-mix(in srgb, var(--paper) 48%, transparent);
+  }
+  .meter-label { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; color: var(--muted); font-size: var(--fs-12); }
+  .meter-value { font-family: var(--font-display); font-size: var(--fs-38); font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums; color: var(--ink); }
+  .book-meter { position: relative; height: 5px; background: var(--sheet-3); border: 1px solid var(--hairline); overflow: hidden; }
+  .book-meter i { position: absolute; inset: 0 auto 0 0; background: linear-gradient(90deg, var(--honey-2), var(--honey)); }
+  .meter-note { color: var(--muted); font-size: var(--fs-12); line-height: 1.7; }
+  .action-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 18px; }
+  .guide {
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+    padding: 12px 14px;
+    border-left: 2px solid var(--honey-2);
+    background: var(--honey-wash);
+    color: var(--ink-2);
+    font-size: var(--fs-13);
+    line-height: 1.75;
+  }
+  .guide svg { width: 16px; height: 16px; flex: none; margin-top: 3px; color: var(--honey); }
+  .guide code {
+    display: inline-block;
+    padding: 1px 5px;
+    border: 1px solid var(--hairline);
+    background: var(--sheet);
+    color: var(--ink);
+    font-size: var(--fs-12);
+  }
+  .guide-error { border-left-color: var(--bad); background: var(--bad-soft); }
+  .guide-error svg { color: var(--bad); }
+  .foot-link { margin-top: 14px; color: var(--muted); font-size: var(--fs-12); }
+  .foot-link a { color: var(--ink-2); text-decoration: underline; text-underline-offset: 3px; }
+  .foot-link a:hover { color: var(--ink); }
+
+  [data-state="idle"] .st-idle, [data-state="ready"] .st-ready, [data-state="parsing"] .st-parsing,
+  [data-state="done"] .st-done, [data-state="error"] .st-error, [data-state="cli-off"] .st-cli-off { display: grid; }
+  [data-state="idle"] .preview, [data-state="ready"] .st-idle, [data-state="parsing"] .st-idle,
+  [data-state="done"] .st-idle, [data-state="error"] .st-idle, [data-state="cli-off"] .st-idle,
+  [data-state="idle"] .st-ready, [data-state="idle"] .st-parsing, [data-state="idle"] .st-done,
+  [data-state="idle"] .st-error, [data-state="idle"] .st-cli-off,
+  [data-state="ready"] .st-parsing, [data-state="ready"] .st-done, [data-state="ready"] .st-error, [data-state="ready"] .st-cli-off,
+  [data-state="parsing"] .st-ready, [data-state="parsing"] .st-done, [data-state="parsing"] .st-error, [data-state="parsing"] .st-cli-off,
+  [data-state="done"] .st-ready, [data-state="done"] .st-parsing, [data-state="done"] .st-error, [data-state="done"] .st-cli-off,
+  [data-state="error"] .st-ready, [data-state="error"] .st-parsing, [data-state="error"] .st-done, [data-state="error"] .st-cli-off,
+  [data-state="cli-off"] .st-ready, [data-state="cli-off"] .st-parsing, [data-state="cli-off"] .st-done, [data-state="cli-off"] .st-error { display: none; }
+  [data-state="idle"] .player-controls { display: none; }
+
+  @media (max-width: 1279px) {
+    .import-sheet { grid-template-columns: minmax(0, 1fr); }
+    .spine-progress { border-left: 0; border-top: 1px solid var(--hairline); }
+  }
+</style>
+</head>
+<body data-state="idle">
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
+  <symbol id="i-bee" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="14" rx="5" ry="6"/><path d="M9.5 11h5M9 14.5h6M9.7 18h4.6"/><path d="M7.5 8.5C5.5 6 3 6.5 3.5 8.5S7 11 8 10"/><path d="M16.5 8.5c2-2.5 4.5-2 4 0s-3.5 2.5-4.5 1.5"/><path d="M12 8V5.5"/></g></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.1"/><path d="M12 2.9l1.1 2.5 2.7-.6 1 2.5 2.6 1-.6 2.7 2 1.7-2 1.7.6 2.7-2.6 1-1 2.5-2.7-.6L12 21.1l-1.1-2.5-2.7.6-1-2.5-2.6-1 .6-2.7-2-1.7 2-1.7-.6-2.7 2.6-1 1-2.5 2.7.6z"/></g></symbol>
+  <symbol id="i-film" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="1.5"/><path d="M7.5 5v14M16.5 5v14M3 9h4.5M3 15h4.5M16.5 9H21M16.5 15H21"/></g></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z" fill="currentColor" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8.5 5.5v13M15.5 5.5v13" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></symbol>
+  <symbol id="i-replay" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 5v5h5"/><path d="M4.6 13.5a8 8 0 101.2-6.4L3.5 10"/></g></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M4.5 12.5l5 5L19.5 7" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+  <symbol id="i-help" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><path d="M9.6 9.2a2.5 2.5 0 114.2 1.8c-.9.7-1.8 1.2-1.8 2.4"/><circle cx="12" cy="17" r=".9" fill="currentColor" stroke="none"/></g></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5.5l3.5 2"/></g></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 6.5h12M8 12h12M8 17.5h12"/><circle cx="4" cy="6.5" r="1" fill="currentColor" stroke="none"/><circle cx="4" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="4" cy="17.5" r="1" fill="currentColor" stroke="none"/></g></symbol>
+</svg>
+
+<div class="app">
+  <header class="app-bar">
+    <a class="icon-btn" href="home.html" aria-label="返回素材库"><svg><use href="#i-back"/></svg></a>
+    <div class="brand">
+      <span class="brand-mark"><svg><use href="#i-bee"/></svg></span>
+      <span class="brand-word">DictBee</span>
+      <span class="brand-sub">英语听写训练</span>
+    </div>
+    <div class="bar-crumb"><span>新建课程</span><span class="sep">/</span><b>藏书入库</b></div>
+    <span class="grow"></span>
+    <div class="bar-progress" aria-label="导入步骤"><span>流程</span><b>1</b><span>/ 4</span><span class="track"><i style="width:25%"></i></span></div>
+    <span class="chip chip-honey"><svg><use href="#i-film"/></svg>选视频</span>
+    <div class="bar-actions"><button class="icon-btn" type="button" data-open-settings aria-label="设置"><svg><use href="#i-gear"/></svg></button></div>
+  </header>
+
+  <div class="page-viewport">
+    <main class="page import-page">
+      <nav class="steps" aria-label="导入流程">
+        <div class="step done" data-step="1"><i>✓</i>选视频文件</div><span class="step-link"></span>
+        <div class="step now" data-step="2"><i>2</i>自动解析 · whisper 断句 + 文本直出</div><span class="step-link"></span>
+        <div class="step" data-step="3"><i>3</i>句单核对</div><span class="step-link"></span>
+        <div class="step" data-step="4"><i>4</i>听写</div>
+      </nav>
+
+      <section class="video-zone" aria-label="视频预览">
+        <a class="drop-zone st-idle" href="#" role="button" aria-label="选择视频或音频文件，也可拖入窗口">
+          <span class="drop-copy">
+            <svg><use href="#i-film"/></svg>
+            <h2>选择视频</h2>
+            <p>把 mp4 / m4a / mp3 / wav 拖进这张空书页，或点击从本机选择。</p>
+            <span class="kbd">点击选择 · 拖入亦可</span>
+          </span>
+        </a>
+        <div class="video-stage preview"><div class="video-frame"><div class="video-still" aria-hidden="true"></div></div></div>
+        <div class="player-controls" aria-label="预览控制">
+          <span class="pc-label">播放/暂停</span>
+          <button class="pc-btn" type="button"><svg><use href="#i-play"/></svg>播放</button>
+          <button class="pc-btn" type="button"><svg><use href="#i-replay"/></svg>重播</button>
+          <span class="pc-divider"></span><span class="pc-label">速度</span>
+          <span class="seg" role="group" aria-label="播放速度">
+            <button type="button">0.75×</button><button type="button" class="on">1.0×</button><button type="button">1.25×</button>
+          </span>
+          <span class="pc-divider"></span><span class="pc-label">时间</span><span class="pc-label" style="color:var(--ink-2)">00:00 / 01:00</span>
+        </div>
+      </section>
+
+      <section class="sheet import-sheet" aria-label="解析状态">
+        <div class="work">
+          <!-- idle -->
+          <div class="st-idle" style="gap:10px">
+            <div class="work-head"><h2>新建课程 · 先选视频</h2><span class="grow"></span><span class="chip">本地解析 · 音频与文本不出设备</span></div>
+            <p class="meter-note" style="margin-top:10px">选好文件会先存成本地草稿，再交给本机 CLI 转写并自动断句。mkv / mov / avi 可先无损转 mp4。</p>
+          </div>
+
+          <!-- ready -->
+          <div class="st-ready" style="gap:10px">
+            <div class="work-head"><h2>已选视频 · 未开始解析</h2><span class="grow"></span><span class="chip chip-good"><svg><use href="#i-check"/></svg>CLI 已连接 · small 模型 · :8765 就绪</span></div>
+            <div class="summary">
+              <span class="chip"><svg><use href="#i-film"/></svg>The quick brown fox.mp4</span>
+              <span class="chip">128.4 MB</span><span class="chip">01:00</span><span class="chip">草稿已建 · 素材库可见</span>
+            </div>
+            <p class="meter-note">选择后不会自动消耗转写时间；确认素材无误，再开始解析。</p>
+            <div class="action-row">
+              <button class="btn btn-primary btn-40" type="button"><svg><use href="#i-play"/></svg>开始解析</button>
+              <button class="btn btn-ghost btn-40" type="button"><svg><use href="#i-film"/></svg>重选视频</button>
+            </div>
+          </div>
+
+          <!-- parsing -->
+          <div class="st-parsing" style="gap:10px">
+            <div class="work-head"><h2>正在自动解析</h2><span class="grow"></span><span class="chip chip-honey"><span class="dot"></span>faster-whisper 断句 + 文本直出</span></div>
+            <div class="phase-list">
+              <div class="phase done"><i>✓</i><span>读取视频元信息与音轨</span><span></span></div>
+              <div class="phase done"><i>✓</i><span>提取音频 · 16kHz mono</span><span></span></div>
+              <div class="phase run"><i>▶</i><span>faster-whisper 转写 + 断句</span><span class="pct">64%</span></div>
+              <div class="phase"><i>4</i><span>生成句单 · 词级时间戳对齐</span><span></span></div>
+            </div>
+            <div class="action-row">
+              <button class="btn btn-ghost btn-40" type="button"><svg><use href="#i-x"/></svg>取消解析</button>
+              <span class="meter-note">期间可最小化；取消会立即回到已选草稿。</span>
+            </div>
+          </div>
+
+          <!-- done -->
+          <div class="st-done" style="gap:10px">
+            <div class="work-head"><h2>自动解析完成</h2><span class="grow"></span><span class="chip chip-good"><svg><use href="#i-check"/></svg>词级时间戳已对齐</span></div>
+            <div class="summary">
+              <span class="chip">6 句</span><span class="chip">中位句长 5 词 · 最长 9 词</span><span class="chip">总时长 01:00</span><span class="chip">答案来源 whisper 直出 · 逐句可修正</span>
+            </div>
+            <p class="meter-note">建议先核对句单的文本与句界；核对过的课在素材库不再显示待核对。</p>
+            <div class="action-row">
+              <a class="btn btn-primary btn-40" href="sentences-edit.html"><svg><use href="#i-list" /></svg>核对句单（推荐）</a>
+              <a class="btn btn-ghost btn-40" href="dictation.html"><svg><use href="#i-play"/></svg>直接听写</a>
+            </div>
+          </div>
+
+          <!-- error -->
+          <div class="st-error" style="gap:10px">
+            <div class="work-head"><h2>解析没有完成</h2><span class="grow"></span><span class="chip chip-bad"><svg><use href="#i-x"/></svg>转写中断</span></div>
+            <div class="guide guide-error" role="status">
+              <svg><use href="#i-help"/></svg>
+              <p><b>这段音频在第 38 秒附近读取失败。</b>原文件仍保留在草稿里；可以直接重试解析，不需要重新选择视频。若连续失败，可先转成 mp4 后再试。</p>
+            </div>
+            <div class="action-row">
+              <button class="btn btn-primary btn-40" type="button"><svg><use href="#i-replay"/></svg>重试解析</button>
+              <button class="btn btn-ghost btn-40" type="button"><svg><use href="#i-film"/></svg>重选视频</button>
+            </div>
+          </div>
+
+          <!-- cli-off -->
+          <div class="st-cli-off" style="gap:10px">
+            <div class="work-head"><h2>本机 CLI 未就绪</h2><span class="grow"></span><span class="chip chip-bad"><svg><use href="#i-x"/></svg>每 5 秒自动重试</span></div>
+            <div class="guide" role="status">
+              <svg><use href="#i-help"/></svg>
+              <p><b>需要在本机启动一次听写服务。</b>在 cli 目录执行 <code>cd cli && ./serve.sh</code>，端口为 127.0.0.1:8765。这里会自动重连；连接成功后，原按钮会变为可开始解析。</p>
+            </div>
+            <div class="action-row">
+              <button class="btn btn-primary btn-40" type="button" disabled aria-disabled="true"><svg><use href="#i-play"/></svg>开始解析</button>
+              <button class="btn btn-ghost btn-40" type="button"><svg><use href="#i-replay"/></svg>立即重连</button>
+            </div>
+            <p class="foot-link">无 CLI 环境的兜底：<a href="#">手动导入句单 JSON</a>，仍可完成本课。</p>
+          </div>
+        </div>
+
+        <aside class="spine-progress" aria-label="解析进度">
+          <div class="meter-label"><span class="eyebrow">PROGRESS</span><span data-status>解析中</span></div>
+          <div><div class="meter-value" data-meter>64%</div><div class="meter-note">已完成 4.2 秒 / 共 6.0 秒音频</div></div>
+          <div class="book-meter" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="64"><i style="width:64%"></i></div>
+          <div class="meter-note">转写在本机执行；原始音频与生成文本不会上传。</div>
+        </aside>
+      </section>
+    </main>
+  </div>
+</div>
+
+<script>
+  (function () {
+    var q = new URLSearchParams(location.search);
+    var t = q.get('theme');
+    if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
+    if (q.get('static') === '1') document.documentElement.setAttribute('data-static', '');
+    var state = q.get('state');
+    if (state && ['idle', 'ready', 'parsing', 'done', 'error', 'cli-off'].includes(state)) {
+      document.body.setAttribute('data-state', state);
+    }
+    var titles = { idle: '等待选择', ready: '未开始解析', parsing: '解析中', done: '解析完成', error: '解析失败', 'cli-off': 'CLI 未就绪' };
+    var meters = { idle: 0, ready: 0, parsing: 64, done: 100, error: 38, 'cli-off': 0 };
+    if (titles[state]) {
+      document.querySelector('[data-status]').textContent = titles[state];
+      var meter = document.querySelector('[data-meter]');
+      var bar = document.querySelector('.book-meter');
+      var value = String(meters[state] || 0);
+      meter.textContent = value + '%';
+      bar.setAttribute('aria-valuenow', value);
+      bar.querySelector('i').style.width = value + '%';
+      var chip = document.querySelector('.app-bar .chip');
+      var labels = {
+        idle: ['i-film', '选视频'], ready: ['i-film', '已选 · 未解析'], parsing: ['i-clock', '解析中 64%'],
+        done: ['i-check', '解析完成'], error: ['i-x', '解析失败'], 'cli-off': ['i-help', 'CLI 未就绪']
+      };
+      if (labels[state]) chip.innerHTML = '<svg><use href="#' + labels[state][0] + '"></use></svg>' + labels[state][1];
+      var stepNo = { idle: 1, ready: 2, parsing: 2, done: 3, error: 2, 'cli-off': 2 };
+      var barNo = document.querySelector('.bar-progress b');
+      var barTrack = document.querySelector('.bar-progress .track i');
+      barNo.textContent = String(stepNo[state]);
+      barTrack.style.width = (stepNo[state] * 25) + '%';
+    }
+  })();
+</script>
+</body>
+</html>

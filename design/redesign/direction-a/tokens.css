@@ -1,0 +1,234 @@
+/* ============================================================
+   DictBee · 方向 A「精修极简白」 · 设计 token
+   基调：暖纸白 + 墨黑 + 一个锋利的蜜蜂琥珀。
+   蓝只做链接 / 选中 / 进度；判定三色只做反馈；琥珀只做「一次过」与「看一眼」。
+   浅 / 深双通道：data-theme=light|dark 显式覆盖；无参数时跟随系统。
+   ============================================================ */
+
+:root {
+  color-scheme: light;
+
+  /* ---- 基底：暖纸白，不是冷灰白 ---- */
+  --bg: #F7F5F0;
+  --bg-deep: #F1EEE6;
+  --surface: #FFFFFF;
+  --surface-2: #F5F2EB;
+  --surface-3: #ECE8DE;
+
+  /* ---- 文字 ---- */
+  --ink: #1C1B18;
+  --ink-2: #3F3C34;
+  --muted: #6F6A5F;
+  --faint: #9B9588;
+
+  /* ---- 线 ---- */
+  --line: #E5E0D5;
+  --line-strong: #D5CFC2;
+
+  /* ---- 主按钮：墨黑 ---- */
+  --primary: #1C1B18;
+  --primary-ink: #FFFDF8;
+  --primary-hover: #2C2A25;
+
+  /* ---- 蓝：只给链接 / 选中 / 进度 ---- */
+  --accent: #2F5FE3;
+  --accent-ink: #2247B5;
+  --accent-soft: #EDF1FD;
+
+  /* ---- 判定三色 ---- */
+  --good: #1D6B3B;
+  --good-soft: #EAF4EC;
+  --bad: #B5372E;
+  --bad-soft: #FBECEA;
+  --miss: #96560F;
+  --miss-soft: #FBF0DD;
+
+  /* ---- 蜜蜂琥珀：唯一的锋利强调色 ---- */
+  --honey: #A66A0B;
+  --honey-soft: #FBF0D6;
+  --honey-line: #E7C276;
+
+  /* ---- 教材纸 ---- */
+  --paper: #FBF8F0;
+  --paper-2: #F5F0E4;
+  --paper-ink: #2B2820;
+  --paper-muted: #7A7466;
+  --paper-line: #E8E1D1;
+
+  /* ---- 视频区 ---- */
+  --scrim: #171613;
+  --scrim-2: #22201C;
+  --scrim-ink: #EFEAE0;
+  --scrim-muted: #B9B2A6;
+
+  /* ---- 阴影 ---- */
+  --shadow-1: 0 1px 2px rgba(28, 27, 24, 0.04), 0 2px 8px rgba(28, 27, 24, 0.03);
+  --shadow-2: 0 2px 6px rgba(28, 27, 24, 0.05), 0 14px 34px rgba(28, 27, 24, 0.07);
+  --shadow-3: 0 18px 50px rgba(28, 27, 24, 0.16);
+
+  /* ---- 字体：UI 用系统黑体，教材 / 听写文本用 Iowan 衬线 ---- */
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Helvetica Neue", Arial, sans-serif;
+  --font-book: "Iowan Old Style", "Palatino", "Charter", "Georgia", serif;
+  --font-mono: "SF Mono", "Menlo", monospace;
+
+  /* ---- 字号阶：一屏最多 4 档 ---- */
+  --fs-11: 11px;
+  --fs-12: 12px;
+  --fs-13: 13px;
+  --fs-15: 15px;
+  --fs-17: 17px;
+  --fs-20: 20px;
+  --fs-24: 24px;
+  --fs-28: 28px;
+  --fs-34: 34px;
+  --fs-44: 44px;
+
+  /* ---- 间距：4 / 8 基数 ---- */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 24px;
+  --sp-6: 32px;
+  --sp-7: 48px;
+  --sp-8: 64px;
+
+  /* ---- 圆角：小克制，大柔和 ---- */
+  --r-xs: 6px;
+  --r-s: 8px;
+  --r-m: 12px;
+  --r-l: 16px;
+  --r-xl: 22px;
+  --r-full: 999px;
+
+  /* ---- 布局 ---- */
+  --bar-h: 56px;
+  --tap: 44px;
+  --safe-b: 20px;
+}
+
+/* ---- 深色：暖近黑，纸面变深棕黑，不是纯黑 ---- */
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #12110F;
+  --bg-deep: #0D0C0B;
+  --surface: #1B1A17;
+  --surface-2: #24221E;
+  --surface-3: #2E2B26;
+  --ink: #F3EFE7;
+  --ink-2: #D8D2C7;
+  --muted: #A8A196;
+  --faint: #7C766A;
+  --line: #35322C;
+  --line-strong: #47433B;
+  --primary: #F3EFE7;
+  --primary-ink: #12110F;
+  --primary-hover: #FFFFFF;
+  --accent: #8FA9FF;
+  --accent-ink: #A9BEFF;
+  --accent-soft: #1D2740;
+  --good: #78C995;
+  --good-soft: #16301F;
+  --bad: #F08C85;
+  --bad-soft: #3B1B18;
+  --miss: #E2A85C;
+  --miss-soft: #352713;
+  --honey: #E6B25E;
+  --honey-soft: #332814;
+  --honey-line: #6B5127;
+  --paper: #1E1C18;
+  --paper-2: #26231E;
+  --paper-ink: #EDE7DA;
+  --paper-muted: #A8A196;
+  --paper-line: #3A362E;
+  --scrim: #0A0908;
+  --scrim-2: #151412;
+  --scrim-ink: #E8E2D7;
+  --scrim-muted: #A39C8F;
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4), 0 2px 8px rgba(0, 0, 0, 0.25);
+  --shadow-2: 0 2px 6px rgba(0, 0, 0, 0.35), 0 14px 34px rgba(0, 0, 0, 0.35);
+  --shadow-3: 0 18px 50px rgba(0, 0, 0, 0.5);
+}
+
+/* 系统深色通道：仅当页面没有显式 data-theme=light 时生效 */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]):not([data-theme="dark"]) {
+    color-scheme: dark;
+    --bg: #12110F;
+    --bg-deep: #0D0C0B;
+    --surface: #1B1A17;
+    --surface-2: #24221E;
+    --surface-3: #2E2B26;
+    --ink: #F3EFE7;
+    --ink-2: #D8D2C7;
+    --muted: #A8A196;
+    --faint: #7C766A;
+    --line: #35322C;
+    --line-strong: #47433B;
+    --primary: #F3EFE7;
+    --primary-ink: #12110F;
+    --primary-hover: #FFFFFF;
+    --accent: #8FA9FF;
+    --accent-ink: #A9BEFF;
+    --accent-soft: #1D2740;
+    --good: #78C995;
+    --good-soft: #16301F;
+    --bad: #F08C85;
+    --bad-soft: #3B1B18;
+    --miss: #E2A85C;
+    --miss-soft: #352713;
+    --honey: #E6B25E;
+    --honey-soft: #332814;
+    --honey-line: #6B5127;
+    --paper: #1E1C18;
+    --paper-2: #26231E;
+    --paper-ink: #EDE7DA;
+    --paper-muted: #A8A196;
+    --paper-line: #3A362E;
+    --scrim: #0A0908;
+    --scrim-2: #151412;
+    --scrim-ink: #E8E2D7;
+    --scrim-muted: #A39C8F;
+    --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4), 0 2px 8px rgba(0, 0, 0, 0.25);
+    --shadow-2: 0 2px 6px rgba(0, 0, 0, 0.35), 0 14px 34px rgba(0, 0, 0, 0.35);
+    --shadow-3: 0 18px 50px rgba(0, 0, 0, 0.5);
+  }
+}
+
+/* ---- 基础重置 ---- */
+*, *::before, *::after { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  font-family: var(--font-sans);
+  font-size: var(--fs-15);
+  line-height: 1.55;
+  color: var(--ink);
+  background: var(--bg);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+h1, h2, h3, h4, p, ul, ol, figure { margin: 0; }
+ul, ol { padding: 0; list-style: none; }
+a { color: inherit; text-decoration: none; }
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+img { max-width: 100%; display: block; }
+svg { display: block; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--r-xs); }
+::selection { background: var(--honey-soft); color: var(--ink); }
+
+/* 无障碍隐藏 */
+.sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+
+/* 减少动效：只保留状态切换，不做位移动画 */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

@@ -1,0 +1,782 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>方向 A · 精修极简白 · DictBee 界面与交互重设计</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<script>
+  (function () {
+    var p = new URLSearchParams(location.search);
+    var t = p.get('theme');
+    if (t !== 'light' && t !== 'dark') t = null;
+    document.documentElement.setAttribute('data-theme', t || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
+  })();
+</script>
+<style>
+  /* ============ 方向说明页 ============ */
+  .doc {
+    max-width: 1120px;
+    margin: 0 auto;
+    padding: 40px 24px 80px;
+  }
+  .doc-hero {
+    display: grid;
+    grid-template-columns: minmax(0, 1.25fr) minmax(280px, 0.75fr);
+    gap: 32px;
+    align-items: end;
+    padding: 8px 0 34px;
+    border-bottom: 1px solid var(--line);
+  }
+  .doc .eyebrow {
+    font-size: var(--fs-11);
+    font-weight: 750;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--honey);
+  }
+  .doc h1 {
+    margin: 10px 0 12px;
+    font-family: var(--font-book);
+    font-size: clamp(40px, 6vw, 60px);
+    line-height: 1.02;
+    font-weight: 500;
+    letter-spacing: -0.025em;
+  }
+  .doc .concept {
+    max-width: 62ch;
+    font-size: var(--fs-17);
+    line-height: 1.65;
+    color: var(--ink-2);
+  }
+  .doc .concept b { color: var(--ink); font-weight: 650; }
+  .doc-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 18px;
+  }
+  .stance {
+    padding: 18px 20px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-l);
+    background: linear-gradient(160deg, var(--surface) 0%, var(--surface-2) 100%);
+    box-shadow: var(--shadow-1);
+  }
+  .stance h2 {
+    font-size: var(--fs-12);
+    font-weight: 750;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--faint);
+    margin-bottom: 10px;
+  }
+  .stance ul { display: grid; gap: 9px; }
+  .stance li {
+    position: relative;
+    padding-left: 14px;
+    font-size: var(--fs-13);
+    line-height: 1.55;
+    color: var(--muted);
+  }
+  .stance li::before {
+    content: "";
+    position: absolute;
+    left: 0; top: 8px;
+    width: 5px; height: 5px;
+    border-radius: 50%;
+    background: var(--honey);
+  }
+  .stance li b { color: var(--ink); font-weight: 650; }
+
+  .doc-section { padding-top: 48px; }
+  .doc-section > h2 {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    font-size: var(--fs-28);
+    font-weight: 700;
+    letter-spacing: -0.02em;
+  }
+  .doc-section > h2 .num {
+    font-family: var(--font-book);
+    font-size: var(--fs-15);
+    font-weight: 500;
+    color: var(--honey);
+    letter-spacing: 0;
+  }
+  .doc-section > .lede {
+    max-width: 76ch;
+    margin-top: 8px;
+    font-size: var(--fs-15);
+    line-height: 1.7;
+    color: var(--muted);
+  }
+  .doc h3 {
+    margin: 28px 0 10px;
+    font-size: var(--fs-17);
+    font-weight: 650;
+    letter-spacing: -0.01em;
+  }
+  .doc p { max-width: 78ch; }
+
+  /* 为什么 */
+  .why-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 14px;
+    margin-top: 18px;
+  }
+  .why {
+    padding: 18px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-l);
+    background: var(--surface);
+  }
+  .why .k {
+    font-family: var(--font-book);
+    font-size: var(--fs-28);
+    line-height: 1;
+    color: var(--honey);
+  }
+  .why h4 { margin: 10px 0 5px; font-size: var(--fs-15); font-weight: 700; }
+  .why p { margin: 0; font-size: var(--fs-13); line-height: 1.6; color: var(--muted); }
+
+  /* 升级列表 */
+  .upgrades {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px 18px;
+    margin-top: 18px;
+    counter-reset: up;
+  }
+  .upgrade {
+    display: grid;
+    grid-template-columns: 28px 1fr;
+    gap: 10px;
+    padding: 13px 0;
+    border-top: 1px solid var(--line);
+    counter-increment: up;
+  }
+  .upgrade::before {
+    content: counter(up, decimal-leading-zero);
+    font-family: var(--font-book);
+    font-size: var(--fs-15);
+    color: var(--honey);
+    line-height: 1.4;
+  }
+  .upgrade b { display: block; font-size: var(--fs-14, 14px); font-weight: 700; margin-bottom: 2px; }
+  .upgrade span { display: block; font-size: var(--fs-12); line-height: 1.55; color: var(--muted); }
+
+  /* token */
+  .swatches {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 10px;
+    margin-top: 14px;
+  }
+  .swatch {
+    padding: 10px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-m);
+    background: var(--surface);
+  }
+  .swatch .chip-color {
+    height: 40px;
+    border-radius: 8px;
+    border: 1px solid var(--line);
+    margin-bottom: 8px;
+  }
+  .swatch b { display: block; font-size: var(--fs-12); font-weight: 700; }
+  .swatch span { display: block; font-size: 10px; color: var(--muted); font-variant-numeric: tabular-nums; line-height: 1.5; }
+  .token-note {
+    margin-top: 12px;
+    padding: 10px 12px;
+    border-left: 3px solid var(--honey);
+    background: var(--honey-soft);
+    color: var(--honey);
+    font-size: var(--fs-12);
+    line-height: 1.6;
+    border-radius: 0 8px 8px 0;
+  }
+  .type-grid {
+    display: grid;
+    grid-template-columns: 1.1fr 0.9fr;
+    gap: 14px;
+    margin-top: 14px;
+  }
+  .type-card {
+    padding: 18px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-l);
+    background: var(--surface);
+  }
+  .type-card .label { font-size: var(--fs-11); font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--faint); }
+  .type-card .serif { margin-top: 8px; font-family: var(--font-book); font-size: var(--fs-28); line-height: 1.25; }
+  .type-card .sans { margin-top: 8px; font-family: var(--font-sans); font-size: var(--fs-20); line-height: 1.35; }
+  .type-card p { margin: 10px 0 0; font-size: var(--fs-12); line-height: 1.6; color: var(--muted); }
+  .scale-table, .strategy-table, .compare-table {
+    width: 100%;
+    border-collapse: collapse;
+    margin-top: 12px;
+    font-size: var(--fs-13);
+  }
+  .scale-table th, .strategy-table th, .compare-table th {
+    text-align: left;
+    font-size: var(--fs-11);
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--faint);
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--line-strong);
+    white-space: nowrap;
+  }
+  .scale-table td, .strategy-table td, .compare-table td {
+    padding: 9px 10px;
+    border-bottom: 1px solid var(--line);
+    vertical-align: top;
+    color: var(--muted);
+  }
+  .scale-table td:first-child, .strategy-table td:first-child, .compare-table td:first-child { color: var(--ink); font-weight: 650; white-space: nowrap; }
+  .scale-table .demo { font-family: var(--font-book); color: var(--ink); }
+  .spacing-row { display: flex; align-items: flex-end; gap: 14px; flex-wrap: wrap; margin-top: 14px; }
+  .spacing-item { display: grid; gap: 5px; font-size: 10px; color: var(--muted); }
+  .spacing-item i { display: block; height: 10px; border-radius: 3px; background: var(--honey); opacity: 0.8; }
+  .radius-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 14px; }
+  .radius-chip {
+    display: inline-flex; align-items: center; justify-content: center;
+    min-width: 56px; height: 36px; padding: 0 10px;
+    border: 1px solid var(--line-strong); background: var(--surface-2);
+    font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums;
+  }
+
+  /* 交互约定 */
+  .checks {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px 22px;
+    margin-top: 14px;
+  }
+  .check-group { min-width: 0; }
+  .check-group h4 {
+    display: flex; align-items: center; gap: 7px;
+    margin: 0 0 7px;
+    font-size: var(--fs-13); font-weight: 750; color: var(--ink);
+  }
+  .check-group h4 .dot { width: 5px; height: 5px; background: var(--honey); }
+  .check {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 5px 0;
+    font-size: var(--fs-12);
+    line-height: 1.55;
+    color: var(--muted);
+    cursor: pointer;
+  }
+  .check .cb {
+    width: 16px; height: 16px;
+    margin: 1px 0 0;
+    border: 1px solid var(--honey);
+    border-radius: 4px;
+    background: var(--honey);
+    flex: none;
+    display: grid;
+    place-content: center;
+    position: relative;
+  }
+  .check .cb::after {
+    content: "";
+    width: 8px; height: 4px;
+    border-left: 2px solid #FFFDF8;
+    border-bottom: 2px solid #FFFDF8;
+    transform: rotate(-45deg) translate(0.5px, -0.5px);
+  }
+  .check b { color: var(--ink); font-weight: 650; }
+
+  /* 截图索引 */
+  .shots-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+    margin-top: 14px;
+  }
+  .shot {
+    margin: 0;
+    min-width: 0;
+  }
+  .shot img {
+    width: 100%;
+    height: auto;
+    display: block;
+    border: 1px solid var(--line);
+    border-radius: var(--r-m);
+    box-shadow: var(--shadow-1);
+    background: var(--surface);
+  }
+  .shot figcaption {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 6px;
+    font-size: var(--fs-11);
+    color: var(--muted);
+    line-height: 1.45;
+  }
+  .shot figcaption b { color: var(--ink); font-weight: 650; }
+  .shot figcaption a { margin-left: auto; color: var(--accent-ink); text-decoration: underline; text-underline-offset: 2px; white-space: nowrap; min-height: var(--tap); min-width: var(--tap); display: inline-flex; align-items: center; justify-content: flex-end; }
+  .shot.wide { grid-column: 1 / -1; }
+
+  /* 对照表 */
+  .compare-table td:nth-child(2) { color: var(--ink); }
+  .compare-table td:nth-child(3) { color: var(--faint); }
+
+  .file-list {
+    display: grid;
+    gap: 6px;
+    margin-top: 12px;
+    font-size: var(--fs-13);
+    color: var(--muted);
+  }
+  .file-list code {
+    display: inline-block;
+    padding: 1px 6px;
+    border: 1px solid var(--line);
+    border-radius: 5px;
+    background: var(--surface);
+    color: var(--ink);
+    font-family: var(--font-mono);
+    font-size: var(--fs-12);
+  }
+  .doc-footer {
+    margin-top: 56px;
+    padding-top: 18px;
+    border-top: 1px solid var(--line);
+    font-size: var(--fs-11);
+    color: var(--faint);
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .doc-footer b { color: var(--muted); font-weight: 600; }
+
+  @media (max-width: 900px) {
+    .doc { padding: 28px 16px 64px; }
+    .doc-hero { grid-template-columns: 1fr; gap: 20px; align-items: start; }
+    .why-grid { grid-template-columns: 1fr; }
+    .upgrades { grid-template-columns: 1fr; }
+    .swatches { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .type-grid { grid-template-columns: 1fr; }
+    .checks { grid-template-columns: 1fr; }
+    .shots-grid { grid-template-columns: 1fr; }
+    .strategy-table, .compare-table { table-layout: fixed; width: 100%; min-width: 0; }
+    .strategy-table th, .strategy-table td, .compare-table th, .compare-table td { white-space: normal; word-break: break-word; overflow-wrap: anywhere; }
+  }
+  @media (max-width: 520px) {
+    .doc h1 { font-size: 38px; }
+    .swatches { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .doc-section { padding-top: 38px; }
+  }
+</style>
+</head>
+<body>
+<main class="doc">
+  <header class="doc-hero">
+    <div>
+      <div class="eyebrow">DictBee · 界面与交互重设计</div>
+      <h1>方向 A · 精修极简白</h1>
+      <p class="concept">把「极简白」从一层漆，修成一套能长时间盯住的秩序：<b>暖纸底、墨色主操作、一个只在该出现时出现的琥珀</b>。不靠装饰抢注意力，靠字号、留白和一条琥珀线建立层级。</p>
+      <div class="doc-meta">
+        <span class="chip"><span class="dot dot-honey"></span>PC 1440×900 主设计视口</span>
+        <span class="chip">浅 / 深双通道</span>
+        <span class="chip">静态 HTML/CSS + 少量内联 JS</span>
+        <span class="chip">零外部资源</span>
+      </div>
+    </div>
+    <aside class="stance">
+      <h2>设计立场</h2>
+      <ul>
+        <li><b>低对比底色 + 高对比文字</b>：暖纸白降低眩光，墨色保证长时间阅读的清晰边缘。</li>
+        <li><b>一个强调色</b>：琥珀只给「一次过」，出现即意味着高影响时刻；蓝退到链接 / 选中 / 进度。</li>
+        <li><b>键盘驱动</b>：空格前进、退格回改、回车判分；检查判定可撤销。</li>
+        <li><b>没有多余按钮</b>：听写页无底部动作条；视频区是透明容器，画面下方一行居中控制条。</li>
+      </ul>
+    </aside>
+  </header>
+
+  <section class="doc-section">
+    <h2><span class="num">01</span>为什么适合长时间专注的听写训练</h2>
+    <p class="lede">听写是「播放视频 → 听一句 → 打几个词 → 立刻判定」的高频循环。界面要做的不是表达个性，而是让每一次循环都少一次寻找、少一次确认、少一次视觉疲劳。</p>
+    <div class="why-grid">
+      <div class="why">
+        <div class="k">01</div>
+        <h4>暖纸白，不刺眼</h4>
+        <p>页面底 #F7F5F0、卡片 #FFFFFF、墨 #1C1B18。比冷灰白更接近纸张，长时间盯屏幕时环境光更柔和；深色用暖近黑 #12110F，不是纯黑。</p>
+      </div>
+      <div class="why">
+        <div class="k">02</div>
+        <h4>一个锋利的琥珀</h4>
+        <p>琥珀 #A66A0B 只出现在「一次过」徽章、漏词虚线、以及「继续」主带的左侧细线。它不铺满界面，所以每次出现都值得停一下。</p>
+      </div>
+      <div class="why">
+        <div class="k">03</div>
+        <h4>留白有节奏</h4>
+        <p>素材库是「继续主带 → 课程卡 → 注脚」三段式；听写页是「透明视频区 → 作答区」两段式。不是均匀卡片网格，眼睛知道先看哪里。</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="doc-section">
+    <h2><span class="num">02</span>七个可指认的升级</h2>
+    <p class="lede">每一条都能在截图里指出来，也能在实现里落成具体的组件行为。</p>
+    <div class="upgrades">
+      <div class="upgrade"><div><b>「继续 · 第 N 句」主带</b><span>最近课程从卡片里提出来，成为首屏唯一的大按钮；一键直达，不用先找卡。主带左侧一条琥珀线，进度与上次练习时间同排。</span></div></div>
+      <div class="upgrade"><div><b>课程卡一卡一主操作</b><span>进行中=继续、待核对=核对句单、已完成=查看复盘、解析中=查看进度。删除降为卡底弱化图标，热区仍 44px。</span></div></div>
+      <div class="upgrade"><div><b>解析进度可见</b><span>转写 → 断句 → 对齐 三步 + 百分比 + 预计时间；解析中不再是一张静止的卡，失败态给「重试解析」。</span></div></div>
+      <div class="upgrade"><div><b>听写页一条状态栏</b><span>第 n/N 句 · 词数 / 时长 · 循环 / 间停 / 变速 · 一次过，一行看完；不再散落模式或提示计数。</span></div></div>
+      <div class="upgrade"><div><b>键盘驱动整句判分</b><span>空格交词前进、退格回上一词、回车整句判分；没有底部按钮，也没有模式切换。</span></div></div>
+      <div class="upgrade"><div><b>检查判定改可撤销</b><span>回车一次性出对绿 / 错红 / 漏黄；判定条上给「撤销判定」5 秒窗口。少一步、可反悔。</span></div></div>
+      <div class="upgrade"><div><b>打字态保持中性</b><span>已填词不即时红绿判定；当前槽高亮 + 光标，空词空格显示跳过虚线，检查态才统一回显。</span></div></div>
+    </div>
+  </section>
+
+  <section class="doc-section">
+    <h2><span class="num">03</span>设计 token</h2>
+    <p class="lede">一个主导基调 + 一个锋利强调色。蓝只做链接 / 选中 / 进度；判定三色只做反馈；琥珀只做「一次过」与漏词虚线。</p>
+
+    <h3>色板 · 浅 / 深成对</h3>
+    <div class="swatches">
+      <div class="swatch"><div class="chip-color" style="background:linear-gradient(135deg,#F7F5F0 50%,#12110F 50%)"></div><b>页面底</b><span>#F7F5F0<br>#12110F</span></div>
+      <div class="swatch"><div class="chip-color" style="background:linear-gradient(135deg,#FFFFFF 50%,#1B1A17 50%)"></div><b>卡片 / 面板</b><span>#FFFFFF<br>#1B1A17</span></div>
+      <div class="swatch"><div class="chip-color" style="background:linear-gradient(135deg,#1C1B18 50%,#F3EFE7 50%)"></div><b>墨 / 主文字</b><span>#1C1B18<br>#F3EFE7</span></div>
+      <div class="swatch"><div class="chip-color" style="background:linear-gradient(135deg,#6F6A5F 50%,#A8A196 50%)"></div><b>次文字</b><span>#6F6A5F<br>#A8A196</span></div>
+      <div class="swatch"><div class="chip-color" style="background:linear-gradient(135deg,#2F5FE3 50%,#8FA9FF 50%)"></div><b>蓝 · 链接 / 选中</b><span>#2F5FE3<br>#8FA9FF</span></div>
+      <div class="swatch"><div class="chip-color" style="background:linear-gradient(135deg,#A66A0B 50%,#E6B25E 50%)"></div><b>琥珀 · 强调</b><span>#A66A0B<br>#E6B25E</span></div>
+      <div class="swatch"><div class="chip-color" style="background:linear-gradient(135deg,#1D6B3B 50%,#78C995 50%)"></div><b>对</b><span>#1D6B3B<br>#78C995</span></div>
+      <div class="swatch"><div class="chip-color" style="background:linear-gradient(135deg,#B5372E 50%,#F08C85 50%)"></div><b>错</b><span>#B5372E<br>#F08C85</span></div>
+      <div class="swatch"><div class="chip-color" style="background:linear-gradient(135deg,#96560F 50%,#E2A85C 50%)"></div><b>漏</b><span>#96560F<br>#E2A85C</span></div>
+      <div class="swatch"><div class="chip-color" style="background:linear-gradient(135deg,#FBF8F0 50%,#1E1C18 50%)"></div><b>教材纸</b><span>#FBF8F0<br>#1E1C18</span></div>
+    </div>
+    <div class="token-note">琥珀不是装饰色：它只出现在「一次过」图标、漏词虚线、继续主带左侧细线。蓝不参与按钮，只做链接 / 选中 / 进度；判定三色不参与导航。</div>
+
+    <h3>字体 · 两套，各有明确职责</h3>
+    <div class="type-grid">
+      <div class="type-card">
+        <div class="label">UI · 系统黑体</div>
+        <div class="sans">素材库 · 继续 · 第 4 句 · 回车判分</div>
+        <p><b>-apple-system / SF Pro Text / PingFang SC</b>。SF Pro 的中性灰阶与 PingFang 的中文骨架最稳，13–15px 长时间不累；不引入 Inter / Roboto 这类通用字体，避免「生成感」。</p>
+      </div>
+      <div class="type-card">
+        <div class="label">教材 / 听写 · 衬线</div>
+        <div class="serif">The quick brown fox jumps over the lazy dog.</div>
+        <p><b>Iowan Old Style / Palatino / Charter</b>。Iowan 的 x 高度大、字腔开阔，24–29px 下字母辨识度高；衬线把「教材原文」与「操作 UI」分开，降低看错行。</p>
+      </div>
+    </div>
+
+    <h3>字号阶 · 一屏最多 4 档</h3>
+    <table class="scale-table">
+      <thead><tr><th>字号</th><th>用途</th><th>示例</th></tr></thead>
+      <tbody>
+        <tr><td>44 / 34</td><td>说明页大标题 / 屏标题</td><td class="demo" style="font-size:24px">素材库</td></tr>
+        <tr><td>28 / 24</td><td>继续主带课程名 / 听写槽位</td><td class="demo" style="font-size:22px">The quick brown fox</td></tr>
+        <tr><td>20 / 17</td><td>卡片标题 / 主按钮</td><td class="demo" style="font-size:17px">继续 · 第 4 句</td></tr>
+        <tr><td>15 / 13</td><td>正文 / 次要信息</td><td class="demo" style="font-size:14px">mp4 · 6 句 · 昨天 16:34</td></tr>
+        <tr><td>12 / 11</td><td>chip / 键帽 / 注脚</td><td class="demo" style="font-size:12px">空格 交词 · ⌫ 回改</td></tr>
+      </tbody>
+    </table>
+
+    <h3>间距 · 4 / 8 基数</h3>
+    <div class="spacing-row">
+      <div class="spacing-item"><i style="width:4px"></i>4</div>
+      <div class="spacing-item"><i style="width:8px"></i>8</div>
+      <div class="spacing-item"><i style="width:12px"></i>12</div>
+      <div class="spacing-item"><i style="width:16px"></i>16</div>
+      <div class="spacing-item"><i style="width:24px"></i>24</div>
+      <div class="spacing-item"><i style="width:32px"></i>32</div>
+      <div class="spacing-item"><i style="width:48px"></i>48</div>
+      <div class="spacing-item"><i style="width:64px"></i>64</div>
+    </div>
+
+    <h3>圆角 · 小克制，大柔和</h3>
+    <div class="radius-row">
+      <span class="radius-chip" style="border-radius:6px">6</span>
+      <span class="radius-chip" style="border-radius:8px">8</span>
+      <span class="radius-chip" style="border-radius:12px">12</span>
+      <span class="radius-chip" style="border-radius:16px">16</span>
+      <span class="radius-chip" style="border-radius:22px">22</span>
+      <span class="radius-chip" style="border-radius:999px">999</span>
+    </div>
+  </section>
+
+  <section class="doc-section">
+    <h2><span class="num">04</span>交互约定清单</h2>
+    <p class="lede">逐条列出，静态稿中为已勾选状态；实现时按此清单逐条验收。两个方向用同一组约定并排比较，避免「看起来不一样，但说不清哪里不一样」。</p>
+    <div class="checks">
+      <div class="check-group">
+        <h4><span class="dot"></span>导航与返回</h4>
+        <label class="check"><span class="cb" aria-hidden="true"></span><span><b>单顶栏</b>：返回 / 品牌 / 面包屑 / 进度 / 状态 / 动作 / ⚙，不出现第二条屏内顶栏。</span></label>
+        <label class="check"><span class="cb" aria-hidden="true"></span><span>返回按钮 44×44 固定左上；听写页返回不丢当前句，再进来回到第 n 句。</span></label>
+        <label class="check"><span class="cb" aria-hidden="true"></span><span>面包屑只保留「屏名 / 课程名」，长课程名省略号，不挤进度条。</span></label>
+        <label class="check"><span class="cb" aria-hidden="true"></span><span>素材库始终保留左侧栏；1180 / 1440 / 1920 只调整内容宽度与卡片列数，不新增导航入口。</span></label>
+        <label class="check"><span class="cb" aria-hidden="true"></span><span>未开放入口（错词本 / 统计 / 备份）标「即将开放」，不可点，不用 toast 解释。</span></label>
+      </div>
+      <div class="check-group">
+        <h4><span class="dot"></span>主操作位置</h4>
+        <label class="check"><span class="cb" aria-hidden="true"></span><span><b>素材库每屏只有一个墨色主按钮</b>：首屏「继续 · 第 N 句」；听写页无按钮，操作全走键盘。</span></label>
+        <label class="check"><span class="cb" aria-hidden="true"></span><span>导入页主操作跟随状态切换；完成态只保留「核对句单 · 推荐」实底，「直接听写」描边。</span></label>
+        <label class="check"><span class="cb" aria-hidden="true"></span><span>句单核对底部只保留「确认句单 · 开始听写」实底；编辑、试听、拆分、并句统一 36px 工具钮。</span></label>
+        <label class="check"><span class="cb" aria-hidden="true"></span><span>复盘页页头只保留「继续听写 · 剩 n 句」实底；导出与重练用描边，不再重复进顶栏。</span></label>
+        <label class="check"><span class="cb" aria-hidden="true"></span><span>已完成课程卡把「查看复盘」升级为实底；「一次过 N」计数变成右侧 chip。</span></label>
+        <label class="check"><span class="cb" aria-hidden="true"></span><span>听写页键盘驱动：空格前进 / 退格回改 / 回车判分 / 回车下一句；无模式、无提示阶梯、无放弃、无底部按钮。</span></label>
+        <label class="check"><span class="cb" aria-hidden="true"></span><span>视频区 = 透明容器 + 画面下方居中控制条；按钮只有两种权重；键位提示条与槽位同轴居中，检查态图例同轴居中。</span></label>
+        <label class="check"><span class="cb" aria-hidden="true"></span><span>危险操作（删除）不与主操作同色；删除弱化为卡底图标，命中区 ≥32px。</span></label>
+        <label class="check"><span class="cb" aria-hidden="true"></span><span>遮挡区编辑器两处入口（听写页视频区 / 素材库课程卡按钮）共用。</span></label>
+      </div>
+      <div class="check-group">
+        <h4><span class="dot"></span>状态反馈</h4>
+        <label class="check"><span class="cb" aria-hidden="true"></span><span>进行中 / 已完成 / 待核对 / 解析中 四态用「状态点 + 文字 + 进度条」三件套，不只靠颜色。</span></label>
+        <label class="check"><span class="cb" aria-hidden="true"></span><span>解析中显示四步（元信息 / 提取 / 转写断句 / 对齐）+ 总进度 + 预计时间；取消后回 ready 并显示「解析已取消」。</span></label>
+        <label class="check"><span class="cb" aria-hidden="true"></span><span>句单列表常驻「已核 n/N」与试听开关；核对行首用 ✓，时间统一 m:ss.s。</span></label>
+        <label class="check"><span class="cb" aria-hidden="true"></span><span>复盘成绩只按一次过 / 重写后过 / 未通过三档聚合；去掉提示用量区块。</span></label>
+        <label class="check"><span class="cb" aria-hidden="true"></span><span>听写页状态条一行看完：第 n/N 句 · 词数 / 时长 · 循环 / 间停 / 变速 · 一次过。</span></label>
+        <label class="check"><span class="cb" aria-hidden="true"></span><span>检查态用绿 / 红 / 琥珀三色回显：对=绿、错=红带正确拼写、漏=琥珀虚线；不用庆祝动画。</span></label>
+        <label class="check"><span class="cb" aria-hidden="true"></span><span>打字态不出现红绿即时判定；检查态一次性出对绿 / 错红 / 漏黄。</span></label>
+        <label class="check"><span class="cb" aria-hidden="true"></span><span>空态 / 错误态 / 加载态都有人话文案 + 一个下一步按钮，不留白屏。</span></label>
+      </div>
+      <div class="check-group">
+        <h4><span class="dot"></span>确认与撤销</h4>
+        <label class="check"><span class="cb" aria-hidden="true"></span><span><b>删除课程不弹二次确认</b>：卡片移除 + toast「已删除 · 撤销」5 秒。</span></label>
+        <label class="check"><span class="cb" aria-hidden="true"></span><span><b>检查有错词不弹确认条</b>：直接判定 → 判定条「撤销判定」5 秒；撤销回到检查前槽位。</span></label>
+        <label class="check"><span class="cb" aria-hidden="true"></span><span>结束并复盘：有未完成句时提示「还有 n 句未练」，可选「继续听写」/「仍去复盘」。</span></label>
+        <label class="check"><span class="cb" aria-hidden="true"></span><span>所有撤销 toast ≥5 秒，提供「撤销」按钮；不用「确定 / 取消」对话框。</span></label>
+      </div>
+      <div class="check-group">
+        <h4><span class="dot"></span>快捷键</h4>
+        <label class="check"><span class="cb" aria-hidden="true"></span><span>键帽统一：白底 + 1px 边 + 2px 底边 + 12px 粗体；与动作名同排。</span></label>
+        <label class="check"><span class="cb" aria-hidden="true"></span><span>整句判分：空格 = 交词前进，退格 = 回上一词，回车 = 判分；检查态回车 = 下一句，退格 = 重写并定位首个错词。</span></label>
+        <label class="check"><span class="cb" aria-hidden="true"></span><span>快捷键提示随状态换文案，不常显全部键位；首屏只给当前可用的 2–3 个键。</span></label>
+        <label class="check"><span class="cb" aria-hidden="true"></span><span>所有键盘动作都有卡内提示；视频画面点击可播放/暂停。</span></label>
+      </div>
+      <div class="check-group">
+        <h4><span class="dot"></span>空 / 错 / 加载态</h4>
+        <label class="check"><span class="cb" aria-hidden="true"></span><span>空素材库：虚线新建卡 +「还没有课程」一句话 +「新建课程」主按钮。</span></label>
+        <label class="check"><span class="cb" aria-hidden="true"></span><span>解析失败：卡片红点 +「本机 CLI 未连接或任务丢失」+「重试解析」；不吞错。</span></label>
+        <label class="check"><span class="cb" aria-hidden="true"></span><span>存储不可用：侧栏存储卡转警示态「本地存储 · 不可用」，顶栏 chip 同步变红。</span></label>
+        <label class="check"><span class="cb" aria-hidden="true"></span><span>加载：骨架屏只用 1 个 shimmer，不做旋转 spinner；视频区不叠加强提示。</span></label>
+        <label class="check"><span class="cb" aria-hidden="true"></span><span>CLI 不可达：给「重试 / 手动导入」两条路，不空白。</span></label>
+      </div>
+      <div class="check-group">
+        <h4><span class="dot"></span>鼠标与命中</h4>
+        <label class="check"><span class="cb" aria-hidden="true"></span><span>卡片按钮只有两种权重：主操作实底墨色 40px；次级描边 ghost 40px；工具钮统一 36px。</span></label>
+        <label class="check"><span class="cb" aria-hidden="true"></span><span>素材库主按钮 ≥54 高；听写页没有底部按钮，卡内提示不占独立命中区。</span></label>
+        <label class="check"><span class="cb" aria-hidden="true"></span><span>相邻可点目标间距 ≥8px；列表行高 ≥40px。</span></label>
+        <label class="check"><span class="cb" aria-hidden="true"></span><span>功能不依赖 hover；hover 只做轻微底色，不改变布局或隐藏操作。</span></label>
+      </div>
+      <div class="check-group">
+        <h4><span class="dot"></span>响应式范围</h4>
+        <label class="check"><span class="cb" aria-hidden="true"></span><span>仅 PC 三档：1180×820 小窗口 / 1440×900 主设计视口 / 1920×1080 大屏。</span></label>
+        <label class="check"><span class="cb" aria-hidden="true"></span><span>1180×820：三列课程卡 + 左侧栏；听写页透明视频区（行高 48vh · 画面 42vh）、下方居中控制条、作答区 1fr；无页面滚动。</span></label>
+        <label class="check"><span class="cb" aria-hidden="true"></span><span>1440×900：内容最大宽度 1240；三列课程卡不继续拉宽；听写页透明视频区（行高 48vh · 画面 42vh）；无页面滚动。</span></label>
+        <label class="check"><span class="cb" aria-hidden="true"></span><span>1920×1080：内容区最大宽度 1600–1680 居中；课程卡四列；不无限拉伸、不横向溢出。</span></label>
+        <label class="check"><span class="cb" aria-hidden="true"></span><span>移动端与平板不在范围；仅按 PC 鼠标与键盘设计。</span></label>
+      </div>
+    </div>
+  </section>
+
+  <section class="doc-section">
+    <h2><span class="num">05</span>响应式策略表</h2>
+    <p class="lede">不是等比缩小：每一档都明确「谁换位、谁收起、谁留在原位」。</p>
+    <div style="overflow-x:auto">
+      <table class="strategy-table">
+        <thead>
+          <tr><th>档位 / 视口</th><th>素材库</th><th>听写页</th><th>导航与鼠标</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>PC 小窗口<br>1180×820</td>
+            <td>三列课程卡；左侧栏 224px；「继续」主带横向；筛选在区头右侧；一屏放下 4 卡 + 新建卡。</td>
+            <td>透明视频区（行高 48vh · 画面 42vh）；画面下方居中控制条；作答区 1fr；无底部动作条；无页面滚动。</td>
+            <td>左侧栏 + 单顶栏；键盘驱动；次级图标钮 ≥32px、主操作 ≥40px。</td>
+          </tr>
+          <tr>
+            <td>PC 主设计<br>1440×900</td>
+            <td>内容最大宽度 1240 居中；三列课程卡不继续拉宽；左右留白；侧栏 240px。</td>
+            <td>透明视频区（行高 48vh · 画面 42vh）；画面下方居中控制条；作答区更宽；槽位 29px；无页面滚动。</td>
+            <td>完整顶栏 + 侧栏；hover 只做底色；键盘快捷键完整提示。</td>
+          </tr>
+          <tr>
+            <td>PC 大屏<br>1920×1080</td>
+            <td>内容区最大宽度 1640 居中；课程卡四列；新建卡通栏；不无限拉伸。</td>
+            <td>内容区最大宽度 1680 居中；透明视频区（行高 48vh · 画面 42vh）；画面下方居中控制条；槽位 32px；不横向溢出。</td>
+            <td>侧栏 248px + 单顶栏；hover 只做底色；键盘快捷键完整提示。</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <h3 style="margin-top:20px">新增四屏 · 响应式补充</h3>
+    <div style="overflow-x:auto">
+      <table class="strategy-table">
+        <thead><tr><th>屏</th><th>1180×820</th><th>1440×900 · 主</th><th>1920×1080</th></tr></thead>
+        <tbody>
+          <tr><td>导入</td><td>预览 + 流程卡两列收窄；步骤条可横滑；无页面横向滚动。</td><td>左预览（画面 36vh）+ 右 430px 流程卡；无横向溢出。</td><td>沿用主视口比例，内容区最大 1640 居中。</td></tr>
+          <tr><td>句单核对</td><td>编辑面板转单列；句文本继续省略；底部确认保留。</td><td>顶部画面 30vh + 控制条 + 时间轴；列表页纵向滚动。</td><td>列表限宽 1640；句行不无限拉伸。</td></tr>
+          <tr><td>复盘</td><td>双列合并为单列；页头按钮全宽；行内出处换到次行右对齐。</td><td>左分布 + 错句 / 右错词 + 导出 + 数据；纵向滚动。</td><td>内容限宽 1640，卡片宽度不无限拉伸。</td></tr>
+          <tr><td>设置</td><td>880px dialog 收至 760px；分段与开关换行。</td><td>居中 dialog，宽 880px，内部自持滚动。</td><td>dialog 不跟随视口拉伸，宽度仍 880px。</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="doc-section">
+    <h2><span class="num">06</span>相对现状的改动点</h2>
+    <p class="lede">只列用户能感知的变化；实现层面的类名与组件映射见各屏 HTML。</p>
+    <table class="compare-table">
+      <thead><tr><th>现状</th><th>方向 A</th></tr></thead>
+      <tbody>
+        <tr><td>课程卡三列等高，主操作和删除同排，首屏没有「继续」焦点。</td><td>「继续 · 第 N 句」主带 + 一卡一主操作；删除降为卡底弱化图标（44px 热区）。</td></tr>
+        <tr><td>遮挡区只能在导入时选择或进入听写后再调整，素材库看不到是否已设。</td><td>课程卡「设置遮挡区」描边按钮 + 听写页视频区同文案入口；两处共用同一编辑器。</td></tr>
+        <tr><td>听写页状态散落成多个 chip（第 n 句 / 循环 / 变速 / 成绩）。</td><td>一条状态栏：第 n/N 句 · 词数 / 时长 · 循环 / 间停 / 变速 · 一次过。</td></tr>
+        <tr><td>提示阶梯与模式切换占据拇指区，操作按钮层层叠加。</td><td>单一整句判分：无模式、无提示阶梯、无放弃、无底部按钮；全键盘驱动。</td></tr>
+        <tr><td>输入过程中即时出现红绿判定，检查前就被颜色干扰。</td><td>打字态中性显示；回车判分后一次性出对绿 / 错红 / 漏黄。</td></tr>
+        <tr><td>检查有错词时弹确认条「仍要判分 / 回头改错」。</td><td>直接判定 + 判定条「撤销判定」5 秒；少一步、可反悔。</td></tr>
+        <tr><td>视频区有深色卡片背景，状态 chip 与播放控件叠在画面上。</td><td>去掉视频卡背景与视频区状态 chip；透明容器 + 画面下方居中控制条。</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="doc-section">
+    <h2><span class="num">07</span>新增四屏</h2>
+    <p class="lede">四个屏复用同一顶栏、按钮、chip、视频容器与确认语义；URL state 参数用于真实流程切片。</p>
+    <div class="checks">
+      <div class="check-group">
+        <h4><span class="dot"></span>导入 · import.html</h4>
+        <label class="check"><span class="cb" aria-hidden="true"></span><span><b>职责</b>：选视频 → 本机自动解析 → 句单核对或直接听写。<code>?state=idle|ready|parsing|done|error|cli-off</code>。</span></label>
+        <label class="check"><span class="cb" aria-hidden="true"></span><span>idle 只有单块选择引导；ready 明确「已选视频 · 未开始解析」，与 parsing 草稿态分开。</span></label>
+        <label class="check"><span class="cb" aria-hidden="true"></span><span>取消解析立即回 ready 并显示已取消；失败重试不要求重选文件；CLI off 只保留 <code>cd cli &amp;&amp; ./serve.sh</code>。</span></label>
+      </div>
+      <div class="check-group">
+        <h4><span class="dot"></span>句单核对 · sentences-edit.html</h4>
+        <label class="check"><span class="cb" aria-hidden="true"></span><span><b>职责</b>：逐句试听、改写、调边界、拆并句，然后确认。<code>?state=list|edit|split</code>。</span></label>
+        <label class="check"><span class="cb" aria-hidden="true"></span><span>列表头常驻循环 / 衔接开关与已核 n/N；行内工具钮 36px，面板支持上一句 / 下一句与自动保存撤销。</span></label>
+      </div>
+      <div class="check-group">
+        <h4><span class="dot"></span>复盘 · review.html</h4>
+        <label class="check"><span class="cb" aria-hidden="true"></span><span><b>职责</b>：三档成绩、错词溯源、错句重练、导出与本地数据管理；无提示用量。</span></label>
+        <label class="check"><span class="cb" aria-hidden="true"></span><span>错词整行可点，错句默认全选，清除数据放在独立危险区并用控件自身确认态。</span></label>
+      </div>
+      <div class="check-group">
+        <h4><span class="dot"></span>设置 · settings.html</h4>
+        <label class="check"><span class="cb" aria-hidden="true"></span><span><b>职责</b>：齿轮触发的 dialog，集中播放 / 判定 / 显示 / 数据；无听写模式项。</span></label>
+        <label class="check"><span class="cb" aria-hidden="true"></span><span>循环档位固定 1 / 2 / 3 / 5 / ∞；规则改动明确「下一句生效」，清除数据站内确认。</span></label>
+      </div>
+    </div>
+  </section>
+
+  <section class="doc-section">
+    <h2><span class="num">08</span>截图索引</h2>
+    <p class="lede">全部为 PC 三档视口的真实渲染；点「原图」看 1:1 PNG。</p>
+
+    <h3>素材库</h3>
+    <div class="shots-grid">
+      <figure class="shot wide"><img loading="lazy" src="shots/home-1180-light.png" alt="素材库 1180 浅色"><figcaption><b>1180×820 · 浅色 · 小窗口</b><span>三列课程卡 + 设置遮挡区按钮 + 继续主带</span><a href="shots/home-1180-light.png">原图</a></figcaption></figure>
+      <figure class="shot wide"><img loading="lazy" src="shots/home-1440-light.png" alt="素材库 1440 浅色"><figcaption><b>1440×900 · 浅色 · 主设计视口</b><span>内容最大宽度 1240 + 三列课程卡</span><a href="shots/home-1440-light.png">原图</a></figcaption></figure>
+      <figure class="shot wide"><img loading="lazy" src="shots/home-1920-light.png" alt="素材库 1920 浅色"><figcaption><b>1920×1080 · 浅色 · 大屏</b><span>内容区限宽 1640 + 四列课程卡</span><a href="shots/home-1920-light.png">原图</a></figcaption></figure>
+      <figure class="shot"><img loading="lazy" src="shots/home-1440-dark.png" alt="素材库 1440 深色"><figcaption><b>1440×900 · 深色</b><span>暖近黑 + 纸面深棕</span><a href="shots/home-1440-dark.png">原图</a></figcaption></figure>
+      <figure class="shot"><img loading="lazy" src="shots/home-1440-full.png" alt="素材库 1440 全页"><figcaption><b>1440×900 · 全页</b><span>固定高度应用，无页面滚动</span><a href="shots/home-1440-full.png">原图</a></figcaption></figure>
+      <figure class="shot wide"><img loading="lazy" src="shots/home-mask-1440-light.png" alt="素材库遮挡区编辑器 1440 浅色"><figcaption><b>遮挡区编辑器 · 1440×900 · 浅色</b><span>课程卡入口 + 透明预览 + 琥珀字幕框</span><a href="shots/home-mask-1440-light.png">原图</a></figcaption></figure>
+    </div>
+
+    <h3>听写页 · 整句判分打字中</h3>
+    <div class="shots-grid">
+      <figure class="shot wide"><img loading="lazy" src="shots/dictation-1180-light.png" alt="听写页 1180 浅色"><figcaption><b>1180×820 · 浅色 · 小窗口</b><span>透明视频区 + 下方控制条 + 中性槽位</span><a href="shots/dictation-1180-light.png">原图</a></figcaption></figure>
+      <figure class="shot wide"><img loading="lazy" src="shots/dictation-1440-light.png" alt="听写页 1440 浅色"><figcaption><b>1440×900 · 浅色 · 主设计视口</b><span>透明视频区（画面 42vh）+ 下方控制条 + 中性槽位</span><a href="shots/dictation-1440-light.png">原图</a></figcaption></figure>
+      <figure class="shot wide"><img loading="lazy" src="shots/dictation-1920-light.png" alt="听写页 1920 浅色"><figcaption><b>1920×1080 · 浅色 · 大屏</b><span>内容区限宽 1680 + 透明视频区 + 居中控制条</span><a href="shots/dictation-1920-light.png">原图</a></figcaption></figure>
+      <figure class="shot"><img loading="lazy" src="shots/dictation-1440-dark.png" alt="听写页 1440 深色"><figcaption><b>1440×900 · 深色</b><span>深色下中性槽位与琥珀漏词对比</span><a href="shots/dictation-1440-dark.png">原图</a></figcaption></figure>
+    </div>
+
+    <h3>听写页 · 检查态</h3>
+    <div class="shots-grid">
+      <figure class="shot wide"><img loading="lazy" src="shots/dictation-checked-1180-light.png" alt="检查态 1180 浅色"><figcaption><b>检查态 · 1180×820 · 浅色</b><span>对绿 / 错红带正确拼写 / 漏琥珀 + 撤销判定</span><a href="shots/dictation-checked-1180-light.png">原图</a></figcaption></figure>
+      <figure class="shot"><img loading="lazy" src="shots/dictation-checked-1440-light.png" alt="检查态 1440 浅色"><figcaption><b>检查态 · 1440×900 · 浅色</b><span>更宽槽位 + 判定横幅</span><a href="shots/dictation-checked-1440-light.png">原图</a></figcaption></figure>
+      <figure class="shot"><img loading="lazy" src="shots/dictation-checked-1440-dark.png" alt="检查态 1440 深色"><figcaption><b>检查态 · 1440×900 · 深色</b><span>判定色在暗色下仍可读</span><a href="shots/dictation-checked-1440-dark.png">原图</a></figcaption></figure>
+    </div>
+
+    <h3>听写页 · 遮挡区编辑器</h3>
+    <div class="shots-grid">
+      <figure class="shot wide"><img loading="lazy" src="shots/dictation-mask-1440-light.png" alt="听写页遮挡区编辑器 1440"><figcaption><b>遮挡区编辑器 · 1440×900</b><span>听写页入口 + 透明视频预览 + 与素材库同一弹窗</span><a href="shots/dictation-mask-1440-light.png">原图</a></figcaption></figure>
+    </div>
+
+    <h3 style="margin-top:28px">导入</h3>
+    <div class="shots-grid">
+      <figure class="shot wide"><img loading="lazy" src="shots/import-idle-1440-light.png" alt="导入 idle 1440 浅色"><figcaption><b>idle · 1440×900 · 浅色</b><span>单块选择引导 + 本地解析说明</span><a href="shots/import-idle-1440-light.png">原图</a></figcaption></figure>
+      <figure class="shot wide"><img loading="lazy" src="shots/import-parsing-1440-light.png" alt="导入 parsing 1440 浅色"><figcaption><b>parsing · 1440×900 · 浅色</b><span>四步真实状态 + 总进度 + 取消</span><a href="shots/import-parsing-1440-light.png">原图</a></figcaption></figure>
+      <figure class="shot wide"><img loading="lazy" src="shots/import-done-1440-light.png" alt="导入 done 1440 浅色"><figcaption><b>done · 1440×900 · 浅色</b><span>摘要 chips + 核对实底 / 听写描边</span><a href="shots/import-done-1440-light.png">原图</a></figcaption></figure>
+      <figure class="shot wide"><img loading="lazy" src="shots/import-cli-off-1440-light.png" alt="导入 CLI 未运行 1440 浅色"><figcaption><b>cli-off · 1440×900 · 浅色</b><span>单条启动引导 + 自动重试状态</span><a href="shots/import-cli-off-1440-light.png">原图</a></figcaption></figure>
+      <figure class="shot wide"><img loading="lazy" src="shots/import-done-1180-light.png" alt="导入 done 1180 浅色"><figcaption><b>done · 1180×820 · 浅色</b><span>双列收窄，无横向滚动</span><a href="shots/import-done-1180-light.png">原图</a></figcaption></figure>
+    </div>
+
+    <h3 style="margin-top:28px">句单核对</h3>
+    <div class="shots-grid">
+      <figure class="shot wide"><img loading="lazy" src="shots/sentences-1440-light.png" alt="句单列表 1440 浅色"><figcaption><b>list · 1440×900 · 浅色</b><span>30vh 视频默认展开 + 时间轴 + 已核进度</span><a href="shots/sentences-1440-light.png">原图</a></figcaption></figure>
+      <figure class="shot wide"><img loading="lazy" src="shots/sentences-edit-1440-light.png" alt="句单编辑 1440 浅色"><figcaption><b>edit · 1440×900 · 浅色</b><span>视频常驻 + 时间轴下编辑面板 + m:ss.s ±100ms</span><a href="shots/sentences-edit-1440-light.png">原图</a></figcaption></figure>
+      <figure class="shot wide"><img loading="lazy" src="shots/sentences-split-1440-light.png" alt="句单拆分 1440 浅色"><figcaption><b>split · 1440×900 · 浅色</b><span>视频常驻 + 点词选界 + 拆分点 ±100ms</span><a href="shots/sentences-split-1440-light.png">原图</a></figcaption></figure>
+      <figure class="shot wide"><img loading="lazy" src="shots/sentences-1180-light.png" alt="句单列表 1180 浅色"><figcaption><b>list · 1180×820 · 浅色</b><span>视频默认展开，句行收窄，纵向滚动</span><a href="shots/sentences-1180-light.png">原图</a></figcaption></figure>
+    </div>
+
+    <h3 style="margin-top:28px">复盘</h3>
+    <div class="shots-grid">
+      <figure class="shot wide"><img loading="lazy" src="shots/review-1440-light.png" alt="复盘 1440 浅色"><figcaption><b>1440×900 · 浅色</b><span>三档分布 + 错词整行 + 选句重练</span><a href="shots/review-1440-light.png">原图</a></figcaption></figure>
+      <figure class="shot"><img loading="lazy" src="shots/review-1440-dark.png" alt="复盘 1440 深色"><figcaption><b>1440×900 · 深色</b><span>三色在暖近黑下仍可读</span><a href="shots/review-1440-dark.png">原图</a></figcaption></figure>
+      <figure class="shot wide"><img loading="lazy" src="shots/review-1180-light.png" alt="复盘 1180 浅色"><figcaption><b>1180×820 · 浅色</b><span>单列纵向滚动，无横向溢出</span><a href="shots/review-1180-light.png">原图</a></figcaption></figure>
+    </div>
+
+    <h3 style="margin-top:28px">设置</h3>
+    <div class="shots-grid">
+      <figure class="shot wide"><img loading="lazy" src="shots/settings-1440-light.png" alt="设置 1440 浅色"><figcaption><b>1440×900 · 浅色</b><span>播放 / 判定 / 显示 / 数据 dialog</span><a href="shots/settings-1440-light.png">原图</a></figcaption></figure>
+      <figure class="shot"><img loading="lazy" src="shots/settings-1440-dark.png" alt="设置 1440 深色"><figcaption><b>1440×900 · 深色</b><span>开关、分段与危险区深色可读</span><a href="shots/settings-1440-dark.png">原图</a></figcaption></figure>
+    </div>
+  </section>
+
+  <section class="doc-section">
+    <h2><span class="num">09</span>如何查看 / 文件</h2>
+    <p class="lede">纯静态，直接双击或用任意静态服务器打开；无构建、无网络请求。</p>
+    <div class="file-list">
+      <div><code>home.html</code> 素材库；<code>dictation.html</code> 听写页；<code>import.html</code> 导入；<code>sentences-edit.html</code> 句单核对；<code>review.html</code> 复盘；<code>settings.html</code> 设置浮层；<code>index.html</code> 本说明页。</div>
+      <div><code>tokens.css</code> 浅 / 深 token；<code>app.css</code> 公共部件（app-bar / 按钮 / chip / 卡片 / 键帽 / toast）。</div>
+      <div>URL 参数：<code>theme=light|dark</code> 强制主题；<code>state=typing|checked</code> 切听写态；<code>mask=1</code> 直达遮挡区编辑器。</div>
+      <div>截图在 <code>shots/</code>；每张 PNG 可直接打开对照。</div>
+    </div>
+  </section>
+
+  <section class="doc-section">
+    <h2><span class="num">10</span>与方向 B 并排比较</h2>
+    <p class="lede">同一组约定、同一组视口，方便把「风格差异」与「交互差异」分开看。</p>
+    <div style="overflow-x:auto">
+      <table class="compare-table">
+        <thead><tr><th>对照维度</th><th>方向 A · 精修极简白</th><th>方向 B（待填）</th></tr></thead>
+        <tbody>
+          <tr><td>视觉基调</td><td>暖纸白 + 墨黑 + 一个琥珀；衬线只给教材 / 听写文本。</td><td>—</td></tr>
+          <tr><td>强调色用法</td><td>琥珀只给「一次过」与漏词虚线；蓝只给链接 / 选中 / 进度。</td><td>—</td></tr>
+          <tr><td>首屏主操作</td><td>「继续 · 第 N 句」主带，一键直达。</td><td>—</td></tr>
+          <tr><td>课程卡密度</td><td>一卡一主操作；四态用状态点 + 文字 + 进度条；解析三步可见。</td><td>—</td></tr>
+          <tr><td>听写页状态</td><td>一条状态栏：第 n/N 句 · 词数 / 时长 · 循环 / 间停 / 变速 · 一次过。</td><td>—</td></tr>
+          <tr><td>听写交互</td><td>键盘驱动整句判分；无模式、无提示阶梯、无放弃、无底部按钮；透明视频区 + 下方控制条。</td><td>—</td></tr>
+          <tr><td>判定反馈</td><td>打字态中性；检查态一次性出对错漏，判定条 5 秒撤销。</td><td>—</td></tr>
+          <tr><td>快捷键</td><td>卡内键帽提示随状态换文案；没有底部按钮。</td><td>—</td></tr>
+          <tr><td>响应式</td><td>仅 PC 三档：1180×820 / 1440×900 / 1920×1080；移动端与平板不在范围。</td><td>—</td></tr>
+          <tr><td>深色完整度</td><td>全 token 双通道；截图覆盖 1440 深色；判定色 / 琥珀可读。</td><td>—</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <footer class="doc-footer">
+    <span><b>DictBee · 方向 A「精修极简白」</b> · 静态设计稿，不改产品代码</span>
+    <span>2026-12-24 · PC 1440×900 主设计视口</span>
+  </footer>
+</main>
+</body>
+</html>

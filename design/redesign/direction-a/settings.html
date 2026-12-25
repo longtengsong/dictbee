@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>设置 · DictBee 方向 A</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<script>
+  (function () {
+    var p = new URLSearchParams(location.search);
+    var t = p.get('theme');
+    if (t !== 'light' && t !== 'dark') t = null;
+    document.documentElement.setAttribute('data-theme', t || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
+  })();
+</script>
+<style>
+  body { overflow: hidden; }
+  .underlay { height: 100dvh; display: flex; flex-direction: column; filter: saturate(.9); }
+  .settings-layer {
+    position: fixed; inset: 0; z-index: 50; display: grid; place-items: center;
+    padding: 24px; background: color-mix(in srgb, var(--scrim) 62%, transparent);
+    backdrop-filter: blur(4px);
+  }
+  .settings-dialog {
+    width: min(880px, calc(100vw - 48px));
+    max-height: calc(100dvh - 48px);
+    margin: 0; padding: 0; overflow: hidden;
+    display: flex; flex-direction: column;
+    border: 1px solid var(--line); border-radius: var(--r-xl);
+    background: var(--surface); color: var(--ink); box-shadow: var(--shadow-3);
+  }
+  .settings-head { flex: none; display: flex; align-items: center; gap: 10px; min-height: 58px; padding: 9px 10px 9px 20px; border-bottom: 1px solid var(--line); }
+  .settings-head h2 { font-size: 20px; letter-spacing: -0.02em; margin-right: auto; }
+  .settings-head svg { width: 20px; height: 20px; color: var(--honey); }
+  .saved-chip { flex: none; }
+  .settings-body {
+    min-height: 0; overflow-y: auto; scrollbar-width: thin; padding: 10px 20px 12px;
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: min-content;
+    gap: 8px 10px; align-items: start;
+  }
+  #play-sec { grid-column: 1; grid-row: 1; }
+  #judge-sec { grid-column: 2; grid-row: 1 / span 2; }
+  #display-sec { grid-column: 1; grid-row: 2; }
+  #data-sec { grid-column: 2; grid-row: 3; }
+  .set-sec { border: 1px solid var(--line); border-radius: 14px; background: var(--bg); overflow: hidden; }
+  .sec-head { display: flex; align-items: center; gap: 8px; min-height: 38px; padding: 3px 16px; border-bottom: 1px solid var(--line); background: var(--surface); }
+  .sec-head h3 { font-size: var(--fs-15); margin-right: auto; }
+  .sec-head .dot { background: var(--honey); }
+  .sec-note { padding: 5px 16px 0; color: var(--muted); font-size: var(--fs-12); line-height: 1.45; }
+  .set-rows { padding: 4px 8px 4px 16px; display: grid; }
+  .set-row { display: flex; align-items: center; gap: 14px; min-height: 48px; padding: 4px 0; border-bottom: 1px solid var(--line); }
+  .set-row:last-child { border-bottom: 0; }
+  .set-copy { flex: 1; min-width: 0; display: grid; gap: 2px; }
+  .set-copy b { font-size: var(--fs-15); font-weight: 650; }
+  .set-copy small { color: var(--muted); font-size: var(--fs-12); line-height: 1.5; }
+  .set-copy code { font-family: var(--font-mono); font-size: 11px; color: var(--ink); background: var(--surface-2); padding: 1px 4px; border-radius: 4px; }
+  .settings-dialog .seg { background: var(--surface-2); border: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
+  .settings-dialog .seg::-webkit-scrollbar { display: none; }
+  .settings-dialog .seg button { min-height: 36px; padding: 0 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .settings-dialog .seg button small { margin-left: 2px; font-size: 10px; color: inherit; opacity: .72; }
+  .rule-group { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; min-width: 0; flex-basis: 100%; border-top: 1px solid var(--line); margin-top: -1px; }
+  .rule-row { display: flex; align-items: center; gap: 10px; min-height: 46px; padding: 3px 12px 3px 0; border-bottom: 1px solid var(--line); }
+  .rule-row:nth-child(odd) { border-right: 0; padding-left: 0; }
+  .rule-row:last-child { border-bottom: 0; }
+  .rule-copy { flex: 1; min-width: 0; display: grid; gap: 1px; }
+  .rule-copy b { font-size: var(--fs-13); font-weight: 650; }
+  .rule-copy small { color: var(--faint); font-size: var(--fs-11); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .settings-foot { flex: none; display: flex; align-items: center; gap: 8px; padding: 10px 20px; border-top: 1px solid var(--line); background: var(--surface); color: var(--muted); font-size: var(--fs-12); }
+  .settings-foot svg { width: 15px; height: 15px; color: var(--good); flex: none; }
+  .settings-foot .chip { margin-left: auto; }
+  .danger-zone { border-radius: 12px; padding: 10px; display: grid; gap: 6px; background: color-mix(in srgb, var(--bad-soft) 52%, var(--surface)); }
+  .danger-copy b { color: var(--bad); font-size: var(--fs-15); }
+  .danger-copy p { color: var(--muted); font-size: var(--fs-12); }
+  .danger-actions { display: flex; gap: 8px; }
+  .danger-actions .btn-danger-soft { flex: 1; min-height: 40px; }
+  .danger-actions .btn-ghost { min-height: 40px; flex: none; }
+  .compact-backdrop { position: absolute; inset: 0; pointer-events: none; background: radial-gradient(100% 70% at 10% 0%, var(--honey-soft), transparent 42%); opacity: .5; }
+
+  @media (max-width: 1290px) {
+    .settings-layer { padding: 16px; }
+    .settings-dialog { width: min(760px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); }
+    .settings-body, .settings-head { padding-left: 15px; padding-right: 15px; }
+    .settings-body { grid-template-columns: minmax(0, 1fr); }
+    #play-sec, #judge-sec, #display-sec, #data-sec { grid-column: 1; grid-row: auto; }
+    .set-row { flex-wrap: wrap; }
+    .set-copy { flex-basis: calc(100% - 56px); }
+    .set-row .seg { margin-left: 50px; flex-basis: calc(100% - 50px); }
+    .rule-group { grid-template-columns: minmax(0, 1fr); }
+    .rule-row:nth-child(odd) { border-right: 0; }
+    .rule-row:not(:last-child) { border-bottom: 1px solid var(--line); }
+  }
+</style>
+</head>
+<body>
+<svg aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden">
+  <symbol id="i-bee" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="14" rx="5" ry="6"/><path d="M9.5 11h5M9 14.5h6M9.7 18h4.6"/><path d="M7.5 8.5C5.5 6 3 6.5 3.5 8.5S7 11 8 10"/><path d="M16.5 8.5c2-2.5 4.5-2 4 0s-3.5 2.5-4.5 1.5"/><path d="M12 8V5.5"/></g></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8l1.2 2.6 2.8-.6 1 2.6 2.7 1-.6 2.8 2.1 1.8-2.1 1.8.6 2.8-2.7 1-1 2.6-2.8-.6L12 21.2l-1.2-2.6-2.8.6-1-2.6-2.7-1 .6-2.8L2.8 11l2.1-1.8-.6-2.8 2.7-1 1-2.6 2.8.6z"/></g></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M4.5 12.5l5 5L19.5 7" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5v11M7.5 10l4.5 4.5L16.5 10"/><path d="M4 17.5v2A1.5 1.5 0 005.5 21h13a1.5 1.5 0 001.5-1.5v-2"/></g></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8.5 10.5V8a3.5 3.5 0 017 0v2.5"/><circle cx="12" cy="15.5" r="1.3" fill="currentColor" stroke="none"/></g></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6.5h15M9.5 6V4.5A1.5 1.5 0 0111 3h2a1.5 1.5 0 011.5 1.5V6"/><path d="M6.5 6.5l1 13A1.5 1.5 0 009 21h6a1.5 1.5 0 001.5-1.5l1-13"/><path d="M10 10.5v6M14 10.5v6"/></g></symbol>
+</svg>
+
+<div class="underlay" aria-hidden="true">
+  <div class="compact-backdrop"></div>
+  <header class="app-bar">
+    <a class="icon-btn" href="home.html"><svg><use href="#i-back"/></svg></a>
+    <a class="brand"><svg class="bee"><use href="#i-bee"/></svg>DictBee<small>英语听写训练</small></a>
+    <span class="bar-grow"></span>
+    <button class="icon-btn is-on" type="button" aria-label="设置"><svg><use href="#i-gear"/></svg></button>
+  </header>
+</div>
+
+<div class="settings-layer">
+  <dialog class="settings-dialog" open aria-labelledby="settings-title">
+    <header class="settings-head">
+      <svg><use href="#i-gear"/></svg>
+      <h2 id="settings-title">设置</h2>
+      <span class="chip chip-good saved-chip"><svg class="chip-icon"><use href="#i-check"/></svg>已保存 · 规则下一句生效</span>
+      <button class="tool-btn" type="button" aria-label="关闭设置"><svg><use href="#i-x"/></svg></button>
+    </header>
+
+    <div class="settings-body">
+      <section class="set-sec" id="play-sec" aria-labelledby="play-title">
+        <header class="sec-head"><span class="dot"></span><h3 id="play-title">播放</h3><span class="chip">当前课程即时生效</span></header>
+        <div class="set-rows">
+          <div class="set-row">
+            <div class="set-copy"><b>循环档位</b><small>每句自动重复次数；档位与屏内控制条使用同一集合。</small></div>
+            <div class="seg" role="radiogroup" aria-label="循环档位"><button type="button">1</button><button type="button">2</button><button type="button" aria-selected="true" class="on">3</button><button type="button">5</button><button type="button">∞</button></div>
+          </div>
+          <div class="set-row">
+            <div class="set-copy"><b>循环间停</b><small>两次重复之间的静默长度。</small></div>
+            <div class="seg" role="radiogroup" aria-label="循环间停"><button type="button" class="on" aria-selected="true">300<small>ms</small></button><button type="button">600<small>ms</small></button><button type="button">1000<small>ms</small></button><button type="button">1500<small>ms</small></button></div>
+          </div>
+          <div class="set-row">
+            <div class="set-copy"><b>默认速度</b><small>新课程初始速度；当前课程可从播放条单独调整。</small></div>
+            <div class="seg" role="radiogroup" aria-label="默认速度"><button type="button">0.75×</button><button type="button" class="on" aria-selected="true">1.0×</button><button type="button">1.25×</button></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="set-sec" id="judge-sec" aria-labelledby="judge-title">
+        <header class="sec-head"><span class="dot"></span><h3 id="judge-title">判定</h3><span class="chip chip-honey">下一句生效</span></header>
+        <p class="sec-note">规则只改变比对口径，不会重写原句或历史成绩；进行中的句子从下一次判分开始使用新设置。</p>
+        <div class="set-rows">
+          <div class="set-row">
+            <div class="set-copy"><b>填满自动判分</b><small>输入槽填满且全对时立即判定，无需手动确认。</small></div>
+            <button class="switch" type="button" role="switch" aria-checked="true" aria-label="填满自动判分"><i></i></button>
+          </div>
+          <div class="rule-row" style="border-right:0;padding-right:0">
+            <div class="set-copy"><b>容错规则</b><small>下列规则同时作用于答案与输入。</small></div>
+            <span class="chip">默认开启</span>
+          </div>
+          <div class="rule-group">
+            <div class="rule-row"><div class="rule-copy"><b>忽略大小写</b><small>The = the</small></div><button class="switch" type="button" role="switch" aria-checked="true" aria-label="忽略大小写"><i></i></button></div>
+            <div class="rule-row"><div class="rule-copy"><b>忽略标点</b><small>fox, = fox</small></div><button class="switch" type="button" role="switch" aria-checked="true" aria-label="忽略标点"><i></i></button></div>
+            <div class="rule-row"><div class="rule-copy"><b>撇号宽容</b><small>don't / dont 相同</small></div><button class="switch" type="button" role="switch" aria-checked="true" aria-label="撇号宽容"><i></i></button></div>
+            <div class="rule-row"><div class="rule-copy"><b>连字符宽容</b><small>well-known / well known 相同</small></div><button class="switch" type="button" role="switch" aria-checked="false" aria-label="连字符宽容"><i></i></button></div>
+          </div>
+          <div class="set-row">
+            <div class="set-copy"><b>严格模式</b><small>临时关闭全部宽容规则，用于考前检查。</small></div>
+            <button class="switch" type="button" role="switch" aria-checked="false" aria-label="严格模式"><i></i></button>
+          </div>
+        </div>
+      </section>
+
+      <section class="set-sec" id="display-sec" aria-labelledby="display-title">
+        <header class="sec-head"><span class="dot"></span><h3 id="display-title">显示</h3></header>
+        <div class="set-rows">
+          <div class="set-row">
+            <div class="set-copy"><b>双语翻译</b><small>复盘与句单核对页显示中文参考翻译；听写页保持原文。</small></div>
+            <button class="switch" type="button" role="switch" aria-checked="true" aria-label="双语翻译"><i></i></button>
+          </div>
+        </div>
+      </section>
+
+      <section class="set-sec" id="data-sec" aria-labelledby="data-title">
+        <header class="sec-head"><span class="dot"></span><h3 id="data-title">数据</h3><span class="chip chip-good"><svg class="chip-icon"><use href="#i-check"/></svg>持久化已开启</span></header>
+        <div class="set-rows">
+          <div class="set-row">
+            <div class="set-copy"><b>本机存储</b><small>设置保存在 IndexedDB，刷新与重开浏览器后仍生效。当前已用 12.4 MB。</small></div>
+            <span class="chip"><svg class="chip-icon"><use href="#i-lock"/></svg>正常</span>
+          </div>
+          <div class="set-row">
+            <div class="set-copy"><b>备份导出</b><small>导出全部课程、句单、成绩与设置，用于迁移或备份。</small></div>
+            <button class="btn btn-ghost" type="button"><svg><use href="#i-download"/></svg>备份导出</button>
+          </div>
+        </div>
+        <div class="danger-zone" style="margin:0 16px 12px">
+          <div class="danger-copy"><b>清除全部数据</b><p>删除所有课程、句单、成绩、错词本与设置，且不可恢复。</p></div>
+          <div class="danger-actions">
+            <button class="btn btn-danger-soft" type="button" aria-label="确认清除全部数据"><svg><use href="#i-trash"/></svg>确认清除全部数据</button>
+            <button class="btn btn-ghost" type="button">取消</button>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <footer class="settings-foot">
+      <svg><use href="#i-check"/></svg>
+      <span>改动即存；播放设置即时生效，判定与显示规则从下一句开始应用。</span>
+      <span class="chip">IndexedDB · settings</span>
+    </footer>
+  </dialog>
+</div>
+</body>
+</html>

@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="dsh-design" content="direction-b · paper/editorial · PC 1180-1920">
+<title>设置 · DictBee · 方向 B 纸页教材</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<style>
+  html, body { height: auto; }
+  .settings-page { display: grid; gap: 16px; max-width: 1080px; }
+  .settings-lede { display: grid; gap: 8px; }
+  .settings-lede h1 { font-family: var(--font-display); font-size: var(--fs-38); font-weight: 600; letter-spacing: -.025em; color: var(--ink); line-height: 1.08; }
+  .settings-lede p { max-width: 68ch; color: var(--muted); font-size: var(--fs-13); line-height: 1.8; }
+  .settings-visual {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--sp-5);
+    padding: 18px 20px;
+  }
+  .settings-visual h2 { font-family: var(--font-display); font-size: var(--fs-24); font-weight: 600; color: var(--ink); }
+  .settings-visual p { margin-top: 4px; color: var(--muted); font-size: var(--fs-13); line-height: 1.7; }
+
+  .paper-dialog { width: min(760px, 100%); }
+  /* 1440 主视口把四组设置完整呈现；1180 可继续滚动查看。 */
+  .paper-dialog {
+    width: min(920px, 100%);
+    max-height: min(836px, calc(100vh - 64px));
+    display: grid;
+    grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr);
+    grid-template-areas:
+      "tab tab"
+      "head head"
+      "sub sub"
+      "play judge"
+      "display data"
+      "foot foot";
+  }
+  .paper-dialog::before { grid-area: tab; }
+  .dialog-head { grid-area: head; }
+  .dialog-subhead { grid-area: sub; }
+  .paper-dialog > .set-sec:nth-of-type(1) { grid-area: play; }
+  .paper-dialog > .set-sec:nth-of-type(2) { grid-area: judge; }
+  .paper-dialog > .set-sec:nth-of-type(3) { grid-area: display; }
+  .paper-dialog > .set-sec:nth-of-type(4) { grid-area: data; }
+  .paper-dialog > .set-sec { padding: 13px 16px; border-bottom: 0; }
+  .paper-dialog > .set-sec:nth-of-type(odd) { border-right: 1px solid var(--hairline); }
+  .paper-dialog > .set-sec:nth-of-type(-n+2) { border-bottom: 1px solid var(--hairline); }
+  .paper-dialog .set-row { min-height: 40px; padding: 4px 0; }
+  .paper-dialog .set-txt small { font-size: var(--fs-11); line-height: 1.5; }
+  .paper-dialog .backup-row { padding: 8px 0; }
+  .paper-dialog .danger-zone { margin: 10px 0 0; padding: 11px; }
+  .dialog-subhead { padding: 0 20px 12px; border-bottom: 1px solid var(--hairline); color: var(--muted); font-size: var(--fs-12); line-height: 1.65; }
+  .dialog-subhead b { color: var(--ink-2); }
+  .effect-note {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    margin-top: 10px;
+    padding-top: 9px;
+    border-top: 1px dashed var(--hairline);
+    color: var(--honey);
+    font-size: var(--fs-11);
+    font-weight: 600;
+    letter-spacing: .06em;
+  }
+  .effect-note svg { width: 14px; height: 14px; flex: none; }
+  .dialog-foot {
+    position: sticky;
+    bottom: 0;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-height: 54px;
+    padding: 9px 20px;
+    border-top: 1px solid var(--hairline);
+    background: color-mix(in srgb, var(--sheet) 94%, transparent);
+    backdrop-filter: blur(8px);
+  }
+  .dialog-foot .note { min-width: 0; color: var(--muted); font-size: var(--fs-12); }
+  .dialog-foot .btn { margin-left: auto; flex: none; }
+  .backup-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--hairline); }
+  .backup-row:last-of-type { border-bottom: 0; }
+  .backup-row .title { color: var(--ink-2); font-size: var(--fs-14); font-weight: 600; }
+  .backup-row .desc { margin-top: 1px; color: var(--muted); font-size: var(--fs-12); }
+  @media (max-width: 900px) {
+    .settings-visual { grid-template-columns: minmax(0, 1fr); }
+    .settings-visual .btn { width: 100%; }
+    .set-row { align-items: flex-start; }
+    .set-row .switch, .set-row .seg { margin-left: 0; }
+    .set-row { flex-wrap: wrap; }
+    .paper-dialog {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-areas: "tab" "head" "sub" "play" "judge" "display" "data" "foot";
+    }
+    .paper-dialog > .set-sec { border-right: 0 !important; border-bottom: 1px solid var(--hairline); }
+    .paper-dialog > .set-sec:last-of-type { border-bottom: 0; }
+  }
+</style>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
+  <symbol id="i-bee" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="14" rx="5" ry="6"/><path d="M9.5 11h5M9 14.5h6M9.7 18h4.6"/><path d="M7.5 8.5C5.5 6 3 6.5 3.5 8.5S7 11 8 10"/><path d="M16.5 8.5c2-2.5 4.5-2 4 0s-3.5 2.5-4.5 1.5"/><path d="M12 8V5.5"/></g></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.1"/><path d="M12 2.9l1.1 2.5 2.7-.6 1 2.5 2.6 1-.6 2.7 2 1.7-2 1.7.6 2.7-2.6 1-1 2.5-2.7-.6L12 21.1l-1.1-2.5-2.7.6-1-2.5-2.6-1 .6-2.7-2-1.7 2-1.7-.6-2.7 2.6-1 1-2.5 2.7.6z"/></g></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M4.5 12.5l5 5L19.5 7" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M7.5 11L12 15.5 16.5 11"/><path d="M4 20h16"/></g></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5.5l3.5 2"/></g></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="5" y="10.5" width="14" height="10" rx="1.5"/><path d="M8 10.5V7.5a4 4 0 018 0v3"/></g></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4.5 6.5h15M9 6.5V4.8A1.3 1.3 0 0110.3 3.5h3.4A1.3 1.3 0 0115 4.8v1.7"/><path d="M6.5 6.5l.9 13a1.5 1.5 0 001.5 1.4h6.2a1.5 1.5 0 001.5-1.4l.9-13"/><path d="M10 10.5v6M14 10.5v6"/></g></symbol>
+</svg>
+
+<div class="app">
+  <header class="app-bar">
+    <a class="icon-btn" href="home.html" aria-label="返回素材库"><svg><use href="#i-back"/></svg></a>
+    <div class="brand"><span class="brand-mark"><svg><use href="#i-bee"/></svg></span><span class="brand-word">DictBee</span><span class="brand-sub">英语听写训练</span></div>
+    <div class="bar-crumb"><span>版权页</span><span class="sep">/</span><b>设置</b></div>
+    <span class="grow"></span>
+    <div class="bar-progress"><span>数据</span><b>12.4</b><span>MB</span></div>
+    <span class="chip chip-good"><svg><use href="#i-check"/></svg>本地存储正常</span>
+    <div class="bar-actions"><button class="icon-btn" type="button" data-open-settings aria-label="设置"><svg><use href="#i-gear"/></svg></button></div>
+  </header>
+
+  <div class="page-viewport">
+    <main class="page settings-page">
+      <section class="settings-lede">
+        <span class="eyebrow">COLOPHON · SETTINGS</span>
+        <h1>纸页背后的旋钮</h1>
+        <p>设置是一个从书口翻出的纸页浮层。播放与判定分章摆放，改动即刻落在本机浏览器；规则变更不打断当前句，从下一句开始生效。</p>
+      </section>
+
+      <section class="sheet settings-visual" aria-label="设置入口示意">
+        <div>
+          <h2>所有页面的右上角都有一枚蜜蜂齿轮</h2>
+          <p>点开后是同一张设置浮层；本页只说明它的内容与约定，不额外复制一份表单。</p>
+        </div>
+        <button class="btn btn-primary btn-40" type="button" data-open-settings><svg><use href="#i-gear"/></svg>打开设置浮层</button>
+      </section>
+    </main>
+  </div>
+</div>
+
+<!-- 纸页设置浮层 -->
+<div class="layer" id="settings-layer" hidden>
+  <section class="paper-dialog" role="dialog" aria-modal="true" aria-labelledby="settings-title" data-tab="SETTINGS" tabindex="-1">
+    <header class="dialog-head">
+      <span class="brand-mark"><svg><use href="#i-bee"/></svg></span>
+      <h2 id="settings-title">设置</h2>
+      <button class="icon-btn" type="button" data-close-settings aria-label="关闭设置"><svg><use href="#i-x"/></svg></button>
+    </header>
+    <p class="dialog-subhead"><b>改动即时保存并生效。</b>听写中调整口径与播放参数时，当前句保持原样，<b>下一句生效</b>。</p>
+
+    <section class="set-sec" aria-labelledby="playback-title">
+      <h3 id="playback-title">播放</h3>
+      <div class="set-row">
+        <div class="set-txt"><b>循环档位</b><small>与屏内控制条同一集合；∞ 表示不自动停止。</small></div>
+        <div class="seg set-seg" role="radiogroup" aria-label="循环档位">
+          <button class="tool" type="button" role="radio" aria-checked="false">1</button>
+          <button class="tool" type="button" role="radio" aria-checked="false">2</button>
+          <button class="tool" type="button" role="radio" aria-checked="true">3</button>
+          <button class="tool" type="button" role="radio" aria-checked="false">5</button>
+          <button class="tool" type="button" role="radio" aria-checked="false">∞</button>
+        </div>
+      </div>
+      <div class="set-row">
+        <div class="set-txt"><b>循环间停</b><small>两次重播之间的静默气口。</small></div>
+        <div class="seg set-seg" role="radiogroup" aria-label="循环间停">
+          <button class="tool" type="button" role="radio" aria-checked="false">300</button>
+          <button class="tool" type="button" role="radio" aria-checked="true">600</button>
+          <button class="tool" type="button" role="radio" aria-checked="false">1000</button>
+          <button class="tool" type="button" role="radio" aria-checked="false">1500</button>
+        </div>
+      </div>
+      <div class="set-row">
+        <div class="set-txt"><b>默认速度</b><small>新进入课程时使用；屏内可临时调整。</small></div>
+        <div class="seg set-seg" role="radiogroup" aria-label="默认速度">
+          <button class="tool" type="button" role="radio" aria-checked="false">0.75×</button>
+          <button class="tool" type="button" role="radio" aria-checked="true">1.0×</button>
+          <button class="tool" type="button" role="radio" aria-checked="false">1.25×</button>
+        </div>
+      </div>
+      <p class="effect-note"><svg><use href="#i-clock"/></svg>下一句生效 · 当前句不打断</p>
+    </section>
+
+    <section class="set-sec" aria-labelledby="judge-title">
+      <h3 id="judge-title">判定</h3>
+      <div class="set-row">
+        <div class="set-txt"><b>填满自动判分</b><small>整句填满且全对时自动交卷；关闭后手动回车判分。</small></div>
+        <button class="switch" type="button" role="switch" aria-checked="true" aria-label="填满自动判分"></button>
+      </div>
+      <div class="set-row">
+        <div class="set-txt"><b>大小写等价</b><small>The = the</small></div>
+        <button class="switch" type="button" role="switch" aria-checked="true" aria-label="大小写等价"></button>
+      </div>
+      <div class="set-row">
+        <div class="set-txt"><b>标点剥离</b><small>judge my vow. = judge my vow</small></div>
+        <button class="switch" type="button" role="switch" aria-checked="true" aria-label="标点剥离"></button>
+      </div>
+      <div class="set-row">
+        <div class="set-txt"><b>撇号等价</b><small>don't = dont · 词内撇号不拆槽</small></div>
+        <button class="switch" type="button" role="switch" aria-checked="true" aria-label="撇号等价"></button>
+      </div>
+      <div class="set-row">
+        <div class="set-txt"><b>连字符等价</b><small>co-operate = cooperate</small></div>
+        <button class="switch" type="button" role="switch" aria-checked="false" aria-label="连字符等价"></button>
+      </div>
+      <div class="set-row">
+        <div class="set-txt"><b>严格模式</b><small>关闭全部容错等价；大小写、标点、撇号与连字符都必须逐字一致。</small></div>
+        <button class="switch" type="button" role="switch" aria-checked="false" aria-label="严格模式"></button>
+      </div>
+      <p class="effect-note"><svg><use href="#i-clock"/></svg>规则变更下一句生效 · 答案与输入走同一口径</p>
+    </section>
+
+    <section class="set-sec" aria-labelledby="display-title">
+      <h3 id="display-title">显示</h3>
+      <div class="set-row">
+        <div class="set-txt"><b>双语翻译</b><small>在句单、听写检查态与复盘出处下方显示中文辅助译文。</small></div>
+        <button class="switch" type="button" role="switch" aria-checked="false" aria-label="双语翻译"></button>
+      </div>
+    </section>
+
+    <section class="set-sec" aria-labelledby="data-title">
+      <h3 id="data-title">数据</h3>
+      <div class="backup-row">
+        <div><div class="title">持久化存储已开启</div><div class="desc">IndexedDB 正常 · 已用 12.4 MB / 配额约 2.0 GB</div></div>
+        <span class="chip chip-good"><svg><use href="#i-check"/></svg>正常</span>
+      </div>
+      <div class="backup-row">
+        <div><div class="title">备份导出</div><div class="desc">课程、成绩、错词本与设置一并导出 JSON。</div></div>
+        <button class="btn btn-ghost btn-40" type="button"><svg><use href="#i-download"/></svg>备份导出</button>
+      </div>
+      <div class="danger-zone">
+        <div class="danger-title"><svg><use href="#i-trash"/></svg>独立危险区</div>
+        <p class="danger-copy">清除全部数据会删除本机课程、成绩、错词本与设置。控件需要二次点击确认。</p>
+        <button class="btn confirm-btn btn-40" id="clear-all" type="button">清除全部数据</button>
+      </div>
+    </section>
+
+    <footer class="dialog-foot">
+      <span class="note">改动即存本机浏览器 · 刷新后仍生效</span>
+      <button class="btn btn-primary btn-40" type="button" data-close-settings>完成</button>
+    </footer>
+  </section>
+</div>
+
+<script>
+  (function () {
+    var q = new URLSearchParams(location.search);
+    var t = q.get('theme');
+    if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
+    if (q.get('static') === '1') document.documentElement.setAttribute('data-static', '');
+    var layer = document.getElementById('settings-layer');
+    var dialog = layer.querySelector('[role="dialog"]');
+    var gear = document.querySelector('[data-open-settings]');
+    function open() {
+      layer.hidden = false;
+      document.body.style.overflow = 'hidden';
+      dialog.focus({ preventScroll: true });
+    }
+    function close() {
+      layer.hidden = true;
+      document.body.style.overflow = '';
+      gear.focus({ preventScroll: true });
+    }
+    document.querySelectorAll('[data-open-settings]').forEach(function (b) { b.addEventListener('click', open); });
+    document.querySelectorAll('[data-close-settings]').forEach(function (b) { b.addEventListener('click', close); });
+    layer.addEventListener('click', function (e) { if (e.target === layer) close(); });
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && !layer.hidden) close(); });
+    if (q.get('open') === '1') open();
+
+    var clear = document.getElementById('clear-all');
+    var timer = 0;
+    clear.addEventListener('click', function () {
+      var armed = clear.classList.contains('armed');
+      clearTimeout(timer);
+      clear.classList.toggle('armed', !armed);
+      clear.textContent = armed ? '清除全部数据' : '确认清除全部数据';
+      if (!armed) timer = setTimeout(function () {
+        clear.classList.remove('armed');
+        clear.textContent = '清除全部数据';
+      }, 5000);
+    });
+  })();
+</script>
+</body>
+</html>

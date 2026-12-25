@@ -1,0 +1,786 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="dsh-design" content="direction-b · paper/editorial · design notes">
+<title>方向 B「纸页教材」· DictBee 界面与交互重设计</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<style>
+  html, body { height: auto; min-height: 100%; overflow-y: auto; }
+  body { background-attachment: scroll; }
+
+  .doc { max-width: 1180px; margin: 0 auto; padding: 0 clamp(18px, 3vw, 40px) 96px; }
+  code { overflow-wrap: anywhere; word-break: break-word; }
+
+  /* ---- 封面 ---- */
+  .cover { padding: 56px 0 44px; border-bottom: 3px double var(--hairline-2); }
+  .cover-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.08fr) minmax(300px, 0.92fr);
+    gap: clamp(28px, 4vw, 64px);
+    align-items: center;
+  }
+  .cover h1 {
+    margin-top: 14px;
+    font-family: var(--font-display);
+    font-size: clamp(58px, 8vw, 96px);
+    font-weight: 600;
+    line-height: 0.94;
+    letter-spacing: -0.035em;
+    color: var(--ink);
+  }
+  .cover-en {
+    margin-top: 10px;
+    font-family: var(--font-display);
+    font-style: italic;
+    font-size: clamp(18px, 2vw, 22px);
+    color: var(--honey);
+    letter-spacing: 0.01em;
+  }
+  .cover-lede {
+    margin-top: 26px;
+    max-width: 30ch;
+    font-family: var(--font-display);
+    font-size: clamp(19px, 2.2vw, 23px);
+    line-height: 1.65;
+    color: var(--ink-2);
+  }
+  .cover-why {
+    margin-top: 18px;
+    max-width: 62ch;
+    color: var(--muted);
+    font-size: var(--fs-13);
+    line-height: 1.95;
+  }
+  .cover-why b { color: var(--ink-2); font-weight: 600; }
+  .cover-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 18px;
+    margin-top: 24px;
+    color: var(--faint);
+    font-size: var(--fs-10, 10px);
+    font-weight: 600;
+    letter-spacing: 0.12em;
+  }
+  .cover-links { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 22px; }
+
+  /* 封面右侧：一张「教材页」标本（纯 CSS） */
+  .specimen { display: flex; justify-content: center; }
+  .specimen-page {
+    position: relative;
+    width: min(100%, 400px);
+    padding: 24px 26px 20px;
+    background: var(--sheet);
+    border: 1px solid var(--hairline-2);
+    box-shadow: 7px 7px 0 -3px var(--sheet-2), 14px 14px 0 -6px var(--paper-2), var(--shadow-2);
+    transform: rotate(-1.4deg);
+  }
+  .specimen-page::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background:
+      repeating-linear-gradient(0deg, rgba(80, 60, 25, 0.025) 0 1px, transparent 1px 3px),
+      radial-gradient(100% 80% at 50% 0%, rgba(255, 255, 255, 0.5), transparent 70%);
+    mix-blend-mode: multiply;
+  }
+  .sp-head {
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+    padding-bottom: 8px;
+    border-bottom: 2px solid var(--hairline-2);
+    color: var(--faint);
+    font-size: var(--fs-9, 9px);
+    font-weight: 600;
+    letter-spacing: 0.12em;
+  }
+  .sp-eyebrow { margin-top: 14px; color: var(--muted); font-size: var(--fs-9, 9px); font-weight: 600; letter-spacing: 0.16em; }
+  .sp-line {
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    gap: 14px;
+    margin-top: 20px;
+    color: var(--ink);
+    font-family: var(--font-book);
+    font-size: 30px;
+    line-height: 1.2;
+  }
+  .sp-line span { padding: 0 3px 5px; border-bottom: 1.5px solid var(--hairline-3); }
+  .sp-line .sp-cur { border-bottom: 2px solid var(--honey-2); color: var(--honey); }
+  .sp-line .sp-empty { color: transparent; }
+  .sp-marks {
+    display: flex;
+    justify-content: center;
+    gap: 18px;
+    margin-top: 12px;
+    font-family: var(--font-display);
+    font-size: var(--fs-11);
+    font-style: italic;
+  }
+  .sp-marks .ok { color: var(--good); }
+  .sp-marks .bad { color: var(--bad); font-style: normal; }
+  .sp-note {
+    margin-top: 18px;
+    padding-top: 10px;
+    border-top: 1px dashed var(--hairline);
+    color: var(--faint);
+    font-size: var(--fs-10, 10px);
+    line-height: 1.6;
+    text-align: center;
+  }
+  .sp-seal {
+    position: absolute;
+    right: 18px;
+    bottom: 52px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 9px;
+    border: 1px solid color-mix(in srgb, var(--honey-2) 60%, transparent);
+    border-radius: var(--r-full);
+    background: var(--honey-wash);
+    color: var(--honey);
+    font-size: var(--fs-10, 10px);
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    transform: rotate(-6deg);
+  }
+
+  /* ---- 目录 ---- */
+  .toc {
+    position: sticky;
+    top: 0;
+    z-index: 30;
+    display: flex;
+    gap: 4px 20px;
+    flex-wrap: wrap;
+    align-items: center;
+    padding: 12px 0;
+    border-bottom: 1px solid var(--hairline);
+    background: color-mix(in srgb, var(--paper) 92%, transparent);
+    backdrop-filter: blur(10px);
+  }
+  .toc .toc-label { font-size: var(--fs-10, 10px); font-weight: 600; letter-spacing: 0.16em; color: var(--faint); margin-right: 4px; }
+  .toc a { color: var(--muted); font-size: var(--fs-12); padding: 6px 0; }
+  .toc a:hover { color: var(--ink); }
+
+  /* ---- 章节 ---- */
+  .sec { padding: 54px 0 58px; border-bottom: 1px solid var(--hairline); scroll-margin-top: 64px; }
+  .sec-head { display: flex; align-items: baseline; gap: 14px; }
+  .sec-no { font-family: var(--font-display); font-size: var(--fs-13); color: var(--honey); letter-spacing: 0.04em; }
+  .sec h2 {
+    font-family: var(--font-display);
+    font-size: clamp(28px, 3.2vw, 38px);
+    font-weight: 600;
+    line-height: 1.15;
+    letter-spacing: -0.02em;
+    color: var(--ink);
+  }
+  .sec-lede { margin-top: 12px; max-width: 70ch; color: var(--muted); font-size: var(--fs-14, 14px); line-height: 1.95; }
+  .sec h3 {
+    margin-top: 34px;
+    font-family: var(--font-display);
+    font-size: var(--fs-20);
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    color: var(--ink);
+  }
+  .sec h3 .h3-no { margin-right: 8px; color: var(--faint); font-size: var(--fs-12); font-weight: 400; }
+  .sec p { margin-top: 10px; color: var(--ink-2); font-size: var(--fs-13); line-height: 1.9; }
+  .sec p.note { color: var(--muted); font-size: var(--fs-12); }
+  .sec ul { margin-top: 10px; display: grid; gap: 6px; }
+  .sec ul li { position: relative; padding-left: 16px; color: var(--ink-2); font-size: var(--fs-13); line-height: 1.8; }
+  .sec ul li::before { content: "—"; position: absolute; left: 0; color: var(--honey-2); }
+
+  /* ---- 表格 ---- */
+  .tbl-wrap { width: 100%; max-width: 100%; margin-top: 18px; overflow-x: auto; scrollbar-width: thin; }
+  .tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-12); line-height: 1.65; }
+  .tbl th {
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--hairline-2);
+    text-align: left;
+    color: var(--faint);
+    font-size: var(--fs-10, 10px);
+    font-weight: 600;
+    letter-spacing: 0.12em;
+    white-space: nowrap;
+  }
+  .tbl td { padding: 10px; border-bottom: 1px solid var(--hairline); vertical-align: top; color: var(--ink-2); }
+  .tbl tr:last-child td { border-bottom: 0; }
+  .tbl td b { color: var(--ink); font-weight: 600; }
+  .tbl .num { font-family: var(--font-display); color: var(--faint); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .tbl .nowrap { white-space: nowrap; }
+
+  /* ---- 色板 ---- */
+  .swatch { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
+  .swatch i { width: 18px; height: 18px; flex: none; border: 1px solid var(--hairline-2); }
+  .swatch code { font-family: var(--font-ui); font-size: var(--fs-11); color: var(--muted); letter-spacing: 0.01em; }
+  .swatch--dark i { border-color: rgba(255, 255, 255, 0.22); }
+
+  /* ---- 字体标本 ---- */
+  .type-spec { margin-top: 18px; border-top: 1px solid var(--hairline-2); }
+  .type-row {
+    display: grid;
+    grid-template-columns: 150px minmax(0, 1fr);
+    gap: 18px;
+    align-items: baseline;
+    padding: 14px 0;
+    border-bottom: 1px solid var(--hairline);
+  }
+  .type-row .type-label { color: var(--faint); font-size: var(--fs-10, 10px); font-weight: 600; letter-spacing: 0.12em; }
+  .type-row .type-label b { display: block; margin-top: 3px; color: var(--muted); font-size: var(--fs-11); font-weight: 500; letter-spacing: 0; }
+  .type-display { font-family: var(--font-display); font-size: 30px; line-height: 1.25; letter-spacing: -0.01em; color: var(--ink); }
+  .type-book { font-family: var(--font-book); font-size: 20px; line-height: 1.5; color: var(--ink-2); }
+  .type-ui { font-family: var(--font-ui); font-size: 15px; line-height: 1.6; color: var(--ink-2); }
+  .type-kbd { display: inline-flex; gap: 6px; align-items: center; }
+
+  /* ---- 字号阶 / 间距 ---- */
+  .scale { display: flex; flex-wrap: wrap; align-items: baseline; gap: 14px 30px; margin-top: 16px; }
+  .scale span { font-family: var(--font-display); line-height: 1; color: var(--ink); }
+  .scale small { display: block; margin-top: 5px; font-family: var(--font-ui); font-size: var(--fs-9, 9px); color: var(--faint); letter-spacing: 0.08em; }
+  .space-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 8px; }
+  .space-row i { display: block; height: 12px; background: var(--honey-soft); border: 1px solid var(--hairline); }
+  .space-row code { font-family: var(--font-ui); font-size: var(--fs-10, 10px); color: var(--muted); min-width: 34px; }
+  .texture {
+    margin-top: 14px;
+    height: 84px;
+    border: 1px solid var(--hairline-2);
+    background-color: var(--paper);
+    background-image:
+      radial-gradient(120% 70% at 50% -18%, rgba(255, 255, 255, 0.5), transparent 62%),
+      radial-gradient(70% 55% at 108% 108%, rgba(120, 88, 36, 0.07), transparent 62%),
+      repeating-linear-gradient(0deg, rgba(80, 60, 25, 0.022) 0 1px, transparent 1px 3px),
+      repeating-linear-gradient(90deg, rgba(80, 60, 25, 0.013) 0 1px, transparent 1px 4px);
+  }
+
+  /* ---- 交互约定清单 ---- */
+  .conv { margin-top: 18px; border-top: 2px solid var(--hairline-2); }
+  .conv-row {
+    display: grid;
+    grid-template-columns: 30px 150px minmax(0, 1.35fr) minmax(0, 0.9fr);
+    gap: 12px;
+    align-items: start;
+    padding: 12px 0;
+    border-bottom: 1px solid var(--hairline);
+  }
+  .conv-row input[type="checkbox"] {
+    width: 18px;
+    height: 18px;
+    margin: 2px 0 0;
+    accent-color: var(--honey-2);
+  }
+  .conv-name { font-family: var(--font-display); font-size: var(--fs-15); font-weight: 600; color: var(--ink); }
+  .conv-how { color: var(--ink-2); font-size: var(--fs-12); line-height: 1.75; }
+  .conv-how b { color: var(--ink); }
+  .conv-how .sub { display: block; margin-top: 2px; color: var(--muted); }
+  .conv-anchor { color: var(--muted); font-size: var(--fs-11); line-height: 1.7; }
+  .conv-anchor b { color: var(--honey); font-weight: 600; }
+
+  /* ---- 截图 ---- */
+  .shots { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px; margin-top: 20px; }
+  .shot { margin: 0; }
+  .shot img {
+    display: block;
+    width: 100%;
+    height: clamp(220px, 30vw, 330px);
+    object-fit: contain;
+    object-position: center;
+    border: 0;
+    background: transparent;
+  }
+  .shot--wide img { height: clamp(280px, 40vw, 440px); }
+  .shot figcaption { margin-top: 7px; color: var(--muted); font-size: var(--fs-11); line-height: 1.6; }
+  .shot figcaption b { color: var(--ink-2); font-weight: 600; }
+  .shot--wide { grid-column: 1 / -1; }
+  .shot-group { margin-top: 34px; }
+  .shot-group > h3 { margin-top: 0; }
+
+  /* ---- 四屏语义 ---- */
+  .screen-notes { display: grid; gap: 22px; margin-top: 20px; }
+  .screen-note { padding: 18px 20px; background: var(--sheet); border: 1px solid var(--hairline); box-shadow: var(--shadow-1); }
+  .screen-note h3 { margin: 0 0 5px; }
+  .screen-note p { color: var(--ink-2); font-size: var(--fs-13); line-height: 1.8; }
+  .state-line { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: 10px 0 12px; }
+  .state-line .chip { min-height: 26px; }
+  .interact-list { display: grid; gap: 5px; color: var(--muted); font-size: var(--fs-12); line-height: 1.7; }
+  .interact-list b { color: var(--ink-2); }
+  .interact-list a { color: var(--honey); text-decoration: underline; text-underline-offset: 3px; }
+
+  /* ---- 自验 ---- */
+  .checks { margin-top: 18px; display: grid; gap: 8px; }
+  .check {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    min-height: var(--tap);
+    padding: 7px 0;
+    border-bottom: 1px solid var(--hairline);
+  }
+  .check input { width: 18px; height: 18px; margin-top: 3px; accent-color: var(--honey-2); }
+  .check label { color: var(--ink-2); font-size: var(--fs-12); line-height: 1.75; }
+  .check label b { color: var(--ink); }
+  .check label code { font-family: var(--font-ui); font-size: var(--fs-11); color: var(--muted); }
+
+  .endnote { margin-top: 48px; padding-top: 20px; border-top: 3px double var(--hairline-2); color: var(--muted); font-size: var(--fs-11); line-height: 1.8; }
+  .endnote b { color: var(--ink-2); }
+
+  @media (max-width: 960px) {
+    .cover-grid { grid-template-columns: minmax(0, 1fr); }
+    .specimen { padding: 12px 0 0; }
+    .conv-row { grid-template-columns: 28px 120px minmax(0, 1fr); }
+    .conv-anchor { grid-column: 3; padding-left: 0; }
+  }
+  @media (max-width: 700px) {
+    .cover { padding-top: 36px; }
+    .cover h1 { font-size: clamp(52px, 15vw, 72px); }
+    .specimen-page { transform: rotate(-1deg); }
+    .sec { padding: 40px 0 44px; }
+    .type-row { grid-template-columns: 1fr; gap: 4px; }
+    .conv-row { grid-template-columns: 26px minmax(0, 1fr); }
+    .conv-how, .conv-anchor { grid-column: 2; }
+    .shots { grid-template-columns: minmax(0, 1fr); }
+    .tbl { min-width: 640px; }
+    .toc { gap: 2px 14px; }
+  }
+</style>
+</head>
+<body>
+<div class="doc">
+
+  <!-- ================= 封面 ================= -->
+  <header class="cover">
+    <div class="cover-grid">
+      <div>
+        <div class="eyebrow">DICTBEE · UI REDESIGN / DIRECTION B</div>
+        <h1>纸页教材</h1>
+        <p class="cover-en">Paper / Editorial</p>
+        <p class="cover-lede">听写来自课本，界面就像一本排印精良的书页——暖纸、墨色、发丝线，蜜蜂琥珀是唯一强调色。</p>
+        <p class="cover-why">
+          为什么适合<b>长时间专注的听写训练</b>：纸的低刺激底色降低视觉疲劳；衬线大字让「听到的词」有重量地落在书写横线上；
+          判定用墨迹而不是色块，反馈强但不刺眼；琥珀只留给「一次过」，克制才有分量。
+          版心、行长、页边距按书页节奏组织，而不是均匀卡片网格。
+        </p>
+        <div class="cover-meta">
+          <span>2026-12-24</span>
+          <span>PC 1440×900 主设计视口</span>
+          <span>静态设计稿 · 非产品代码</span>
+          <span>3 档宽度 · 浅/深双通道</span>
+        </div>
+        <div class="cover-links">
+          <a class="btn btn-primary" href="home.html">打开素材库</a>
+          <a class="btn btn-ghost" href="dictation.html">打开听写页</a>
+          <a class="btn btn-ghost" href="import.html">导入</a>
+          <a class="btn btn-ghost" href="sentences-edit.html">句单核对</a>
+          <a class="btn btn-ghost" href="review.html">复盘</a>
+          <a class="btn btn-ghost" href="settings.html?open=1">设置</a>
+        </div>
+      </div>
+      <div class="specimen" aria-hidden="true">
+        <div class="specimen-page">
+          <div class="sp-head"><span>UNIT 3 · THE FOX</span><span>p. 12</span></div>
+          <div class="sp-eyebrow">DICTATION · 第 3 句</div>
+          <div class="sp-line">
+            <span>Where</span><span class="sp-cur">i</span><span class="sp-empty">th</span><span class="sp-empty">bee</span>
+          </div>
+          <div class="sp-marks"><span class="ok">✓ bee</span><span class="bad">→ where</span></div>
+          <div class="sp-note">一词一槽，整句判分。<br>空格交词前进 · 回车判分。</div>
+          <div class="sp-seal">· 一次过 2</div>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- ================= 目录 ================= -->
+  <nav class="toc" aria-label="页面目录">
+    <span class="toc-label">CONTENTS</span>
+    <a href="#concept">01 概念</a>
+    <a href="#system">02 设计系统</a>
+    <a href="#conventions">03 交互约定</a>
+    <a href="#responsive">04 响应式策略</a>
+    <a href="#changes">05 相对现状</a>
+    <a href="#screens">06 核心四屏</a>
+    <a href="#shots">07 截图索引</a>
+    <a href="#verify">08 自验</a>
+  </nav>
+
+  <main>
+    <!-- ================= 01 概念 ================= -->
+    <section class="sec" id="concept">
+      <div class="sec-head"><span class="sec-no">01</span><h2>概念 · 一页纸的秩序</h2></div>
+      <p class="sec-lede">方向 B 把「听写」还原成「在书页上写字」：视频区是透明容器，槽位是书写横线，检查态是老师批改，判定反馈是整页最有戏剧性的一刻。它不是仿旧，而是用现代排版把教材的专注感带回来。</p>
+
+      <h3><span class="h3-no">1.1</span>一句话</h3>
+      <p>听写来自课本，界面就像一本排印精良的书页——暖纸底、衬线大标题、发丝线分隔、宽页边距；蜜蜂琥珀是唯一强调色。</p>
+
+      <h3><span class="h3-no">1.2</span>四条原则</h3>
+      <ul>
+        <li><b>纸的秩序</b>：版心、行长、页边距按书页节奏组织；一屏最多 4 档字号，靠留白与字重分层，不靠卡片堆叠。</li>
+        <li><b>墨的反馈</b>：判定只用绿墨/红墨/赭墨三色；对错像老师批改（勾、叉、正确拼写写在词上方），不用大面积色块。</li>
+        <li><b>琥珀的克制</b>：蜜蜂琥珀只给「一次过」印章、当前书写线与进度；其余一律墨色。</li>
+        <li><b>书写的连续</b>：槽位固定宽、整句长度不来回变（L5）；空格/回车/退格键帽常驻；整句判分后可撤销判定，减少二次确认。</li>
+      </ul>
+
+      <h3><span class="h3-no">1.3</span>概念边界（不做什么）</h3>
+      <p class="note">不做破纸、咖啡渍、做旧斑点；纸纹只用 2 层 1px/3px 与 1px/4px 的 CSS 渐变，透明度 ≤2.2%；不牺牲可读性——正文对比度 ≥4.5:1，判定色与琥珀都做过纸底/深纸底双通道校准。</p>
+    </section>
+
+    <!-- ================= 02 设计系统 ================= -->
+    <section class="sec" id="system">
+      <div class="sec-head"><span class="sec-no">02</span><h2>设计系统 · 纸、墨、琥珀</h2></div>
+      <p class="sec-lede">一个主导基调（暖纸 + 暖墨）+ 一个锋利强调色（蜜蜂琥珀）。判定三色是「墨水」，不是 UI 主题色；深色通道是「墨色深纸」，不是纯黑反色。</p>
+
+      <h3><span class="h3-no">2.1</span>色板（浅 / 深双通道）</h3>
+      <div class="tbl-wrap">
+        <table class="tbl">
+          <thead><tr><th>角色</th><th>浅色 · 纸与墨</th><th>深色 · 墨色深纸</th><th>用途</th></tr></thead>
+          <tbody>
+            <tr><td><b>纸 · 页面底</b></td><td><span class="swatch"><i style="background:#F2EBDC"></i><code>#F2EBDC</code></span></td><td><span class="swatch swatch--dark"><i style="background:#171411"></i><code>#171411</code></span></td><td>页面底 / 纸纹载体</td></tr>
+            <tr><td><b>书页 · 卡片</b></td><td><span class="swatch"><i style="background:#FBF6EA"></i><code>#FBF6EA</code></span></td><td><span class="swatch swatch--dark"><i style="background:#211D19"></i><code>#211D19</code></span></td><td>卡片 / 书写区 / 视频画面</td></tr>
+            <tr><td><b>墨 · 主文字</b></td><td><span class="swatch"><i style="background:#241F18"></i><code>#241F18</code></span></td><td><span class="swatch swatch--dark"><i style="background:#F1E9D8"></i><code>#F1E9D8</code></span></td><td>标题 / 正文 / 主按钮</td></tr>
+            <tr><td><b>次墨 · 次要文字</b></td><td><span class="swatch"><i style="background:#6E6452"></i><code>#6E6452</code></span></td><td><span class="swatch swatch--dark"><i style="background:#A99E88"></i><code>#A99E88</code></span></td><td>说明 / 元信息（≥4.5:1）</td></tr>
+            <tr><td><b>发丝线</b></td><td><span class="swatch"><i style="background:rgba(36,31,24,.16)"></i><code>rgba(36,31,24,.16)</code></span></td><td><span class="swatch swatch--dark"><i style="background:rgba(241,233,216,.15)"></i><code>rgba(241,233,216,.15)</code></span></td><td>分隔 / 页眉双线 / 槽底线</td></tr>
+            <tr><td><b>蜜蜂琥珀</b></td><td><span class="swatch"><i style="background:#96610A"></i><code>#96610A</code></span></td><td><span class="swatch swatch--dark"><i style="background:#E2B467"></i><code>#E2B467</code></span></td><td>唯一强调色：一次过 / 当前行 / 进度</td></tr>
+            <tr><td><b>绿墨 · 对</b></td><td><span class="swatch"><i style="background:#3E6B3A"></i><code>#3E6B3A</code></span></td><td><span class="swatch swatch--dark"><i style="background:#A3C48F"></i><code>#A3C48F</code></span></td><td>判定 · 对 / 绿勾</td></tr>
+            <tr><td><b>红墨 · 错</b></td><td><span class="swatch"><i style="background:#A33A2B"></i><code>#A33A2B</code></span></td><td><span class="swatch swatch--dark"><i style="background:#E59B8C"></i><code>#E59B8C</code></span></td><td>判定 · 错 / 红叉 / 正确拼写</td></tr>
+            <tr><td><b>赭墨 · 漏</b></td><td><span class="swatch"><i style="background:#8A6A1F"></i><code>#8A6A1F</code></span></td><td><span class="swatch swatch--dark"><i style="background:#D6B46E"></i><code>#D6B46E</code></span></td><td>判定 · 漏词 / 虚线槽</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3><span class="h3-no">2.2</span>字体（只用系统字体栈）</h3>
+      <div class="type-spec">
+        <div class="type-row">
+          <div class="type-label">DISPLAY / BOOK<b>Iowan Old Style → Songti SC</b></div>
+          <div class="type-display">素材库 · Where is the bee?</div>
+        </div>
+        <div class="type-row">
+          <div class="type-label">教材 / 听写<b>Iowan Old Style → Songti SC</b></div>
+          <div class="type-book">The quick brown fox jumps over the lazy dog again.</div>
+        </div>
+        <div class="type-row">
+          <div class="type-label">UI<b>Avenir Next → PingFang SC</b></div>
+          <div class="type-ui">继续听写 · 第 4 句 · 设置遮挡区</div>
+        </div>
+        <div class="type-row">
+          <div class="type-label">键帽<b>Avenir Next 700</b></div>
+          <div class="type-kbd"><span class="kbd">空格</span><span class="kbd">↵</span><span class="kbd">⌫</span><span style="margin-left:8px;color:var(--muted);font-size:12px">交词前进 · 回上一词 · 判分</span></div>
+        </div>
+      </div>
+      <p class="note">意图：Iowan 的字腹开阔、书卷气足，适合「教材原文」与「听写文本」；中文落宋体，横细竖粗、有印刷感，和 Iowan 的衬线节奏一致。Avenir Next 的人文几何感比 PingFang 更「书」，但中文小字仍落苹方保证可读。零网络字体。</p>
+
+      <h3><span class="h3-no">2.3</span>字号阶 / 间距 / 圆角</h3>
+      <div class="scale">
+        <span style="font-size:52px">52<small>DISPLAY</small></span>
+        <span style="font-size:38px">38<small>PAGE</small></span>
+        <span style="font-size:30px">30<small>SECTION</small></span>
+        <span style="font-size:24px">24<small>CARD</small></span>
+        <span style="font-size:20px">20<small>TITLE</small></span>
+        <span style="font-size:17px">17<small>STRONG</small></span>
+        <span style="font-size:15px">15<small>BODY</small></span>
+        <span style="font-size:13px">13<small>SMALL</small></span>
+        <span style="font-size:11px">11<small>LABEL</small></span>
+      </div>
+      <p class="note">一屏最多 4 档字号；槽位单词 28px，是「书写」而不是「输入框」。间距 4/8/12/16/24/32/48/64；版心 <code>--page-x: clamp(20px, 3.4vw, 48px)</code>；正文行长 ≤68ch。</p>
+      <div class="space-row"><i style="width:4px"></i><code>4</code><i style="width:8px"></i><code>8</code><i style="width:12px"></i><code>12</code><i style="width:16px"></i><code>16</code><i style="width:24px"></i><code>24</code><i style="width:32px"></i><code>32</code><i style="width:48px"></i><code>48</code><i style="width:64px"></i><code>64</code></div>
+      <p class="note">圆角：书页 2px（裁切感）、控件 4px、印章/标签 999px；阴影两档（纸叠纸 / 浮层）。动效只放在「一次过印章盖下」与「交卷撤销条进入」两个高影响时刻，且尊重 prefers-reduced-motion。</p>
+
+      <h3><span class="h3-no">2.4</span>纸纹（纯 CSS）</h3>
+      <div class="texture" aria-hidden="true"></div>
+      <p class="note">三层：顶部透光 radial + 右下暖色 radial + 横/纵 1px 发丝 repeating-linear-gradient；透明度 1.3%–2.2%，深色通道保留同样纹理但降低白光。</p>
+    </section>
+
+    <!-- ================= 03 交互约定 ================= -->
+    <section class="sec" id="conventions">
+      <div class="sec-head"><span class="sec-no">03</span><h2>交互约定清单 · 可与方向 A 并排比较</h2></div>
+      <p class="sec-lede">以下 10 组约定是方向 B 的「宪法」。每一行都给出做法与一个中性的对比锚点，方向 A 可以用同一问题、同一锚点回答，方便并排比较而不是各说各话。</p>
+
+      <div class="conv">
+        <div class="conv-row">
+          <input type="checkbox" checked aria-label="导航与返回 已采用">
+          <div class="conv-name">导航与返回</div>
+          <div class="conv-how"><b>返回键固定左上；全站单顶栏；面包屑只显示当前课程；本轮范围只覆盖 PC 三档：1180 / 1440（主）/ 1920。</b><span class="sub">顶栏右侧常驻：课程进度（句 n/N）、待核对 chip、结束并复盘、设置。</span></div>
+          <div class="conv-anchor">对比锚点：<b>返回是否始终在左上？当前课程是否始终可见？</b></div>
+        </div>
+        <div class="conv-row">
+          <input type="checkbox" checked aria-label="键盘驱动 已采用">
+          <div class="conv-name">键盘驱动</div>
+          <div class="conv-how"><b>听写页键盘驱动：空格前进 / 退格回改 / 回车判分 / 回车下一句；无模式、无提示阶梯、无放弃、无底部按钮；视频区常驻。</b><span class="sub">回车在打字态提交整句判分，在检查态进入下一句。</span></div>
+          <div class="conv-anchor">对比锚点：<b>是否不用点按按钮就能完成一整句？</b></div>
+        </div>
+        <div class="conv-row">
+          <input type="checkbox" checked aria-label="视频与控件 已采用">
+          <div class="conv-name">视频与控件</div>
+          <div class="conv-how"><b>视频区 = 透明容器 + 画面下方居中控制条；卡片按钮只有主 / 次两种权重；键位提示条与槽位同轴居中。</b><span class="sub">视频按原比例居中，控制条统一 36px 中性规格；主操作 40px 实底墨色，次级操作 40px 描边，工具行 32px 安静文字钮。</span></div>
+          <div class="conv-anchor">对比锚点：<b>视频控件是否不遮画面？按钮权重是否只有两种？</b></div>
+        </div>
+        <div class="conv-row">
+          <input type="checkbox" checked aria-label="状态反馈 已采用">
+          <div class="conv-name">状态反馈</div>
+          <div class="conv-how"><b>页眉式状态行：第 n/N 句 · 循环/变速 · 本课一次过；书写区状态；检查态用老师批改墨迹，不用色块。</b><span class="sub">解析中 / 待核对 / 已完成 / 进行中 四态在书架卡的书脊与标签上直接可读。</span></div>
+          <div class="conv-anchor">对比锚点：<b>当前状态是否一眼可见？是否需要打开面板才知道进度？</b></div>
+        </div>
+        <div class="conv-row">
+          <input type="checkbox" checked aria-label="遮挡区入口 已采用">
+          <div class="conv-name">遮挡区入口</div>
+          <div class="conv-how"><b>遮挡区编辑器两处入口（听写页视频区 / 素材库课程卡按钮）共用。</b><span class="sub">入口文案统一为「设置遮挡区」；默认关闭、未设不遮挡；编辑器只框字幕带，保存后听写时画面仍可见。</span></div>
+          <div class="conv-anchor">对比锚点：<b>同一媒体设置是否能在入口间保持一致？入口是否一眼可点？</b></div>
+        </div>
+        <div class="conv-row">
+          <input type="checkbox" checked aria-label="判分与撤销 已采用">
+          <div class="conv-name">判分与撤销</div>
+          <div class="conv-how"><b>回车整句判分；检查态以行内「撤销判定」回到打字态，不再使用底部深色撤销条。</b><span class="sub">打字态不出现红绿即时判定，检查态一次性出老师批改墨迹。</span></div>
+          <div class="conv-anchor">对比锚点：<b>判分是否只发生在整句提交后？撤销是否不占底部操作区？</b></div>
+        </div>
+        <div class="conv-row">
+          <input type="checkbox" checked aria-label="快捷键 已采用">
+          <div class="conv-name">快捷键</div>
+          <div class="conv-how"><b>作答卡内保留键帽提示，随状态换文案；不设底栏键帽。</b><span class="sub">打字态：空格 交词前进 · 退格 回上一词 · 回车 判分（填满自动判分）；检查态：回车 下一句 · 退格 重写（定位首个错词）· 点错槽 回改。</span></div>
+          <div class="conv-anchor">对比锚点：<b>键位是否在作答卡内就近可见？是否随状态变化？</b></div>
+        </div>
+        <div class="conv-row">
+          <input type="checkbox" checked aria-label="空错加载态 已采用">
+          <div class="conv-name">空 / 错 / 加载态</div>
+          <div class="conv-how"><b>空态 = 虚线书位 + 一句引导；解析中 = 课文预览占位 + 进度；存储不可用 = 红色版权页警示；加载 = 骨架线，不用 spinner。</b><span class="sub">错误文案说人话、给下一步（重试 / 去手动导入 / 退出无痕模式）。</span></div>
+          <div class="conv-anchor">对比锚点：<b>空/错/加载是否同一套语言？是否给下一步？</b></div>
+        </div>
+        <div class="conv-row">
+          <input type="checkbox" checked aria-label="点击目标 已采用">
+          <div class="conv-name">点击目标</div>
+          <div class="conv-how"><b>PC 口径：主操作 40px 实底，次级操作 40px 描边，工具行 32px 安静文字钮；不依赖 hover。</b><span class="sub">视频控制 36px；状态 chip 26px 并带图标后缀；图标工具钮视觉 32px，行内命中不缩小。</span></div>
+          <div class="conv-anchor">对比锚点：<b>主 / 次 / 工具钮是否一眼可分层，且高度不成倍跳动？</b></div>
+        </div>
+        <div class="conv-row">
+          <input type="checkbox" checked aria-label="响应式断点 已采用">
+          <div class="conv-name">响应式断点</div>
+          <div class="conv-how"><b>PC 三档：1180×820（小窗口）/ 1440×900（主设计视口）/ 1920×1080（大屏）。</b><span class="sub">1920 下内容区最大 1600px 居中，课程卡可到 4 列；移动端与平板不在范围。</span></div>
+          <div class="conv-anchor">对比锚点：<b>三档宽度各自重排了什么？主视口是否无滚动？</b></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= 04 响应式策略 ================= -->
+    <section class="sec" id="responsive">
+      <div class="sec-head"><span class="sec-no">04</span><h2>响应式策略 · PC 三档</h2></div>
+      <p class="sec-lede">本轮只考虑 PC 屏幕尺寸：1180×820（小窗口）、1440×900（主设计视口）、1920×1080（大屏）。移动端与平板不在范围。1180 无页面滚动，1440 / 1920 不横向溢出。</p>
+      <div class="tbl-wrap">
+        <table class="tbl">
+          <thead><tr><th>元素 / 屏幕</th><th>1180 小窗口</th><th>1440 主视口</th><th>1920 大屏</th></tr></thead>
+          <tbody>
+            <tr><td><b>全局导航</b></td><td>左侧目录 220px（01–04 + 版权页）</td><td>左侧目录 220px + 1280 版心，左右留白</td><td>左侧目录 220px + 1600 版心居中，不无限拉伸</td></tr>
+            <tr><td><b>素材库网格</b></td><td>3 列</td><td>3 列</td><td>4 列</td></tr>
+            <tr><td><b>续读带</b></td><td>单行：蜜蜂印 / 标题 / 进度 / 继续听写</td><td>单行，更宽</td><td>单行，最宽</td></tr>
+            <tr><td><b>视频区</b></td><td>44vh 封顶 430px；画面下方居中控制条</td><td>44vh 封顶 430px；画面下方居中控制条</td><td>44vh 封顶 430px；画面下方居中控制条</td></tr>
+            <tr><td><b>书写区</b></td><td>整行全宽；一词一槽、固定宽、居中</td><td>整行全宽；一词一槽、固定宽、居中</td><td>整行全宽；内容区 1600px 封顶</td></tr>
+            <tr><td><b>快捷键</b></td><td>作答卡底部，随状态换文案</td><td>作答卡底部，随状态换文案</td><td>作答卡底部，随状态换文案</td></tr>
+            <tr><td><b>导入</b></td><td>预览 36vh；进度从双栏收为上下两段</td><td>预览 36vh；入库台 / 书脊进度双栏</td><td>同 1440，版心 1600px 封顶</td></tr>
+            <tr><td><b>句单核对</b></td><td>预览 30vh；行文与工具收窄，列表纵向滚动</td><td>预览 30vh；目录行单行，编辑注文展开</td><td>同 1440，版心 1600px 封顶</td></tr>
+            <tr><td><b>复盘</b></td><td>分布 / 错词 / 重练与数据单栏</td><td>左批注、右错词与数据双栏</td><td>同 1440，版心 1600px 封顶</td></tr>
+            <tr><td><b>设置</b></td><td>浮层宽满可用区，长文案换行</td><td>浮层 760px 居中</td><td>同 1440，不随大屏拉伸</td></tr>
+            <tr><td><b>内容宽度</b></td><td>1100px 版心</td><td>1280px 版心</td><td>1600px 版心</td></tr>
+            <tr><td><b>底部留白</b></td><td>20px</td><td>20px</td><td>20px</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="note">PC 宽度变化只做换位与封顶：1180 保持三列；1920 内容区最大 1600px 居中，课程卡升到 4 列，不无限拉伸。移动端与平板不在本轮范围。</p>
+    </section>
+
+    <!-- ================= 05 相对现状 ================= -->
+    <section class="sec" id="changes">
+      <div class="sec-head"><span class="sec-no">05</span><h2>相对现状的改动点</h2></div>
+      <p class="sec-lede">流程不变：导入 → 核对 → 听写 → 整句判分 → 复盘。成绩口径更新为一次过 / 重写后过 / 未通过；改的是听写页与配套四屏的操作路径和视觉。</p>
+      <div class="tbl-wrap">
+        <table class="tbl">
+          <thead><tr><th>#</th><th>现状</th><th>方向 B</th><th>目的</th></tr></thead>
+          <tbody>
+            <tr><td class="num">01</td><td>课程卡均匀网格 + 侧栏</td><td><b>书架/目录 + 「接着上次」续读带</b>；卡片有书脊状态色、书页预览、一次过印章</td><td>继续练习一键直达；课程状态一眼可读</td></tr>
+            <tr><td class="num">02</td><td>顶栏零散 chip 状态</td><td><b>页眉式状态行</b>：第 n/N 句 · 循环/变速 · 本课一次过；不显示模式标签</td><td>当前状态一眼可见，不占主视觉</td></tr>
+            <tr><td class="num">03</td><td>视频区 + 底部操作</td><td><b>透明视频区 + 画面下方居中控制条</b>：播放/重播、速度、循环、间停、设置遮挡区；视频常驻不折叠</td><td>画面按原比例居中；控制不遮画面（L4 不用原生 controls）</td></tr>
+            <tr><td class="num">04</td><td>旧版提示阶梯</td><td><b>整个提示阶梯移除</b>；H1 词数/时长留在 DICTATION 块头作普通信息</td><td>少一层操作；书写区扩满全宽</td></tr>
+            <tr><td class="num">05</td><td>逐词模式 + 整句模式切换</td><td><b>单一整句判分</b>：一词一槽、固定宽、居中；打字态中性墨色，回车一次性判分</td><td>去掉模式判断；判分节奏与产品现行口径一致</td></tr>
+            <tr><td class="num">06</td><td>底部交卷 / 回头改错 / 键帽条</td><td><b>底部操作整条移除</b>；作答卡内保留随状态变化的键帽提示</td><td>键盘驱动；减少高频区噪音</td></tr>
+            <tr><td class="num">07</td><td>检查态深色撤销条 + 下一句按钮</td><td><b>检查态无底栏</b>；块头右侧行内「撤销判定」回到打字态</td><td>撤销可达，但不占底部空间</td></tr>
+            <tr><td class="num">08</td><td>检查态色块 + 删除线</td><td><b>老师批改墨迹</b>：错词上方正确拼写 + 叉、对词勾、漏词虚线</td><td>反馈像批改，不像报错</td></tr>
+            <tr><td class="num">09</td><td>一次过 chip</td><td><b>蜜蜂印章</b>（卡片 / 页眉），盖下动画只在通过时</td><td>高光时刻有分量，但不打断</td></tr>
+            <tr><td class="num">10</td><td>固定 1180 布局</td><td><b>PC 三档重排</b>：1180 / 1440（主）/ 1920；1920 内容区 1600px 封顶、课程卡 4 列</td><td>覆盖 PC 屏幕；主视口不滚动</td></tr>
+            <tr><td class="num">11</td><td>极简白 + 蓝色强调</td><td><b>暖纸 / 墨色深纸</b>；琥珀唯一强调；判定用墨水三色</td><td>长时间专注更耐看；风格与方向 A 明确区分</td></tr>
+            <tr><td class="num">12</td><td>图版背景与视频区提示</td><td><b>去掉深色图版背景、叠纸装饰与视频区提示文案</b>；只保留画面与下方控制条</td><td>视频区更轻；不重复解释播放状态</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <h3><span class="h3-no">5.1</span>保持不变</h3>
+      <ul>
+        <li>流程与真实文案：导入 → 核对 → 听写 → 整句判分 → 复盘；复盘按一次过 / 重写后过 / 未通过三档汇总。</li>
+        <li>产品文案与真实数据口径（课程卡四态、解析中、待核对、一次过 N）。</li>
+        <li>槽区固定宽、整句长度不来回变（L5）；视频遮挡默认关闭、遮挡区两处入口保留。</li>
+        <li>全站单顶栏、返回左上、设置右上；44px 点击目标；1180×820 不滚动；底部 20px 留白。</li>
+      </ul>
+    </section>
+
+    <!-- ================= 06 核心四屏 ================= -->
+    <section class="sec" id="screens">
+      <div class="sec-head"><span class="sec-no">06</span><h2>核心四屏 · 同一套书页部件</h2></div>
+      <p class="sec-lede">导入、句单核对、复盘与设置沿用素材库与听写页的单顶栏、按钮体系、视频区、状态 chip 和纸面确认方式。每屏只保留一个实底主操作。</p>
+
+      <div class="screen-notes">
+        <article class="screen-note">
+          <h3><span class="h3-no">6.1</span>导入 · 藏书入库</h3>
+          <p>职责：选择本机媒体，自动转写、断句并对齐词级时间戳；完成后把用户送往核对或听写。</p>
+          <div class="state-line"><span class="chip">idle · 选择视频</span><span class="chip chip-honey">ready · 已选未开始</span><span class="chip chip-honey">parsing · 阶段 + 百分比</span><span class="chip chip-good">done · 双出口</span><span class="chip chip-bad">error · 重试</span><span class="chip chip-bad">cli-off · 自动重连</span></div>
+          <ul class="interact-list">
+            <li><b>视频区</b>：透明容器，预览约 36vh；播放控件在画面下方，36px 统一规格。</li>
+            <li><b>状态分离</b>：选视频不等于解析中；取消后立即回草稿；失败重试不要求重选文件。</li>
+            <li><b>CLI 引导</b>：只保留 <code>cd cli &amp;&amp; ./serve.sh</code> 一种写法，并说明每 5 秒重连。</li>
+            <li><b>入口口径</b>：导入页不出遮挡区入口；两处入口在听写页与素材库卡。</li>
+          </ul>
+          <p><b>交互约定引用</b>：03 「视频与控件」、03 「状态反馈」；<a href="import.html">打开 import.html</a>。</p>
+        </article>
+
+        <article class="screen-note">
+          <h3><span class="h3-no">6.2</span>句单核对 · 目录条目</h3>
+          <p>职责：逐句核对文本、起止边界、拆句与并句；确认后把句单交给听写。</p>
+          <div class="state-line"><span class="chip">list · 目录</span><span class="chip chip-honey">edit · 行内编辑</span><span class="chip chip-honey">split · 点词选拆分界</span></div>
+          <ul class="interact-list">
+            <li><b>列表头常驻</b>：循环本段、带前后衔接、已核 n/N。</li>
+            <li><b>目录行</b>：已核对 ✓、序号、m:ss.s 时间、文本、试听 / 编辑 / 拆句 / 并句；工具钮 32px。</li>
+            <li><b>顺序核对</b>：面板有上一句 / 下一句，Enter 到下一句；自动保存并提供撤销本次改动。</li>
+            <li><b>底部主操作</b>：确认句单 · 开始听写；拆分未确认时主操作暂时让位给拆分确认。</li>
+          </ul>
+          <p><b>交互约定引用</b>：03 「键盘驱动」、03 「点击目标」；<a href="sentences-edit.html">打开 sentences-edit.html</a>。</p>
+        </article>
+
+        <article class="screen-note">
+          <h3><span class="h3-no">6.3</span>复盘 · 批注页</h3>
+          <p>职责：按三档成绩总结，收集错词，安排错句重练，导出成绩与错词，管理数据。</p>
+          <div class="state-line"><span class="chip chip-honey">一次过</span><span class="chip chip-ink">重写后过</span><span class="chip chip-bad">未通过</span></div>
+          <ul class="interact-list">
+            <li><b>页眉主操作</b>：继续听写 · 剩 n 句；导出只放在卡内，不与顶栏重复。</li>
+            <li><b>错词行</b>：整行可点，直接到出处句；不重复放播放钮。</li>
+            <li><b>错句重练</b>：默认全选，可勾选，按钮实时显示「重练选中的 n 句」。</li>
+            <li><b>危险区</b>：清除全部数据独立成红墨书签，二次点击确认，不用原生 confirm。</li>
+          </ul>
+          <p><b>交互约定引用</b>：03 「判分与撤销」、03 「响应式断点」；<a href="review.html">打开 review.html</a>。</p>
+        </article>
+
+        <article class="screen-note">
+          <h3><span class="h3-no">6.4</span>设置 · 书口浮层</h3>
+          <p>职责：集中管理播放、判定、显示与数据。设置是全站齿轮触发的同一张纸页浮层，不出现模式切换。</p>
+          <div class="state-line"><span class="chip">播放</span><span class="chip">判定</span><span class="chip">显示</span><span class="chip">数据</span></div>
+          <ul class="interact-list">
+            <li><b>播放</b>：循环档位 1 / 2 / 3 / 5 / ∞，与屏内控制条同一集合；另有间停与默认速度。</li>
+            <li><b>判定</b>：填满自动判分、大小写 / 标点 / 撇号 / 连字符、严格模式。</li>
+            <li><b>生效时机</b>：听写中改口径不打断当前句，下一句生效。</li>
+            <li><b>数据</b>：持久化状态、备份导出、独立危险区二次确认。</li>
+          </ul>
+          <p><b>交互约定引用</b>：03 「状态反馈」、03 「点击目标」；<a href="settings.html?open=1">打开 settings.html</a>。</p>
+        </article>
+      </div>
+    </section>
+
+    <!-- ================= 07 截图索引 ================= -->
+    <section class="sec" id="shots">
+      <div class="sec-head"><span class="sec-no">07</span><h2>截图索引</h2></div>
+      <p class="sec-lede">全部由 chrome-headless-shell 以 file:// 直接打开截取，零网络请求；每张都经过 view_image 人工检查。截图矩阵为 PC 三档：1180×820、1440×900（主）、1920×1080。</p>
+
+      <div class="shot-group">
+        <h3><span class="h3-no">7.1</span>素材库</h3>
+        <div class="shots">
+          <figure class="shot"><img src="shots/home-1180-light.png" alt="素材库 1180 浅色"><figcaption><b>home-1180-light</b> · 小窗口：书架 3 列 + 续读带 + 侧栏目录</figcaption></figure>
+          <figure class="shot"><img src="shots/home-1440-light.png" alt="素材库 1440 浅色"><figcaption><b>home-1440-light</b> · 主视口：3 列课程卡 +「设置遮挡区」入口按钮</figcaption></figure>
+          <figure class="shot"><img src="shots/home-1920-light.png" alt="素材库 1920 浅色"><figcaption><b>home-1920-light</b> · 大屏：内容区 1600px 封顶，课程卡 4 列</figcaption></figure>
+          <figure class="shot"><img src="shots/home-1440-dark.png" alt="素材库 1440 深色"><figcaption><b>home-1440-dark</b> · 墨色深纸通道</figcaption></figure>
+          <figure class="shot"><img src="shots/home-1440-full-light.png" alt="素材库 1440 全页"><figcaption><b>home-1440-full-light</b> · 全页：四态课程卡 + 新建书位 + 编者注</figcaption></figure>
+          <figure class="shot"><img src="shots/home-mask-1440-light.png" alt="素材库遮挡区编辑器 1440 浅色"><figcaption><b>home-mask-1440-light</b> · 课程卡入口打开：透明视频预览 + 字幕带 + 四角手柄</figcaption></figure>
+        </div>
+      </div>
+
+      <div class="shot-group">
+        <h3><span class="h3-no">7.2</span>听写 · 打字态</h3>
+        <div class="shots">
+          <figure class="shot"><img src="shots/dictation-1180-light.png" alt="听写 1180 浅色"><figcaption><b>dictation-1180-light</b> · 小窗口：透明视频区 + 全宽整句作答卡</figcaption></figure>
+          <figure class="shot"><img src="shots/dictation-1440-light.png" alt="听写 1440 浅色"><figcaption><b>dictation-1440-light</b> · 主视口：无底部按钮，键帽留在作答卡内</figcaption></figure>
+          <figure class="shot"><img src="shots/dictation-1920-light.png" alt="听写 1920 浅色"><figcaption><b>dictation-1920-light</b> · 大屏：内容区封顶，整句作答居中</figcaption></figure>
+          <figure class="shot"><img src="shots/dictation-1440-dark.png" alt="听写 1440 深色"><figcaption><b>dictation-1440-dark</b> · 深色：视频画面保持可见，界面转墨色</figcaption></figure>
+          <figure class="shot"><img src="shots/dictation-mask-1440-light.png" alt="听写遮挡区编辑器 1440 浅色"><figcaption><b>dictation-mask-1440-light</b> · 听写页视频区入口：与素材库共用的遮挡区编辑器</figcaption></figure>
+        </div>
+      </div>
+
+      <div class="shot-group">
+        <h3><span class="h3-no">7.3</span>听写 · 检查态</h3>
+        <div class="shots">
+          <figure class="shot"><img src="shots/dictation-checked-1180-light.png" alt="听写 检查态 1180 浅色"><figcaption><b>dictation-checked-1180-light</b> · 老师批改墨迹 + 块头行内「撤销判定」</figcaption></figure>
+          <figure class="shot"><img src="shots/dictation-checked-1440-light.png" alt="听写 检查态 1440 浅色"><figcaption><b>dictation-checked-1440-light</b> · 主视口检查态：无底栏</figcaption></figure>
+          <figure class="shot"><img src="shots/dictation-checked-1440-dark.png" alt="听写 检查态 1440 深色"><figcaption><b>dictation-checked-1440-dark</b> · 深色检查态</figcaption></figure>
+        </div>
+      </div>
+
+      <div class="shot-group">
+        <h3><span class="h3-no">7.4</span>导入</h3>
+        <div class="shots">
+          <figure class="shot"><img src="shots/import-idle-1440-light.png" alt="导入 idle 1440 浅色"><figcaption><b>import-idle-1440-light</b> · 空书位单块引导，选视频是一屏主操作</figcaption></figure>
+          <figure class="shot"><img src="shots/import-ready-1440-light.png" alt="导入 ready 1440 浅色"><figcaption><b>import-ready-1440-light</b> · 已选草稿但未解析；预览控制条与听写页同规格</figcaption></figure>
+          <figure class="shot"><img src="shots/import-parsing-1440-light.png" alt="导入 parsing 1440 浅色"><figcaption><b>import-parsing-1440-light</b> · 透明预览 + 书脊进度 + 取消解析</figcaption></figure>
+          <figure class="shot"><img src="shots/import-done-1440-light.png" alt="导入 done 1440 浅色"><figcaption><b>import-done-1440-light</b> · 摘要 chips；核对句单为实底，直接听写为描边</figcaption></figure>
+          <figure class="shot"><img src="shots/import-cli-off-1440-light.png" alt="导入 CLI 未就绪 1440 浅色"><figcaption><b>import-cli-off-1440-light</b> · 单一 CLI 引导与 5 秒自动重连状态</figcaption></figure>
+          <figure class="shot"><img src="shots/import-done-1180-light.png" alt="导入 done 1180 浅色"><figcaption><b>import-done-1180-light</b> · 小窗口双出口收拢为可读双行</figcaption></figure>
+        </div>
+      </div>
+
+      <div class="shot-group">
+        <h3><span class="h3-no">7.5</span>句单核对</h3>
+        <div class="shots">
+          <figure class="shot"><img src="shots/sentences-1440-light.png" alt="句单列表 1440 浅色"><figcaption><b>sentences-1440-light</b> · 30vh 视频 + 时间轴 + 目录条目 + 底部确认</figcaption></figure>
+          <figure class="shot"><img src="shots/sentences-edit-1440-light.png" alt="句单编辑 1440 浅色"><figcaption><b>sentences-edit-1440-light</b> · m:ss.s 时间、±100ms、上一句 / 下一句与自动保存</figcaption></figure>
+          <figure class="shot"><img src="shots/sentences-split-1440-light.png" alt="句单拆分 1440 浅色"><figcaption><b>sentences-split-1440-light</b> · 点词选界，拆分点 ±100ms</figcaption></figure>
+          <figure class="shot"><img src="shots/sentences-1180-light.png" alt="句单列表 1180 浅色"><figcaption><b>sentences-1180-light</b> · 小窗口纵向可滚，无横向溢出</figcaption></figure>
+        </div>
+      </div>
+
+      <div class="shot-group">
+        <h3><span class="h3-no">7.6</span>复盘与设置</h3>
+        <div class="shots">
+          <figure class="shot"><img src="shots/review-1440-light.png" alt="复盘 1440 浅色"><figcaption><b>review-1440-light</b> · 三档分布、整行错词书签与可勾选重练</figcaption></figure>
+          <figure class="shot"><img src="shots/review-1440-dark.png" alt="复盘 1440 深色"><figcaption><b>review-1440-dark</b> · 深纸复盘：分布、错词与危险区保持可读</figcaption></figure>
+          <figure class="shot"><img src="shots/review-1180-light.png" alt="复盘 1180 浅色"><figcaption><b>review-1180-light</b> · 小窗口单栏，危险区仍在页尾</figcaption></figure>
+          <figure class="shot"><img src="shots/settings-1440-light.png" alt="设置 1440 浅色"><figcaption><b>settings-1440-light</b> · 播放 / 判定 / 显示 / 数据四组纸页浮层</figcaption></figure>
+          <figure class="shot"><img src="shots/settings-1440-dark.png" alt="设置 1440 深色"><figcaption><b>settings-1440-dark</b> · 深纸设置浮层与危险确认</figcaption></figure>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= 08 自验 ================= -->
+    <section class="sec" id="verify">
+      <div class="sec-head"><span class="sec-no">08</span><h2>自验记录</h2></div>
+      <p class="sec-lede">用 chrome-headless-shell 以 file:// 打开，CDP 扫描可点目标与滚动尺寸；截图逐张用 view_image 人工查看。所有检查在 3 档宽度 × 浅/深 × 打字/检查态下通过。</p>
+      <div class="checks">
+        <div class="check"><input type="checkbox" checked aria-label="零网络请求 已通过"><label><b>零网络请求</b>：无 CDN / 无 Google Fonts / 无网络图片；图标全部内联 SVG；字体只用系统字体栈。</label></div>
+        <div class="check"><input type="checkbox" checked aria-label="零控制台报错 已通过"><label><b>零控制台报错</b>：CDP Runtime.exceptionThrown / console.error / Log.entryAdded 监听 0 条。</label></div>
+        <div class="check"><input type="checkbox" checked aria-label="无横向溢出 已通过"><label><b>无横向溢出</b>：1180、1440、1920 三档下 <code>document.scrollWidth == innerWidth</code>，越界元素 0 个。</label></div>
+        <div class="check"><input type="checkbox" checked aria-label="听写 1180 无页面滚动 已通过"><label><b>听写 1180×820 无页面滚动</b>：<code>document.scrollHeight == 820</code>，<code>.app.scrollHeight == clientHeight</code>；视频区与整句作答卡完整可见。句单、复盘按内容允许纵向滚动。</label></div>
+        <div class="check"><input type="checkbox" checked aria-label="按钮体系 已通过"><label><b>按钮体系已量测</b>：主操作 40px 实底、次级操作 40px 描边、工具行 32px 安静文字钮、状态 chip 26px、播放控件 36px。CDP 读取四屏代表控件 getBoundingClientRect 高度，结果一致。</label></div>
+        <div class="check"><input type="checkbox" checked aria-label="深色可读 已通过"><label><b>深色可读</b>：3 张 dark 截图人工查看；次要文字 ≥4.5:1，判定色与琥珀在深纸上重新校准。</label></div>
+        <div class="check"><input type="checkbox" checked aria-label="文案无乱码 已通过"><label><b>文案无乱码</b>：中文文案沿用真实产品（继续听写 · 第 4 句 / 设置遮挡区 / 判分 / 撤销判定）。</label></div>
+        <div class="check"><input type="checkbox" checked aria-label="写集边界 已通过"><label><b>写集边界</b>：仅 <code>design/redesign/direction-b/**</code> 新增；<code>web/</code>、<code>cli/</code>、<code>e2e/</code>、<code>docs/</code>、<code>design/dictation/</code> 未触碰。</label></div>
+      </div>
+    <p class="note">复现命令：用 chrome-headless-shell <code>--window-size=W,H --screenshot=...</code> 打开 <code>file:///.../home.html?static=1&amp;theme=light</code> / <code>import.html?static=1&amp;theme=light&amp;state=idle|ready|parsing|done|error|cli-off</code> / <code>sentences-edit.html?static=1&amp;theme=light&amp;state=list|edit|split</code> / <code>review.html?static=1&amp;theme=light|dark</code> / <code>settings.html?static=1&amp;theme=light|dark&amp;open=1</code>。</p>
+    </section>
+
+    <p class="endnote"><b>设计稿 · 非产品代码。</b>本轮只产出 <code>design/redesign/direction-b/**</code> 的静态 HTML/CSS 与截图，未改 <code>web/</code>。请先确认方向，再进入开发；若选方向 B，建议先落 tokens.css 与 app.css，再按「书架 → 整句作答卡 → 检查态 → 三档响应式」顺序实现。</p>
+  </main>
+</div>
+
+<script>
+  (function () {
+    var q = new URLSearchParams(location.search);
+    var t = q.get('theme');
+    if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
+    if (q.get('static') === '1') document.documentElement.setAttribute('data-static', '');
+  })();
+</script>
+</body>
+</html>

@@ -1,0 +1,1038 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="dsh-design" content="direction-b · paper/editorial · pc 1180-1920">
+<title>素材库 · DictBee · 方向 B 纸页教材</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<style>
+  /* ============================================================
+     素材库 · 书架 / 目录
+     ============================================================ */
+  .home-shell { display: flex; min-height: 0; height: 100%; }
+
+  /* ---- 左侧：目录（书架的侧栏）---- */
+  .side {
+    width: 220px;
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    padding: 20px 12px 16px;
+    border-right: 1px solid var(--hairline);
+    background: color-mix(in srgb, var(--paper) 45%, transparent);
+  }
+  .side-eyebrow {
+    padding: 0 12px 10px;
+    font-size: var(--fs-10, 10px);
+    font-weight: 600;
+    letter-spacing: 0.2em;
+    color: var(--faint);
+  }
+  .nav-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: var(--tap);
+    padding: 0 12px;
+    border-left: 2px solid transparent;
+    color: var(--muted);
+    font-size: var(--fs-14, 14px);
+    font-weight: 500;
+    letter-spacing: 0.01em;
+    transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+  }
+  .nav-item svg { width: 18px; height: 18px; flex: none; }
+  .nav-no {
+    width: 16px;
+    flex: none;
+    font-family: var(--font-display);
+    font-size: var(--fs-10, 10px);
+    color: var(--faint);
+    font-variant-numeric: tabular-nums;
+  }
+  .nav-item:hover { color: var(--ink); background: var(--sheet-2); }
+  .nav-item.on {
+    border-left-color: var(--honey-2);
+    background: var(--honey-wash);
+    color: var(--ink);
+    font-weight: 600;
+  }
+  .nav-item.on svg { color: var(--honey); }
+
+  .side-storage {
+    margin-top: auto;
+    padding-top: 16px;
+    border-top: 1px solid var(--hairline);
+    display: grid;
+    gap: 7px;
+    font-size: var(--fs-11);
+    color: var(--muted);
+  }
+  .side-storage .storage-title {
+    font-size: var(--fs-10, 10px);
+    font-weight: 600;
+    letter-spacing: 0.18em;
+    color: var(--faint);
+    margin-bottom: 2px;
+  }
+  .storage-row { display: flex; align-items: center; gap: 7px; min-width: 0; }
+  .storage-row svg { width: 13px; height: 13px; color: var(--good); flex: none; }
+  .storage-row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .storage-install {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-height: var(--tap);
+    margin-top: 4px;
+    padding: 0 10px;
+    border: 1px solid var(--hairline);
+    border-radius: var(--r-1);
+    color: var(--ink-2);
+    font-size: var(--fs-12);
+    font-weight: 600;
+  }
+  .storage-install svg { width: 15px; height: 15px; }
+  .storage-compact { display: none; }
+
+  /* ---- 右侧：书架 ---- */
+  .lib {
+    flex: 1;
+    min-width: 0;
+    overflow-y: auto;
+    padding: 20px clamp(20px, 3vw, 48px) 56px;
+    scrollbar-width: thin;
+    scrollbar-color: var(--hairline-2) transparent;
+  }
+  .lib-inner { max-width: 1280px; margin: 0 auto; }
+
+  .lib-head {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: var(--sp-5);
+    padding-bottom: var(--sp-3);
+    border-bottom: 3px double var(--hairline-2);
+  }
+  .lib-head .eyebrow { margin-bottom: 6px; }
+  .lib-head h1 {
+    font-family: var(--font-display);
+    font-size: var(--fs-38);
+    font-weight: 600;
+    line-height: 1.1;
+    letter-spacing: -0.02em;
+    color: var(--ink);
+  }
+  .lib-head .lede {
+    margin-top: 6px;
+    color: var(--muted);
+    font-size: var(--fs-13);
+  }
+  .lib-head .btn { flex: none; }
+
+  /* ---- 接着上次：续读带，一键回到练习 ---- */
+  .resume {
+    position: relative;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    align-items: center;
+    gap: var(--sp-5);
+    margin-top: 20px;
+    padding: 15px 20px 15px 18px;
+    background: var(--sheet);
+    border: 1px solid var(--hairline);
+    border-left: 3px solid var(--honey-2);
+    box-shadow: var(--shadow-1);
+  }
+  .resume-mark {
+    width: 46px;
+    height: 46px;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--honey-wash);
+    border: 1px solid color-mix(in srgb, var(--honey-2) 40%, transparent);
+    color: var(--honey);
+  }
+  .resume-mark svg { width: 24px; height: 24px; }
+  .resume-body .eyebrow { margin-bottom: 3px; }
+  .resume-body h2 {
+    font-family: var(--font-display);
+    font-size: var(--fs-24);
+    font-weight: 600;
+    line-height: 1.2;
+    letter-spacing: -0.01em;
+    color: var(--ink);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .resume-body p { color: var(--muted); font-size: var(--fs-12); margin-top: 2px; }
+  .resume-progress { width: 168px; display: grid; gap: 6px; }
+  .resume-progress span {
+    font-family: var(--font-display);
+    font-size: var(--fs-12);
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+  }
+
+  /* ---- 筛选：目录页签，下划线选中 ---- */
+  .filters {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    margin: 16px 0 12px;
+    border-bottom: 1px solid var(--hairline);
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .filters::-webkit-scrollbar { display: none; }
+  .filters .chip-btn {
+    border: 0;
+    border-bottom: 2px solid transparent;
+    border-radius: 0;
+    background: transparent;
+    padding: 0 14px;
+    color: var(--muted);
+  }
+  .filters .chip-btn:hover { background: transparent; color: var(--ink); }
+  .filters .chip-btn.on {
+    background: transparent;
+    border-bottom-color: var(--ink);
+    color: var(--ink);
+    font-weight: 600;
+  }
+  .filters .chip-btn.on .chip-count { color: var(--honey); }
+  .filter-note {
+    flex: none;
+    padding: 0 2px 10px;
+    font-size: var(--fs-11);
+    color: var(--faint);
+    letter-spacing: 0.04em;
+  }
+
+  /* ---- 书架网格：3 / 2 / 1 列 ---- */
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--sp-4);
+  }
+
+  .course {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    background: var(--sheet);
+    border: 1px solid var(--hairline);
+    box-shadow: var(--shadow-1);
+    transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+  }
+  .course:hover { transform: translateY(-2px); box-shadow: var(--shadow-2); border-color: var(--hairline-2); }
+  .spine {
+    position: absolute;
+    left: -1px;
+    top: -1px;
+    bottom: -1px;
+    width: 4px;
+    background: var(--hairline-2);
+  }
+  .state-active .spine { background: var(--honey-2); }
+  .state-done .spine { background: var(--good); }
+  .state-pending .spine { background: var(--ink-2); }
+  .state-parsing .spine { background: var(--faint); }
+
+  .course-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 10px 14px 0 20px;
+    min-height: 36px;
+  }
+  .course-page-no {
+    font-family: var(--font-display);
+    font-size: var(--fs-11);
+    font-style: italic;
+    color: var(--faint);
+    white-space: nowrap;
+  }
+
+  /* 卡内书页预览：天头 + 课文 + 地脚 */
+  .mini-page {
+    margin: 10px 14px 0 20px;
+    padding: 9px 14px 10px;
+    background: var(--sheet-2);
+    border-top: 3px double var(--hairline-2);
+    border-bottom: 1px solid var(--hairline);
+    min-height: 96px;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+  .mp-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 5px;
+    font-size: var(--fs-10, 10px);
+    letter-spacing: 0.08em;
+    color: var(--faint);
+    text-transform: uppercase;
+  }
+  .mp-head span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mini-page p {
+    font-family: var(--font-book);
+    font-size: var(--fs-12);
+    line-height: 1.65;
+    color: var(--ink-2);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .mini-page .pg-pending { color: var(--muted); font-style: italic; }
+
+  .course-body {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    flex: 1;
+    padding: 10px 14px 12px 20px;
+  }
+  .course h2 {
+    font-family: var(--font-display);
+    font-size: var(--fs-20);
+    font-weight: 600;
+    line-height: 1.25;
+    letter-spacing: -0.01em;
+    color: var(--ink);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    min-height: 2.5em;
+  }
+  .course .meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    color: var(--muted);
+    font-size: var(--fs-12);
+  }
+  .course .meta .dot { width: 3px; height: 3px; border-radius: 50%; background: var(--hairline-2); flex: none; }
+  .prog-row { display: flex; align-items: center; gap: 10px; }
+  .prog-row .progress { flex: 1; }
+  .prog-row > span {
+    flex: none;
+    color: var(--muted);
+    font-size: var(--fs-12);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .course .go {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-top: auto;
+    padding-top: 2px;
+  }
+  .course .go .btn {
+    flex: 1 1 auto;
+    min-width: max-content;
+    min-height: 40px;
+    padding: 0 14px;
+    border: 1px solid var(--hairline-2);
+    border-radius: var(--r-1);
+    background: transparent;
+    color: var(--ink);
+    font-size: var(--fs-12);
+  }
+  .course .go .btn-primary {
+    background: var(--ink);
+    border-color: var(--ink);
+    color: var(--paper);
+  }
+  .course .go .btn-primary svg { color: var(--paper); }
+  .course .go .btn-soft,
+  .course .go .btn-ghost {
+    background: transparent;
+    border-color: var(--hairline-2);
+    color: var(--ink);
+  }
+  .course .go .btn-soft:hover,
+  .course .go .btn-ghost:hover { background: var(--sheet-2); }
+  .course .go .chip { flex: none; }
+  .card-tools {
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+    gap: 4px;
+    row-gap: 2px;
+    flex-wrap: wrap;
+    margin-top: 2px;
+  }
+  .tool {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 32px;
+    padding: 0 6px;
+    border-radius: var(--r-1);
+    color: var(--muted);
+    font-size: var(--fs-11);
+    font-weight: 500;
+  }
+  .tool svg { width: 13px; height: 13px; }
+  .tool:hover { background: var(--sheet-2); color: var(--ink); }
+  .tool-mask {
+    padding: 0 6px;
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+  }
+  .tool-mask:hover { background: var(--sheet-2); color: var(--ink); }
+  .tool-check { display: none; width: 12px; height: 12px; color: var(--good); }
+  .tool[data-set="true"] .tool-check { display: inline-flex; }
+  .tool-danger:hover { background: var(--bad-soft); color: var(--bad); }
+
+  .course .chip,
+  .course .seal {
+    height: 26px;
+    min-height: 26px;
+    padding: 0 9px;
+    border: 1px solid var(--hairline);
+    border-radius: var(--r-full);
+    background: var(--sheet-2);
+    color: var(--ink-2);
+    font-size: var(--fs-11);
+    font-weight: 600;
+    letter-spacing: 0.06em;
+  }
+  .course .chip-good,
+  .course .chip-honey,
+  .course .chip-ink {
+    border-color: var(--hairline);
+    background: var(--sheet-2);
+    color: var(--ink-2);
+  }
+  .course .chip .dot { background: var(--muted); }
+  .course .chip svg { color: var(--muted); }
+  .course .seal {
+    margin-left: auto;
+    border-color: var(--hairline);
+    background: var(--sheet-2);
+    color: var(--ink-2);
+    transform: none;
+  }
+  .course .seal svg { color: var(--honey); }
+  .course .seal.stamp-in { animation-delay: 0.15s; }
+
+  /* ---- 遮挡区：课程卡 / 听写页两处入口共用纸页编辑器 ---- */
+  .mask-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 70;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: var(--sp-4);
+    background: var(--scrim);
+  }
+  :root[data-mask-open] .mask-overlay { display: flex; }
+  :root[data-mask-open] body { overflow: hidden; }
+  .mask-card {
+    position: relative;
+    width: min(780px, 100%);
+    max-height: min(780px, 100%);
+    display: flex;
+    flex-direction: column;
+    padding: 22px 24px 18px;
+    background: var(--sheet);
+    border: 1px solid var(--hairline-2);
+    box-shadow: var(--shadow-2);
+  }
+  .mask-card::before {
+    content: "遮挡区";
+    position: absolute;
+    top: -13px;
+    left: 22px;
+    padding: 4px 12px;
+    background: var(--honey);
+    color: #FFFDF6;
+    font-size: var(--fs-11);
+    font-weight: 700;
+    letter-spacing: 0.14em;
+  }
+  .mask-title {
+    font-family: var(--font-display);
+    font-size: var(--fs-20);
+    font-weight: 600;
+    line-height: 1.25;
+    letter-spacing: -0.01em;
+    color: var(--ink);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .mask-stage {
+    position: relative;
+    flex: none;
+    width: 100%;
+    height: 360px;
+    margin-top: 15px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: transparent;
+  }
+  .mask-video {
+    position: relative;
+    height: 100%;
+    aspect-ratio: 16 / 9;
+    max-width: 100%;
+    overflow: hidden;
+  }
+  .mask-rect {
+    position: absolute;
+    left: 16%;
+    right: 16%;
+    bottom: 13%;
+    height: 15%;
+    z-index: 3;
+    border: 2px dashed var(--honey-2);
+    background: rgba(15, 11, 7, 0.62);
+  }
+  .mask-rect i {
+    position: absolute;
+    width: 12px;
+    height: 12px;
+    background: var(--sheet);
+    border: 2px solid var(--honey-2);
+  }
+  .mask-rect i:nth-child(1) { left: -7px; top: -7px; }
+  .mask-rect i:nth-child(2) { right: -7px; top: -7px; }
+  .mask-rect i:nth-child(3) { left: -7px; bottom: -7px; }
+  .mask-rect i:nth-child(4) { right: -7px; bottom: -7px; }
+  .mask-help {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 34px;
+    margin-top: 10px;
+    color: var(--muted);
+    font-size: var(--fs-12);
+  }
+  .mask-help svg { width: 15px; height: 15px; flex: none; color: var(--honey-2); }
+  .mask-actions {
+    display: grid;
+    grid-template-columns: auto 1fr 1fr;
+    gap: 10px;
+    margin-top: 5px;
+    padding-top: 14px;
+    border-top: 1px solid var(--hairline);
+  }
+  .mask-actions .btn { min-width: 104px; }
+  .btn[disabled] { opacity: 0.42; cursor: not-allowed; }
+  .mask-toast {
+    position: fixed;
+    left: 50%;
+    bottom: 20px;
+    z-index: 80;
+    display: none;
+    width: min(520px, calc(100% - 32px));
+    transform: translateX(-50%);
+  }
+  .mask-toast.show { display: flex; }
+
+  /* 解析中卡：降级 */
+  .state-parsing .mini-page { background: color-mix(in srgb, var(--sheet-2) 70%, transparent); }
+  .state-parsing .btn[disabled] { opacity: 0.45; cursor: not-allowed; }
+
+  /* 新建课程：书架上的空位 */
+  .new-card {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    min-height: 300px;
+    padding: var(--sp-5);
+    border: 1px dashed var(--hairline-2);
+    background: transparent;
+    color: var(--muted);
+    text-align: center;
+    font-size: var(--fs-13);
+    line-height: 1.6;
+    transition: border-color 0.18s ease, background 0.18s ease, color 0.18s ease;
+  }
+  .new-card svg { width: 26px; height: 26px; color: var(--faint); }
+  .new-card:hover { border-color: var(--honey-2); background: var(--honey-wash); color: var(--ink); }
+  .new-card:hover svg { color: var(--honey); }
+
+  /* PC 大屏：内容区封顶，课程卡放到 4 列 */
+  @media (min-width: 1600px) {
+    .lib-inner { max-width: 1600px; }
+    .grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  }
+
+  /* 编者注 / 版权页 */
+  .colophon {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    margin-top: var(--sp-6);
+    padding-top: var(--sp-4);
+    border-top: 1px solid var(--hairline);
+    color: var(--muted);
+    font-size: var(--fs-12);
+    line-height: 1.7;
+  }
+  .colophon b { color: var(--ink-2); font-weight: 600; }
+  .colophon svg { width: 15px; height: 15px; flex: none; margin-top: 2px; color: var(--faint); }
+  .colophon .grow { flex: 1; }
+  .colophon .storage-inline { display: none; align-items: center; gap: 6px; white-space: nowrap; }
+  .colophon .storage-inline svg { width: 13px; height: 13px; color: var(--good); margin-top: 0; }
+  .inline-link { display: inline-block; padding: 12px 0; margin: -12px 0; }
+
+  /* ============================================================
+     响应式：侧栏 → 顶部目录 → 底部标签栏
+     ============================================================ */
+
+  /* 平板竖 / 窄桌面：侧栏变横向目录条，存储卡收成一行 */
+  @media (max-width: 899px) {
+    .home-shell { flex-direction: column; }
+    .side {
+      width: auto;
+      flex-direction: row;
+      align-items: center;
+      gap: 2px;
+      padding: 6px 20px;
+      border-right: 0;
+      border-bottom: 1px solid var(--hairline);
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+    .side::-webkit-scrollbar { display: none; }
+    .side-eyebrow, .side-storage { display: none; }
+    .nav-item {
+      flex: none;
+      min-height: var(--tap);
+      padding: 0 12px;
+      border-left: 0;
+      border-bottom: 2px solid transparent;
+    }
+    .nav-item.on { border-left-color: transparent; border-bottom-color: var(--honey-2); background: transparent; }
+    .nav-no { display: none; }
+    .storage-compact {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      margin-left: auto;
+      flex: none;
+      min-height: var(--tap);
+      padding: 0 10px;
+      color: var(--muted);
+      font-size: var(--fs-11);
+      white-space: nowrap;
+    }
+    .storage-compact svg { width: 13px; height: 13px; color: var(--good); }
+    .lib { padding-top: 22px; }
+    .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .resume {
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      gap: var(--sp-4);
+    }
+    .resume-progress { display: none; }
+  }
+
+  /* 手机：底部标签栏，单列书架，续读带堆叠 */
+  @media (max-width: 639px) {
+    .app { grid-template-rows: 52px minmax(0, 1fr); }
+    .app-bar { height: 52px; gap: 8px; padding: 0 16px; }
+    .brand-mark { width: 28px; height: 28px; }
+    .brand-word { font-size: var(--fs-15); }
+    .brand-sub, .bar-crumb, .bar-progress .track, .app-bar .chip-honey { display: none; }
+    .bar-progress { margin-left: auto; }
+    .bar-actions .icon-btn:first-child { display: none; }
+    .side { display: none; }
+    .lib { padding: 20px 16px 92px; }
+    .lib-head { flex-direction: column; align-items: stretch; gap: var(--sp-4); }
+    .lib-head h1 { font-size: var(--fs-30); }
+    .lib-head .btn { width: 100%; }
+    .resume {
+      grid-template-columns: auto minmax(0, 1fr);
+      padding: 16px;
+      gap: var(--sp-3) var(--sp-4);
+    }
+    .resume-mark { width: 40px; height: 40px; grid-row: span 2; }
+    .resume-mark svg { width: 21px; height: 21px; }
+    .resume-body h2 { font-size: var(--fs-20); }
+    .resume .btn { grid-column: 1 / -1; width: 100%; }
+    .grid { grid-template-columns: minmax(0, 1fr); gap: var(--sp-3); }
+    .new-card { min-height: 150px; }
+    .filters { margin-top: var(--sp-4); }
+    .filter-note { display: none; }
+    .colophon { flex-wrap: wrap; }
+    .colophon .storage-inline { display: inline-flex; }
+    .tabbar { display: flex; }
+
+    /* 遮挡区编辑器在手机上转全屏工作台 */
+    .mask-overlay { padding: 0; }
+    .mask-card {
+      width: 100%;
+      height: 100%;
+      max-height: none;
+      padding: 28px 16px 18px;
+      border-left: 0;
+      border-right: 0;
+      border-bottom: 0;
+    }
+    .mask-card::before { top: 12px; left: 16px; }
+    .mask-title { margin-top: 18px; }
+    .mask-desk { align-items: center; padding-top: 0; }
+    .mask-stage { min-height: 0; max-height: none; }
+    .mask-help { align-items: flex-start; min-height: 44px; }
+    .mask-actions { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+    .mask-actions .btn { width: 100%; min-width: 0; }
+  }
+
+  /* 截图/静态审阅：关掉动效 */
+  [data-static] *, [data-static] *::before, [data-static] *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+</style>
+</head>
+<body>
+
+<!-- 内联图标（24 网格 · 线性 · 无外部资源） -->
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
+  <symbol id="i-bee" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="14" rx="5" ry="6"/><path d="M9.5 11h5M9 14.5h6M9.7 18h4.6"/><path d="M7.5 8.5C5.5 6 3 6.5 3.5 8.5S7 11 8 10"/><path d="M16.5 8.5c2-2.5 4.5-2 4 0s-3.5 2.5-4.5 1.5"/><path d="M12 8V5.5"/></g></symbol>
+  <symbol id="i-book" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5A2.5 2.5 0 016.5 3H20v15.5H6.5A2.5 2.5 0 004 21z"/><path d="M4 18.5A2.5 2.5 0 016.5 16H20"/><path d="M8 7h8M8 10.5h5"/></g></symbol>
+  <symbol id="i-target" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r="1" fill="currentColor" stroke="none"/></g></symbol>
+  <symbol id="i-chart" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 20V4M4 20h16"/><path d="M8 16v-4M12 16V8M16 16v-6M20 16V6"/></g></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M7.5 11L12 15.5 16.5 11"/><path d="M4 20h16"/></g></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5.5l3.5 2"/></g></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M4.5 12.5l5 5L19.5 7" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="5" y="10.5" width="14" height="10" rx="1.5"/><path d="M8 10.5V7.5a4 4 0 018 0v3"/></g></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.1"/><path d="M12 2.9l1.1 2.5 2.7-.6 1 2.5 2.6 1-.6 2.7 2 1.7-2 1.7.6 2.7-2.6 1-1 2.5-2.7-.6L12 21.1l-1.1-2.5-2.7.6-1-2.5-2.6-1 .6-2.7-2-1.7 2-1.7-.6-2.7 2.6-1 1-2.5 2.7.6z"/></g></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4.5 6.5h15M9 6.5V4.8A1.3 1.3 0 0110.3 3.5h3.4A1.3 1.3 0 0115 4.8v1.7"/><path d="M6.5 6.5l.9 13a1.5 1.5 0 001.5 1.4h6.2a1.5 1.5 0 001.5-1.4l.9-13"/><path d="M10 10.5v6M14 10.5v6"/></g></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+  <symbol id="i-film" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="1.5"/><path d="M7.5 5v14M16.5 5v14M3 9h4.5M3 15h4.5M16.5 9H21M16.5 15H21"/></g></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z" fill="currentColor" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></symbol>
+  <symbol id="i-arrow-r" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 12h15"/><path d="M13.5 6l6 6-6 6"/></g></symbol>
+  <symbol id="i-help" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><path d="M9.6 9.2a2.5 2.5 0 114.2 1.8c-.9.7-1.8 1.2-1.8 2.4"/><circle cx="12" cy="17" r=".9" fill="currentColor" stroke="none"/></g></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 6.5h12M8 12h12M8 17.5h12"/><circle cx="4" cy="6.5" r="1" fill="currentColor" stroke="none"/><circle cx="4" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="4" cy="17.5" r="1" fill="currentColor" stroke="none"/></g></symbol>
+  <symbol id="i-mask" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="1.5"/><path d="M3 15h18" stroke-dasharray="2 3"/></g></symbol>
+</svg>
+
+<div class="app">
+  <header class="app-bar">
+    <div class="brand">
+      <span class="brand-mark"><svg><use href="#i-bee"/></svg></span>
+      <span class="brand-word">DictBee</span>
+      <span class="brand-sub">英语听写训练</span>
+    </div>
+    <div class="bar-crumb"><span>素材库</span><span class="sep">/</span><b>书架</b></div>
+    <span class="grow"></span>
+    <div class="bar-progress" aria-label="最近课程进度">
+      <span>本课</span><b>3 / 6</b>
+      <span class="track"><i style="width:50%"></i></span>
+    </div>
+    <span class="chip chip-honey"><svg><use href="#i-list"/></svg>待核对 · 核对句单</span>
+    <div class="bar-actions">
+      <a class="icon-btn" href="#" aria-label="设置"><svg><use href="#i-gear"/></svg></a>
+    </div>
+  </header>
+
+  <div class="home-shell">
+    <nav class="side" aria-label="主导航">
+      <div class="side-eyebrow">目录 · CONTENTS</div>
+      <a class="nav-item on" href="#" aria-current="page"><span class="nav-no">01</span><svg><use href="#i-book"/></svg>素材库</a>
+      <a class="nav-item" href="#"><span class="nav-no">02</span><svg><use href="#i-target"/></svg>错词本</a>
+      <a class="nav-item" href="#"><span class="nav-no">03</span><svg><use href="#i-chart"/></svg>统计</a>
+      <a class="nav-item" href="#"><span class="nav-no">04</span><svg><use href="#i-download"/></svg>备份 / 导出</a>
+      <span class="storage-compact"><svg><use href="#i-check"/></svg>本地存储 · 正常</span>
+
+      <div class="side-storage">
+        <div class="storage-title">版权页 · 本地存储</div>
+        <div class="storage-row"><svg><use href="#i-check"/></svg><span>正常 · 数据全在本机浏览器</span></div>
+        <div class="storage-row"><svg><use href="#i-lock"/></svg><span>persistent storage 已开启</span></div>
+        <div class="storage-row"><svg><use href="#i-clock"/></svg><span>已用 12.4 MB</span></div>
+        <a class="storage-install" href="#"><svg><use href="#i-download"/></svg>安装到主屏幕</a>
+      </div>
+    </nav>
+
+    <main class="lib">
+      <div class="lib-inner">
+        <header class="lib-head">
+          <div>
+            <div class="eyebrow">LIBRARY · 书架</div>
+            <h1>素材库</h1>
+            <p class="lede">4 门课 · 2 门进行中 · 数据全在本机浏览器</p>
+          </div>
+          <a class="btn btn-primary" href="#"><svg><use href="#i-plus"/></svg>新建课程</a>
+        </header>
+
+        <section class="resume" aria-label="接着上次">
+          <div class="resume-mark"><svg><use href="#i-bee"/></svg></div>
+          <div class="resume-body">
+            <div class="eyebrow">接着上次 · TODAY</div>
+            <h2>The quick brown fox</h2>
+            <p>第 4 句 / 共 6 句 · 昨天读到第 3 句</p>
+          </div>
+          <div class="resume-progress">
+            <div class="progress"><i style="width:50%"></i></div>
+            <span>3 / 6 句</span>
+          </div>
+          <a class="btn btn-primary btn-lg" href="dictation.html">继续听写<svg><use href="#i-arrow-r"/></svg></a>
+        </section>
+
+        <div class="filters" role="group" aria-label="筛选课程">
+          <button type="button" class="chip-btn on">全部 <span class="chip-count">4</span></button>
+          <button type="button" class="chip-btn">进行中 <span class="chip-count">2</span></button>
+          <button type="button" class="chip-btn">已完成 <span class="chip-count">1</span></button>
+          <button type="button" class="chip-btn">待核对 <span class="chip-count">1</span></button>
+          <span class="grow"></span>
+          <span class="filter-note">按最近练习排序</span>
+        </div>
+
+        <div class="grid">
+          <!-- 进行中 -->
+          <article class="course state-active">
+            <span class="spine"></span>
+            <div class="course-top">
+              <span class="chip chip-honey"><span class="dot"></span>进行中</span>
+              <span class="course-page-no">p. 3</span>
+            </div>
+            <div class="mini-page">
+              <div class="mp-head"><span>M1 · seed-lesson</span><span>01:00</span></div>
+              <p>The quick brown fox jumps.</p>
+              <p>over the lazy dog again.</p>
+              <p>Pack my box with five dozen liquor jugs.</p>
+            </div>
+            <div class="course-body">
+              <h2 title="The quick brown fox">The quick brown fox</h2>
+              <div class="meta"><span>mp4</span><span class="dot"></span><span>01:00</span><span class="dot"></span><span>6 句</span></div>
+              <div class="prog-row"><div class="progress"><i style="width:50%"></i></div><span>3 / 6 句</span></div>
+              <div class="go">
+                <a class="btn btn-primary" href="dictation.html"><svg><use href="#i-play"/></svg>继续 · 第 4 句</a>
+                <span class="chip">昨天 16:34</span>
+              </div>
+              <div class="card-tools">
+                <button type="button" class="tool"><svg><use href="#i-download"/></svg>导出</button>
+                <button type="button" class="tool tool-mask" data-lesson="M1" data-set="true" aria-label="设置遮挡区，已设" aria-haspopup="dialog"><svg><use href="#i-mask"/></svg>设置遮挡区<span class="tool-check" aria-hidden="true"><svg><use href="#i-check"/></svg></span></button>
+                <button type="button" class="tool tool-danger"><svg><use href="#i-trash"/></svg>删除</button>
+              </div>
+            </div>
+          </article>
+
+          <!-- 已完成 -->
+          <article class="course state-done">
+            <span class="spine"></span>
+            <div class="course-top">
+              <span class="chip chip-good"><svg><use href="#i-check"/></svg>已完成</span>
+              <span class="seal stamp-in"><svg><use href="#i-bee"/></svg>一次过 2</span>
+            </div>
+            <div class="mini-page">
+              <div class="mp-head"><span>M2 · seed-lesson</span><span>01:00</span></div>
+              <p>The quick brown fox jumps.</p>
+              <p>over the lazy dog again.</p>
+            </div>
+            <div class="course-body">
+              <h2 title="The quick brown fox">The quick brown fox</h2>
+              <div class="meta"><span>mp4</span><span class="dot"></span><span>01:00</span><span class="dot"></span><span>2 句</span></div>
+              <div class="prog-row"><div class="progress"><i style="width:100%;background:var(--good)"></i></div><span>2 / 2 句</span></div>
+              <div class="go">
+                <a class="btn btn-primary" href="#"><svg><use href="#i-chart"/></svg>查看复盘</a>
+              </div>
+              <div class="card-tools">
+                <button type="button" class="tool"><svg><use href="#i-download"/></svg>导出</button>
+                <button type="button" class="tool tool-mask" data-lesson="M2" data-set="true" aria-label="设置遮挡区，已设" aria-haspopup="dialog"><svg><use href="#i-mask"/></svg>设置遮挡区<span class="tool-check" aria-hidden="true"><svg><use href="#i-check"/></svg></span></button>
+                <button type="button" class="tool tool-danger"><svg><use href="#i-trash"/></svg>删除</button>
+              </div>
+            </div>
+          </article>
+
+          <!-- 待核对 -->
+          <article class="course state-pending">
+            <span class="spine"></span>
+            <div class="course-top">
+              <span class="chip chip-ink"><span class="dot"></span>待核对</span>
+              <span class="course-page-no">p. 1</span>
+            </div>
+            <div class="mini-page">
+              <div class="mp-head"><span>M3 · seed-lesson</span><span>01:00</span></div>
+              <p>How vexingly quick daft zebras jump!</p>
+            </div>
+            <div class="course-body">
+              <h2 title="How vexingly quick daft zebras jump">How vexingly quick daft zebras jump</h2>
+              <div class="meta"><span>自动解析完成</span><span class="dot"></span><span>1 句</span><span class="dot"></span><span>small 模型</span></div>
+              <div class="prog-row"><div class="progress"><i style="width:0%"></i></div><span>0 / 1 句</span></div>
+              <div class="go">
+                <a class="btn btn-primary" href="#"><svg><use href="#i-list"/></svg>核对句单</a>
+                <a class="btn btn-ghost" href="dictation.html">直接听写</a>
+              </div>
+              <div class="card-tools">
+                <button type="button" class="tool"><svg><use href="#i-list"/></svg>编辑句单</button>
+                <button type="button" class="tool tool-mask" data-lesson="M3" data-set="false" aria-label="设置遮挡区" aria-haspopup="dialog"><svg><use href="#i-mask"/></svg>设置遮挡区<span class="tool-check" aria-hidden="true"><svg><use href="#i-check"/></svg></span></button>
+                <button type="button" class="tool"><svg><use href="#i-download"/></svg>导出</button>
+                <button type="button" class="tool tool-danger"><svg><use href="#i-trash"/></svg>删除</button>
+              </div>
+            </div>
+          </article>
+
+          <!-- 解析中 -->
+          <article class="course state-parsing">
+            <span class="spine"></span>
+            <div class="course-top">
+              <span class="chip chip-ink"><span class="dot"></span>解析中 42%</span>
+              <span class="course-page-no">转写中</span>
+            </div>
+            <div class="mini-page">
+              <div class="mp-head"><span>M4 · seed-lesson</span><span>—</span></div>
+              <p class="pg-pending">正在转写音频…</p>
+              <p class="pg-pending">句单生成后显示课文预览</p>
+            </div>
+            <div class="course-body">
+              <h2 title="M4">M4</h2>
+              <div class="meta"><span>faster-whisper 转写 + 断句</span><span class="dot"></span><span>本机 CLI</span></div>
+              <div class="prog-row"><div class="progress"><i style="width:42%"></i></div><span>42%</span></div>
+              <div class="go">
+                <span class="chip">完成后：核对句单或直接听写</span>
+                <button type="button" class="btn btn-ghost" disabled title="先完成解析">直接听写</button>
+              </div>
+              <div class="card-tools">
+                <button type="button" class="tool tool-danger"><svg><use href="#i-trash"/></svg>删除</button>
+              </div>
+            </div>
+          </article>
+
+          <!-- 新建：书架上的空位 -->
+          <a class="new-card" href="#">
+            <svg><use href="#i-film"/></svg>
+            <span>选视频新建课程<br>自动解析成句单</span>
+          </a>
+        </div>
+
+        <p class="colophon">
+          <svg><use href="#i-help"/></svg>
+          <span><b>编者注</b>　无 CLI 环境的降级兜底：手动导入句单 JSON，仍可完成一课 → <a class="inline-link" href="#" style="text-decoration:underline;text-underline-offset:3px">去手动导入</a>。</span>
+          <span class="grow"></span>
+          <span class="storage-inline"><svg><use href="#i-check"/></svg>数据全在本机 · 已用 12.4 MB</span>
+        </p>
+      </div>
+    </main>
+  </div>
+</div>
+
+<!-- 手机底部标签栏 -->
+<nav class="tabbar" aria-label="手机导航">
+  <a href="#" class="on" aria-current="page"><svg><use href="#i-book"/></svg>素材库</a>
+  <a href="#"><svg><use href="#i-target"/></svg>错词本</a>
+  <a href="#"><svg><use href="#i-gear"/></svg>设置</a>
+</nav>
+
+<!-- 遮挡区编辑器：透明视频预览 + 字幕带框选 -->
+<div class="mask-overlay" id="mask-overlay">
+  <section class="mask-card" role="dialog" aria-modal="true" aria-labelledby="mask-title">
+    <h2 class="mask-title" id="mask-title">设置遮挡区 · M1 · The quick brown fox</h2>
+    <div class="mask-stage" aria-label="遮挡区编辑画面">
+      <div class="video-frame mask-video">
+        <div class="video-still" aria-hidden="true"></div>
+        <div class="mask-rect" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+      </div>
+    </div>
+    <p class="mask-help"><svg><use href="#i-mask"/></svg>拖动框住字幕区 · 只遮字幕，画面可见</p>
+    <div class="mask-actions">
+      <button class="btn btn-ghost" id="mask-clear" type="button">清除</button>
+      <button class="btn btn-soft" id="mask-cancel" type="button">取消</button>
+      <button class="btn btn-primary" id="mask-save" type="button">保存</button>
+    </div>
+  </section>
+</div>
+
+<div class="toast mask-toast" id="mask-toast" role="status">
+  <svg><use href="#i-check"/></svg>
+  <span><b>遮挡区已保存</b> · 听写时只遮字幕区</span>
+</div>
+
+<script>
+  (function () {
+    var q = new URLSearchParams(location.search);
+    var t = q.get('theme');
+    if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
+    if (q.get('static') === '1') document.documentElement.setAttribute('data-static', '');
+
+    var lessons = {
+      M1: { name: 'The quick brown fox', set: true },
+      M2: { name: 'The quick brown fox', set: true },
+      M3: { name: 'How vexingly quick daft zebras jump', set: false }
+    };
+    var current = 'M1';
+    var overlay = document.getElementById('mask-overlay');
+    var title = document.getElementById('mask-title');
+    var save = document.getElementById('mask-save');
+    var clear = document.getElementById('mask-clear');
+    var cancel = document.getElementById('mask-cancel');
+    var toast = document.getElementById('mask-toast');
+    var toastTimer = 0;
+
+    function renderState(id) {
+      var set = lessons[id].set;
+      var button = document.querySelector('.tool-mask[data-lesson="' + id + '"]');
+      if (button) {
+        button.setAttribute('data-set', set ? 'true' : 'false');
+        button.setAttribute('aria-label', set ? '设置遮挡区，已设' : '设置遮挡区');
+      }
+      clear.disabled = !set;
+    }
+    function openMask(id) {
+      current = id;
+      title.textContent = '设置遮挡区 · ' + id + ' · ' + lessons[id].name;
+      renderState(id);
+      document.documentElement.setAttribute('data-mask-open', '');
+      save.focus({ preventScroll: true });
+    }
+    function closeMask() {
+      document.documentElement.removeAttribute('data-mask-open');
+    }
+    function showToast() {
+      toast.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(function () { toast.classList.remove('show'); }, 5000);
+    }
+
+    document.querySelectorAll('.tool-mask').forEach(function (button) {
+      button.addEventListener('click', function () { openMask(button.dataset.lesson); });
+    });
+    cancel.addEventListener('click', closeMask);
+    clear.addEventListener('click', function () {
+      lessons[current].set = false;
+      renderState(current);
+    });
+    save.addEventListener('click', function () {
+      lessons[current].set = true;
+      renderState(current);
+      closeMask();
+      showToast();
+    });
+    overlay.addEventListener('click', function (event) {
+      if (event.target === overlay) closeMask();
+    });
+    document.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape' && document.documentElement.hasAttribute('data-mask-open')) closeMask();
+    });
+    if (q.get('mask') === '1') openMask('M1');
+  })();
+</script>
+</body>
+</html>
