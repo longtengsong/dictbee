@@ -1,7 +1,7 @@
 /**
  * Import 屏编排层（方向 B ·「藏书入库」）。
  *
- * 新口径：选视频即落草稿并自动解析；没有「开始解析」二段确认。草稿态（ready）与解析态（parsing）
+ * 新口径：选素材先真实探测可播性，随后落草稿并自动解析；没有「开始解析」二段确认。草稿态（ready）与解析态（parsing）
  * 分离：CLI 未就绪或用户取消时停留在 ready，文件与草稿都保留；重试复用同一个 File/Blob。
  * 手动 JSON 是常驻兜底；导入页不再提供遮挡区编辑（MSK-003）。
  */
@@ -23,12 +23,13 @@ import {
 import type { PingInfo } from '../cli/client'
 import { validateSentenceJson } from '../core/sentences'
 import { SegmentPlayer } from '../media/player'
+import { probeMedia } from '../media/probe'
 import { mountVideoZone, type VideoZoneHandle, type VideoZoneSettings } from '../components/video-zone'
 import { LOOP_GAP_MS, LOOP_TIMES, RATES } from '../core/settings'
 import { confirmSet, getCourse, importCourse, saveMediaDraft } from '../storage/repo'
-import { dropZoneHtml, importShellHtml, statusHtml, stepsHtml, toSummary, viewStep } from './import.view'
+import { dropZoneHtml, importShellHtml, probeHintHtml, statusHtml, stepsHtml, toSummary, viewStep } from './import.view'
 
-export type Step = 'idle' | 'ready' | 'parsing' | 'done' | 'error'
+export type Step = 'idle' | 'ready' | 'unplayable' | 'parsing' | 'done' | 'error'
 /** DOM 呈现态：cli-off 是 idle/ready 上的叠加态，底层 step 保留，重连成功后能回原状态。 */
 export type ViewStep = Step | 'cli-off'
 
@@ -51,7 +52,7 @@ export interface State {
   step: Step
   file: File | null
   fileName: string
-  /** saveMediaDraft 落的草稿（选文件即落，离开本页素材库可见）。 */
+  /** saveMediaDraft 落的草稿（探测通过即落，离开本页课程库可见）。 */
   mediaId: string | null
   durationMs: number
   jobId: string | null
@@ -62,13 +63,16 @@ export interface State {
   cliProbed: boolean
   /** true = 已选文件、草稿可解析，但因 CLI 未就绪还没真正开始。 */
   autoParsePending: boolean
+  /** true = 浏览器可播性探测仍在进行；此时不挂播放区、不落草稿。 */
+  probePending: boolean
+  /** 画面轨口径：timeout 时未知也先按 video 交给听写页自纠正；未探测完成前为 false。 */
+  hasVideo: boolean
+  /** 不可播放原因；仅 step === 'unplayable' 时有值。 */
+  unplayableReason: 'error' | 'timeout' | null
   notice: string | null
   error: string | null
   summary: Summary | null
 }
-
-/** 浏览器放不了/不受支持的容器 → 礼貌拒绝。 */
-const UNSUPPORTED_EXT = new Set(['mkv', 'avi', 'mov', 'wmv', 'flv'])
 
 let session = 0
 let state = freshState()
@@ -94,6 +98,9 @@ function freshState(): State {
     cli: null,
     cliProbed: false,
     autoParsePending: false,
+    probePending: false,
+    hasVideo: false,
+    unplayableReason: null,
     notice: null,
     error: null,
     summary: null,
@@ -149,23 +156,6 @@ function isMissingJob(err: unknown): boolean {
   return err instanceof CliError && err.kind === 'http' && err.status === 404
 }
 
-function readDuration(url: string): Promise<number> {
-  return new Promise((resolve) => {
-    const media = document.createElement('video')
-    const timer = window.setTimeout(() => resolve(0), 3000)
-    media.preload = 'metadata'
-    media.onloadedmetadata = () => {
-      window.clearTimeout(timer)
-      resolve(Number.isFinite(media.duration) ? Math.round(media.duration * 1000) : 0)
-    }
-    media.onerror = () => {
-      window.clearTimeout(timer)
-      resolve(0)
-    }
-    media.src = url
-  })
-}
-
 export function importScreen(root: HTMLElement): void {
   const my = ++session
   // 重入清理：旧屏的事件 / 轮询 / 预览不残留（#view 跨路由常驻）。
@@ -203,7 +193,15 @@ export function importScreen(root: HTMLElement): void {
     if (!playerHost) return
     if (!state.file) {
       disposePlayer()
+      playerKey = ''
       playerHost.innerHTML = dropZoneHtml()
+      renderCard()
+      return
+    }
+    if (state.probePending) {
+      disposePlayer()
+      playerKey = ''
+      playerHost.innerHTML = probeHintHtml()
       renderCard()
       return
     }
@@ -212,12 +210,12 @@ export function importScreen(root: HTMLElement): void {
       playerHost.innerHTML = ''
       playerKey = objectUrl
       player = new SegmentPlayer()
-      player.load(objectUrl, 0, state.durationMs > 0 ? state.durationMs : Number.POSITIVE_INFINITY)
       const settings: VideoZoneSettings = { playbackRate: 1, loopTimes: 1, loopGapMs: 600 }
+      // 先 mount 让 <video> 进入播放区，再 load，否则 SegmentPlayer 找不到节点。
       zone = mountVideoZone(playerHost, {
         player,
         settings,
-        mediaKind: state.file.type.startsWith('audio/') ? 'audio' : 'video',
+        mediaKind: previewMediaKind(state),
         onControl: (control, value) => {
           if (control === 'rate' && typeof value === 'number') {
             const rate = RATES.find((candidate) => candidate === value)
@@ -237,6 +235,9 @@ export function importScreen(root: HTMLElement): void {
           renderCard()
         },
       })
+      if (!suppressPreview(state)) {
+        player.load(objectUrl, 0, state.durationMs > 0 ? state.durationMs : Number.POSITIVE_INFINITY)
+      }
     }
     renderCard()
   }
@@ -263,6 +264,14 @@ export function importScreen(root: HTMLElement): void {
     state.cliProbed = true
     return changed
   }
+
+  const previewMediaKind = (current: State): 'video' | 'audio' | 'none' =>
+    current.unplayableReason === 'error'
+      ? 'none'
+      : current.hasVideo ? 'video' : 'audio'
+
+  const suppressPreview = (current: State): boolean =>
+    current.step === 'unplayable' || current.unplayableReason === 'error'
 
   const startProbing = async (): Promise<void> => {
     if (probing) return
@@ -438,7 +447,7 @@ export function importScreen(root: HTMLElement): void {
 
   async function onManualJson(file: File): Promise<void> {
     if (!state.mediaId) {
-      state.notice = '先选择视频文件：「手动导入句单 JSON」会与它配对成课程。'
+      state.notice = '先选择素材文件：「手动导入句单 JSON」会与它配对成课程。'
       renderCard()
       return
     }
@@ -476,37 +485,12 @@ export function importScreen(root: HTMLElement): void {
     }
   }
 
-  async function onPickFile(file: File): Promise<void> {
-    const ext = (file.name.split('.').pop() ?? '').toLowerCase()
-    if (UNSUPPORTED_EXT.has(ext)) {
-      state.error = `.${ext} 容器浏览器多半放不了：先转 mp4（ffmpeg -i 输入.${ext} -c copy 输出.mp4）再导入`
-      renderCard()
-      return
-    }
-    const previousJobId = state.jobId
-    const wasParsing = state.step === 'parsing'
-    abortParse()
-    const pickId = ++pickSeq
-    disposePlayer()
-    if (objectUrl) URL.revokeObjectURL(objectUrl)
-    const nextUrl = URL.createObjectURL(file)
-    objectUrl = nextUrl
-    const cli = state.cli
-    const cliProbed = state.cliProbed
-    state = freshState()
-    state.cli = cli
-    state.cliProbed = cliProbed
-    state.file = file
-    state.fileName = file.name
-    state.step = 'ready'
-    state.autoParsePending = true
-    renderAll()
+  async function saveDraftAndParse(pickId: number, nextUrl: string, durationMs: number, hasVideo: boolean): Promise<void> {
     const draftPromise = (async (): Promise<string> => {
-      state.durationMs = await readDuration(objectUrl)
-      if (stale() || pickId !== pickSeq || objectUrl !== nextUrl) {
-        throw new DOMException('aborted', 'AbortError')
-      }
-      const mediaId = await saveMediaDraft(file, { durationMs: state.durationMs })
+      const mediaId = await saveMediaDraft(state.file!, {
+        durationMs,
+        kind: hasVideo ? 'video' : 'audio',
+      })
       if (stale() || pickId !== pickSeq || objectUrl !== nextUrl) {
         throw new DOMException('aborted', 'AbortError')
       }
@@ -529,7 +513,58 @@ export function importScreen(root: HTMLElement): void {
       if (stale() || pickId !== pickSeq || objectUrl !== nextUrl) return
       failError(`保存媒体草稿失败：${err instanceof Error ? err.message : String(err)}`)
     }
+  }
+
+  async function onPickFile(file: File): Promise<void> {
+    const previousJobId = state.jobId
+    const wasParsing = state.step === 'parsing'
+    abortParse()
+    const pickId = ++pickSeq
+    disposePlayer()
+    if (objectUrl) URL.revokeObjectURL(objectUrl)
+    const nextUrl = URL.createObjectURL(file)
+    objectUrl = nextUrl
+    const cli = state.cli
+    const cliProbed = state.cliProbed
+    state = freshState()
+    state.cli = cli
+    state.cliProbed = cliProbed
+    state.file = file
+    state.fileName = file.name
+    state.step = 'ready'
+    state.probePending = true
+    state.autoParsePending = false
+    renderAll()
+    const probe = await probeMedia(objectUrl)
+    if (stale() || pickId !== pickSeq || objectUrl !== nextUrl) return
+    state.probePending = false
+    // 探测超时只说明首帧未在时限内解出，画面轨本身仍是未知；
+    // 先按 video 交给听写页运行期自纠正，避免慢盘 / 大文件被永久定成 audio。
+    state.hasVideo = probe.reason === 'timeout' || probe.hasVideo
+    if (probe.playable) {
+      state.durationMs = probe.durationMs
+      state.autoParsePending = true
+      renderAll()
+      await saveDraftAndParse(pickId, nextUrl, probe.durationMs, probe.hasVideo)
+    } else {
+      state.step = 'unplayable'
+      state.unplayableReason = probe.reason
+      state.autoParsePending = false
+      renderAll()
+    }
     if (wasParsing && previousJobId) void cancelJob(serveBase(), previousJobId).catch(() => {})
+  }
+
+  async function onParseAnyway(): Promise<void> {
+    if (!state.file || state.step !== 'unplayable') return
+    const pickId = pickSeq
+    const nextUrl = objectUrl
+    abortParse()
+    state.step = 'ready'
+    state.autoParsePending = true
+    playerKey = ''
+    renderAll()
+    await saveDraftAndParse(pickId, nextUrl, 0, state.hasVideo)
   }
 
   function onRemove(): void {
@@ -603,6 +638,7 @@ export function importScreen(root: HTMLElement): void {
     if (act === 'pick') el('file-in')?.click()
     else if (act === 'remove') onRemove()
     else if (act === 'parse') void beginParse()
+    else if (act === 'parse-anyway') void onParseAnyway()
     else if (act === 'cancel') void onCancel()
     else if (act === 'json') el('json-in')?.click()
     else if (act === 'reconnect') void onReconnect()

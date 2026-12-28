@@ -51,17 +51,12 @@
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: var(--sp-2);
 }
-.seal {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--honey);
-  font-weight: 600;
+.scope-chip {
+  align-self: center;
+  flex: none;
+  letter-spacing: 0.06em;
 }
-.seal svg { width: 14px; height: 14px; }
-.seal b { color: var(--ink); }
 
 /* 视频区宿主：透明，画面与控制条由共享组件给尺寸。 */
 .video-host {
@@ -316,11 +311,11 @@
 }
 
 /* 纯音频课没有画面：视频宿主行塌缩到控制条，避免留下大块空白。 */
-.dict-page:has(.video-zone[data-media="audio"]) {
+.dict-page:has(.video-zone:is([data-media="audio"], [data-media="none"])) {
   grid-template-rows: auto auto minmax(220px, 1fr);
 }
-.video-host:has(.video-zone[data-media="audio"]) { align-items: flex-start; }
-.video-zone[data-media="audio"] {
+.video-host:has(.video-zone:is([data-media="audio"], [data-media="none"])) { align-items: flex-start; }
+.video-zone:is([data-media="audio"], [data-media="none"]) {
   flex: none;
   height: auto;
 }

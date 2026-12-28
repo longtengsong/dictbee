@@ -18,6 +18,7 @@ class StubEl {
   offsetParent = { nodeType: 1 }
   focusCalls = 0
   parent: StubEl | null = null
+  focusableSlot: StubEl | null = null
   private cache = new Map<string, StubEl>()
 
   constructor(tagName = 'div') {
@@ -69,6 +70,7 @@ class StubEl {
   }
 
   querySelector<T = StubEl>(selector: string): T | null {
+    if (selector === '[data-slot][tabindex="0"]') return this.focusableSlot as T | null
     const key = `${this.className}:${selector}`
     if (!this.cache.has(key)) {
       if (selector === '.slot-input-field') this.cache.set(key, new StubEl('input'))
@@ -461,6 +463,80 @@ describe('SlotInput（L6：input.value 是 state.typing 的镜像）', () => {
     expect(c.session.state.typing).toBe('')
     input.fire('compositionend')
     expect(c.session.state.typing).toBe('b')
+  })
+
+  it('KEY-008：wrong / miss / filled / skip 四类槽都带 role、tabindex 与非空 aria-label', () => {
+    const checking = mount()
+    checking.c.load('one two three')
+    checking.input.value = 'one bad'
+    checking.input.fire('input')
+    key(checking.c, ' ')
+    key(checking.c, 'Enter')
+    const checkingHtml = slotsRow(checking.c).innerHTML
+    expect(/<span class="slot slot--filled slot-bad"[^>]*role="button"[^>]*\btabindex="0"[^>]*aria-label="回改第 2 词：写成 two"/.test(checkingHtml)).toBe(true)
+    expect(/<span class="slot slot-miss"[^>]*role="button"[^>]*\btabindex="0"[^>]*aria-label="回改第 3 词"/.test(checkingHtml)).toBe(true)
+
+    const typing = mount()
+    typing.c.load('one two three')
+    key(typing.c, ' ')
+    const typingHtml = slotsRow(typing.c).innerHTML
+    expect(/<span class="slot slot--skip"[^>]*role="button"[^>]*\btabindex="0"[^>]*aria-label="回改第 1 词"/.test(typingHtml)).toBe(true)
+
+    const filled = mount()
+    filled.c.load('one two three')
+    filled.input.value = 'one'
+    filled.input.fire('input')
+    key(filled.c, ' ')
+    const filledHtml = slotsRow(filled.c).innerHTML
+    expect(/<span class="slot slot--filled"[^>]*role="button"[^>]*\btabindex="0"[^>]*aria-label="回改第 1 词"/.test(filledHtml)).toBe(true)
+
+    const skipped = mount()
+    skipped.c.load('one two three')
+    key(skipped.c, ' ')
+    const skippedHtml = slotsRow(skipped.c).innerHTML
+    expect(/<span class="slot slot--skip"[^>]*role="button"[^>]*\btabindex="0"[^>]*aria-label="回改第 1 词"/.test(skippedHtml)).toBe(true)
+
+  })
+
+  it('KEY-008：打字态已填槽 Enter / Space 触发回改并同步 input.value', () => {
+    for (const keyName of ['Enter', ' '] as const) {
+      const { c, input } = mount()
+      c.load('one two three')
+      input.value = 'one'
+      input.fire('input')
+      key(c, ' ')
+      const event = slotTarget(0)
+      slotsRow(c).fire('keydown', {
+        key: keyName,
+        target: event.target,
+        preventDefault: () => { event.prevented = true },
+      })
+      expect(c.session.state.phase).toBe('typing')
+      expect(c.session.state.cur).toBe(0)
+      expect(c.session.state.typing).toBe('one')
+      expect(c.input.value).toBe('one')
+      expect(event.prevented).toBe(true)
+    }
+  })
+
+  it('KEY-008：input 上非 IME Tab 聚焦第一个可回改槽；无槽不拦截', () => {
+    const { c, input } = mount()
+    c.load('one two')
+    input.value = 'one'
+    input.fire('input')
+    key(c, ' ')
+    const row = slotsRow(c)
+    const slot = new StubEl('span')
+    row.focusableSlot = slot
+    const preventDefault = vi.fn()
+    input.fire('keydown', { key: 'Tab', preventDefault })
+    expect(preventDefault).toHaveBeenCalledTimes(1)
+    expect(slot.focusCalls).toBe(1)
+
+    row.focusableSlot = null
+    const noSlotPreventDefault = vi.fn()
+    input.fire('keydown', { key: 'Tab', preventDefault: noSlotPreventDefault })
+    expect(noSlotPreventDefault).not.toHaveBeenCalled()
   })
 })
 

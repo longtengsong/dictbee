@@ -24,7 +24,7 @@ const attempts = [
 ]
 
 describe('countOutcomes', () => {
-  it('三档计数；null 不计入 judged，只计入 remaining', () => {
+  it('两态事实源读 segment 终态；null 只计入 remaining', () => {
     expect(countOutcomes(segments)).toEqual({
       outcomes: { firstPass: 1, rewrittenPass: 1, failed: 1 },
       judged: 3,
@@ -32,15 +32,19 @@ describe('countOutcomes', () => {
     })
   })
 
-  it('空课程三档为 0，无剩余', () => {
-    expect(countOutcomes([])).toEqual({ outcomes: { firstPass: 0, rewrittenPass: 0, failed: 0 }, judged: 0, remaining: 0 })
+  it('空课程两态为 0，无剩余', () => {
+    expect(countOutcomes([])).toEqual({
+      outcomes: { firstPass: 0, rewrittenPass: 0, failed: 0 },
+      judged: 0,
+      remaining: 0,
+    })
   })
 })
 
 describe('buildReviewModel', () => {
   const model = buildReviewModel({ setId: 'set-1', title: 'Unit 4', segments, attempts, rules: { ...DEFAULT_NORM_RULES } })
 
-  it('汇总句数、已判分数、剩余、练习次数与总用时', () => {
+  it('汇总句数、已听写数、剩余、听写次数与总用时', () => {
     expect(model).toMatchObject({
       setId: 'set-1',
       title: 'Unit 4',
@@ -53,26 +57,40 @@ describe('buildReviewModel', () => {
     })
   })
 
-  it('每句聚合 attempts、用时与非 correct 词次', () => {
+  it('每句聚合听写次数、用时，且错词数只取最新一次 attempt（REV-001）', () => {
     expect(model.segments.map((seg) => [seg.id, seg.attempts, seg.elapsedMs, seg.wrongCount])).toEqual([
       ['s0', 1, 4_000, 0],
-      ['s1', 2, 8_000, 1],
+      ['s1', 2, 8_000, 0],
       ['s2', 1, 8_000, 2],
       ['s3', 0, 0, 0],
     ])
   })
 
-  it('错词本用原词展示并保留大小写，按归一化 token 聚合', () => {
+  it('错词本只算每句 seq 最大的 attempt；旧 attempt 错、新 attempt 对则不进错词本', () => {
     expect(model.words.map((word) => [word.word, word.count, word.missed, word.forms])).toEqual([
       ['Failed', 1, 0, ['failed']],
-      ['Second', 1, 0, ['secund']],
       ['Third', 1, 1, []],
     ])
-    expect(model.wrongCount).toBe(3)
+    expect(model.wrongCount).toBe(2)
+    expect(model.words.some((word) => word.word === 'Second')).toBe(false)
   })
 
   it('extraCount 不进错词本', () => {
-    expect(model.words.some((word) => word.word === 'extra')).toBe(false)
+    const model = buildReviewModel({
+      setId: 'set-extra',
+      title: 'Extra',
+      segments: [{ ...segments[2], id: 'extra-seg' }],
+      attempts: [{ segmentId: 'extra-seg', seq: 1, outcome: 'failed', wordAttempts: [], elapsedMs: 1_000, at: 1 }],
+      rules: { ...DEFAULT_NORM_RULES },
+    })
+    expect(model.words).toEqual([])
+  })
+
+  it('retryIds 只包含 failed；rewritten-pass、first-pass 和 null 不在重练候选（REV-004）', () => {
+    expect(model.retryIds).toEqual(['s2'])
+    expect(model.retryItems.map((item) => [item.segId, item.outcome, item.wrongCount])).toEqual([
+      ['s2', 'failed', 2],
+    ])
   })
 
   it('最难题取前 3 并按次数/用时/序号排序', () => {
@@ -80,14 +98,6 @@ describe('buildReviewModel', () => {
       ['s1', 2, 8_000],
       ['s2', 1, 8_000],
       ['s0', 1, 4_000],
-    ])
-  })
-
-  it('retryIds 默认包含 failed 与 rewritten-pass，不含 first-pass/null；retryItems 带错词数', () => {
-    expect(model.retryIds).toEqual(['s1', 's2'])
-    expect(model.retryItems.map((item) => [item.segId, item.outcome, item.wrongCount])).toEqual([
-      ['s1', 'rewritten-pass', 1],
-      ['s2', 'failed', 2],
     ])
   })
 
@@ -105,7 +115,7 @@ describe('buildReviewModel', () => {
     expect(csv).toContain('"\'=SUM(A1)","4","\'+cmd / -1 / @x","0","1"')
   })
 
-  it('partIndex/partCount 保留在 segment 和 retry item 中', () => {
+  it('partIndex/partCount 保留在 segment 和重练 item 中', () => {
     const partModel = buildReviewModel({
       setId: 'set-part',
       title: 'Part',
@@ -124,23 +134,13 @@ describe('buildReviewModel', () => {
     const model = buildReviewModel({
       setId: 'set-forms',
       title: 'Forms',
-      segments: [{ ...segments[0], outcome: 'failed' }],
+      segments: [{ id: 'form-seg', index: 0, text: 'Repeat Answer.', outcome: 'failed', lastActiveAt: 1 }],
       attempts: [
-        { segmentId: 's0', seq: 1, outcome: 'failed', wordAttempts: [wa(0, 'B', 'wrong')], elapsedMs: 1000, at: 1 },
-        { segmentId: 's0', seq: 2, outcome: 'failed', wordAttempts: [wa(0, 'A', 'wrong')], elapsedMs: 1000, at: 2 },
-        { segmentId: 's0', seq: 3, outcome: 'failed', wordAttempts: [wa(0, 'B', 'wrong')], elapsedMs: 1000, at: 3 },
-        { segmentId: 's0', seq: 4, outcome: 'failed', wordAttempts: [wa(0, '', 'missed')], elapsedMs: 1000, at: 4 },
+        { segmentId: 'form-seg', seq: 1, outcome: 'failed', wordAttempts: [wa(0, 'secund', 'wrong')], elapsedMs: 1_000, at: 1 },
+        { segmentId: 'form-seg', seq: 2, outcome: 'failed', wordAttempts: [wa(0, 'secund', 'wrong'), wa(0, 'seccnd', 'wrong')], elapsedMs: 1_000, at: 2 },
       ],
       rules: { ...DEFAULT_NORM_RULES },
     })
-    expect(model.words[0]).toMatchObject({ word: 'The', forms: ['B', 'A'], missed: 1, count: 4 })
-  })
-
-  it('totalMs 只汇总 attempts；无 attempts hardest 为空', () => {
-    const model = buildReviewModel({ setId: 's', title: 't', segments, attempts: [], rules: { ...DEFAULT_NORM_RULES } })
-    expect(model.totalMs).toBe(0)
-    expect(model.attemptsTotal).toBe(0)
-    expect(model.hardest).toEqual([])
-    expect(model.words).toEqual([])
+    expect(model.words[0]).toMatchObject({ word: 'Repeat', count: 2, missed: 0, forms: ['secund', 'seccnd'] })
   })
 })

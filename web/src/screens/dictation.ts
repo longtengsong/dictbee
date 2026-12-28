@@ -1,7 +1,7 @@
 /**
- * 听写 controller（单一整句判分屏）。
+ * 听写 controller（单一整句检查屏）。
  * - `slot-input` 管键盘会话；controller 只接线视频、设置、保存与页眉。
- * - 判分不落库：只有检查态「下一句」（回车）才 saveAttempt 并更新本地 outcome。
+ * - 检查不落库：只有检查态「下一句」（回车）才 saveAttempt 并更新本地 outcome。
  * - 规则 / 严格模式在下一句 load 前生效；播放参数经 video-zone 即时同步。
  */
 import '../styles/screens/dictation.css'
@@ -11,8 +11,18 @@ import { openMaskDialog } from '../components/mask-dialog'
 import { mountVideoZone, type VideoZoneHandle } from '../components/video-zone'
 import { SegmentPlayer } from '../media/player'
 import { buildSlots } from '../core/judge'
+import { resolveDictationPlan, scopeFromParams, scopeKey } from '../core/dictation-plan'
+import type { DictationPlan } from '../core/dictation-plan'
 import { resolveRules } from '../core/normalize'
-import { getCourse, getSettings, nextSegment, saveAttempt, setMediaMaskRect, setSetting } from '../storage/repo'
+import {
+  clearCursor,
+  getCourse,
+  getSettings,
+  saveAttempt,
+  setCursor,
+  setMediaMaskRect,
+  setSetting,
+} from '../storage/repo'
 import type { Course, SettingsRecord } from '../storage/repo'
 import { LOOP_GAP_MS, LOOP_TIMES, SETTINGS_EVENT } from '../core/settings'
 import type { MaskRect, SentenceJudge } from '../core/types'
@@ -27,6 +37,8 @@ import type { MaskDialogHandle } from '../components/mask-dialog'
 interface DictationState {
   course: Course | null
   seg: Course['segments'][number] | null
+  plan: DictationPlan | null
+  pos: number
   settings: SettingsRecord | null
   startedAt: number
   submitting: boolean
@@ -35,6 +47,8 @@ interface DictationState {
 const s: DictationState = {
   course: null,
   seg: null,
+  plan: null,
+  pos: 0,
   settings: null,
   startedAt: 0,
   submitting: false,
@@ -55,8 +69,6 @@ const $ref = <T extends HTMLElement>(name: string): T =>
 
 const total = (): number => s.course?.segments.length ?? 0
 const doneCount = (): number => s.course?.segments.filter((seg) => seg.outcome !== null).length ?? 0
-const firstPassCount = (): number =>
-  s.course?.segments.filter((seg) => seg.outcome === 'first-pass').length ?? 0
 
 function setBar(): void {
   if (!s.course || !s.seg || !s.settings) return
@@ -85,8 +97,21 @@ function setRunningHead(): void {
     const times = s.settings.loopTimes === 0 ? '∞' : s.settings.loopTimes
     center.textContent = `词数 ${wordCount()} · ${durationSec().toFixed(1)}s · 循环 ${times} · 间停 ${s.settings.loopGapMs}ms · 速度 ${s.settings.rate.toFixed(1)}×`
   }
-  const first = $ref<HTMLElement>('first-pass')
-  if (first) first.textContent = String(firstPassCount())
+  const scopeChip = $ref<HTMLElement>('scope-chip')
+  if (scopeChip) {
+    const plan = s.plan
+    if (!plan || plan.scope.kind === 'remaining') {
+      scopeChip.hidden = true
+    } else {
+      const label = plan.scope.kind === 'all'
+        ? '重新听写'
+        : plan.scope.kind === 'failed'
+          ? '只听写没听对的'
+          : '听写选中'
+      scopeChip.textContent = `${label} · ${s.pos + 1}/${plan.ids.length}`
+      scopeChip.hidden = false
+    }
+  }
   const badge = $ref<HTMLElement>('badge')
   if (badge) badge.hidden = s.course.set?.confirmed !== false
 }
@@ -149,11 +174,11 @@ function showJudgeBanner(judge: SentenceJudge): void {
   banner.classList.toggle('failed', !judge.passed)
   text.classList.toggle('bad', !judge.passed)
   text.innerHTML = `
-    <span class="dot" aria-hidden="true"></span>${judge.passed ? '通过' : '未通过'} · 对 ${judge.correctCount} · 错 ${judge.wrongCount} · 漏 ${judge.missedCount}${judge.extraCount > 0 ? ` · 多 ${judge.extraCount}` : ''}`
+    <span class="dot" aria-hidden="true"></span>${judge.passed ? '听对' : '没听对'} · 对 ${judge.correctCount} · 错 ${judge.wrongCount} · 漏 ${judge.missedCount}${judge.extraCount > 0 ? ` · 多 ${judge.extraCount}` : ''}`
   setPhase('checking')
   if (undo) undo.hidden = false
   clearUndoTimer()
-  // CFM-007：撤销入口 5 秒后消失；检查态与已判槽色保留，退格 / 点槽仍可重写。
+  // CFM-007：撤销入口 5 秒后消失；检查态与已检查槽色保留，退格 / 点槽仍可回改。
   undoTimer = window.setTimeout(() => {
     const link = $ref<HTMLElement>('undo-link')
     if (link) link.hidden = true
@@ -167,7 +192,7 @@ function hideJudgeBanner(): void {
 }
 
 function loadSeg(seg: Course['segments'][number]): void {
-  if (!s.course || !s.settings || !input || !videoZone) return
+  if (!s.course?.set || !s.settings || !input || !videoZone || !s.plan) return
   s.seg = seg
   s.startedAt = Date.now()
   s.submitting = false
@@ -185,14 +210,16 @@ function loadSeg(seg: Course['segments'][number]): void {
   videoZone.applyMask(s.course.media.maskRect ?? null)
   setPhase('typing')
   setRunningHead()
+  void setCursor(s.course.set.id, seg.id, scopeKey(s.plan.scope)).catch(console.error)
   void player.play()
 }
 
 async function saveNext(): Promise<void> {
   const course = s.course
   const seg = s.seg
+  const plan = s.plan
   const settings = s.settings
-  if (dead || !course?.set || !seg || !settings || !input || s.submitting) return
+  if (dead || !course?.set || !seg || !plan || !settings || !input || s.submitting) return
   const st = input.session.state
   if (st.phase !== 'checking' || !st.lastJudge) return
   const judge = st.lastJudge
@@ -213,16 +240,28 @@ async function saveNext(): Promise<void> {
     if (segRow) segRow.outcome = outcome
     setBar()
     setRunningHead()
-    const next = await nextSegment(course.set.id)
-    if (dead || !host?.isConnected) return
-    s.submitting = false
-    if (next) loadSeg(next)
-    else location.hash = `#/review/${course.set.id}`
+    const next = s.pos + 1 < plan.ids.length
+      ? course.segments.find((row) => row.id === plan.ids[s.pos + 1]) ?? null
+      : null
+    if (next) {
+      s.pos += 1
+      s.submitting = false
+      loadSeg(next)
+    } else {
+      try {
+        await clearCursor(course.set.id)
+      } catch (error) {
+        console.error(error)
+      }
+      if (dead || !host?.isConnected) return
+      s.submitting = false
+      location.hash = `#/review/${course.set.id}`
+    }
   } catch (error) {
     s.submitting = false
     if (dead || !host?.isConnected) return
     const detail = error instanceof Error ? error.message : String(error)
-    showSubmitError(`本句成绩保存失败：${detail}。可点「重试交卷」再试；反复失败请刷新页面后重进本句。`)
+    showSubmitError(`本句听写记录保存失败：${detail}。可点「重试保存」再试；反复失败请刷新页面后重进本句。`)
   }
 }
 
@@ -292,6 +331,8 @@ export const dictationView: View = (root, params) => {
   dead = false
   s.course = null
   s.seg = null
+  s.plan = null
+  s.pos = 0
   s.settings = null
   s.startedAt = 0
   s.submitting = false
@@ -306,12 +347,22 @@ export const dictationView: View = (root, params) => {
     const course = await getCourse(params.setId ?? '')
     if (dead || !host?.isConnected) return
     if (!course || !course.set) {
-      root.innerHTML = emptyHtml('<h2>课程不存在或还没建好</h2><p>回<a href="#/home">素材库</a>重新进入。</p>')
+      root.innerHTML = emptyHtml('<h2>课程不存在或还没建好</h2><p>回<a href="#/home">课程库</a>重新进入。</p>')
       return
     }
     s.course = course
-    const target = params.segId ? course.segments.find((row) => row.id === params.segId) ?? null : null
-    const seg = target ?? (await nextSegment(course.set.id))
+    const scope = scopeFromParams({ scope: params.scope, ids: params.ids })
+    const plan = resolveDictationPlan(course.segments, scope, {
+      deepLinkSegId: params.segId ?? null,
+      cursor: course.set.cursor ?? null,
+    })
+    if (!plan) {
+      location.hash = `#/review/${course.set.id}`
+      return
+    }
+    s.plan = plan
+    s.pos = plan.startIndex
+    const seg = course.segments.find((row) => row.id === plan.ids[s.pos]) ?? null
     if (dead || !host?.isConnected) return
     if (!seg) {
       location.hash = `#/review/${course.set.id}`
@@ -330,7 +381,6 @@ export const dictationView: View = (root, params) => {
       loopTimes: s.settings.loopTimes,
       loopGapMs: s.settings.loopGapMs,
       rate: s.settings.rate,
-      firstPass: course.segments.filter((row) => row.outcome === 'first-pass').length,
       setId: course.set.id,
     })
     host = root
@@ -361,6 +411,7 @@ export const dictationView: View = (root, params) => {
       },
       mediaKind: course.media.kind,
       onError: (message) => showMediaError(message),
+      onCollapse: () => hideMediaError(),
       maskRect: course.media.maskRect ?? null,
       onControl: (control, value) => {
         if (!s.settings || dead) return
@@ -400,10 +451,14 @@ export const dictationView: View = (root, params) => {
             videoZone?.applyMask(s.course.media.maskRect ?? null)
             input?.focus()
           },
-          pause: () => player.pause(),
-          resume: () => player.play(),
-          isPlaying: () => player.playing,
+          playback: {
+            play: () => video.play(),
+            pause: () => player.pause(),
+            resume: () => player.play(),
+            isPlaying: () => player.wantsPlay || !video.paused,
+          },
           onError: (message) => showMediaError(message),
+          seekToMs: player.positionMs,
         })
       },
     })

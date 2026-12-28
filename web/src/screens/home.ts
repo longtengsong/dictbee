@@ -1,5 +1,5 @@
 /**
- * Home 素材库控制器：IDB 行 + 本轮 job 轮询推导六态书架卡。
+ * Home 课程库控制器：IDB 行 + 本轮 job 轮询推导六态书架卡。
  * 本屏不持久化 jobId / 状态；knownJobs 只是为“job 完成即离开 /api/jobs”补一次收尾。
  */
 import {
@@ -67,6 +67,13 @@ function toCard(course: Course): CardModel {
   const total = segments.length
   const doneCount = segments.filter((s) => s.outcome !== null).length
   const next = segments.find((s) => s.outcome === null) ?? null
+  const cursorSeg = course.set?.cursor ? segments.find((s) => s.id === course.set?.cursor?.segId) ?? null : null
+  const resumeIndex = cursorSeg ? cursorSeg.index + 1 : next ? next.index + 1 : total
+  const cursorScope = course.set?.cursor?.scopeKey
+  const resumeHref =
+    cursorScope === 'all' || cursorScope === 'failed'
+      ? `#/dictation/${course.set?.id ?? ''}?scope=${cursorScope}`
+      : `#/dictation/${course.set?.id ?? ''}`
   const lastActiveAt = Math.max(
     set?.lastActiveAt ?? 0,
     segments.reduce((n, s) => Math.max(n, s.lastActiveAt), 0),
@@ -94,7 +101,9 @@ function toCard(course: Course): CardModel {
     doneCount,
     total,
     nextIndex: next ? next.index : null,
-    firstPass: segments.filter((s) => s.outcome === 'first-pass').length,
+    failedCount: segments.filter((s) => s.outcome === 'failed').length,
+    resumeIndex,
+    resumeHref,
     lastActiveAt,
     job: null,
     failure: failed?.kind ?? null,
@@ -394,7 +403,7 @@ async function refresh(root: HTMLElement, seq: number): Promise<void> {
         ? `读取 ${loaded.courseErrors.length} 门课程失败：${loaded.courseErrors.join('；')}`
         : null
   } catch (error) {
-    loadError = `读取素材库失败：${error instanceof Error ? error.message : String(error)}`
+    loadError = `读取课程库失败：${error instanceof Error ? error.message : String(error)}`
   }
   const storage = await loadStorage().catch(() => ({ ok: false, persisted: null, usage: '本地存储不可用，进度无法保存' }))
   if (stale(seq)) return
@@ -414,7 +423,7 @@ async function refresh(root: HTMLElement, seq: number): Promise<void> {
           ? `读取 ${loaded.courseErrors.length} 门课程失败：${loaded.courseErrors.join('；')}`
           : null
     } catch (error) {
-      loadError = `读取素材库失败：${error instanceof Error ? error.message : String(error)}`
+      loadError = `读取课程库失败：${error instanceof Error ? error.message : String(error)}`
     }
     if (stale(seq)) return
     state.cards = cards
@@ -442,7 +451,7 @@ async function tick(root: HTMLElement, seq: number): Promise<void> {
         ? `读取 ${loaded.courseErrors.length} 门课程失败：${loaded.courseErrors.join('；')}`
         : null
     } catch (error) {
-      state.loadError = `读取素材库失败：${error instanceof Error ? error.message : String(error)}`
+      state.loadError = `读取课程库失败：${error instanceof Error ? error.message : String(error)}`
       renderIfChanged(root)
       return
     }
@@ -472,7 +481,7 @@ async function tick(root: HTMLElement, seq: number): Promise<void> {
         ? `读取 ${loaded.courseErrors.length} 门课程失败：${loaded.courseErrors.join('；')}`
         : null
     } catch (error) {
-      state.loadError = `读取素材库失败：${error instanceof Error ? error.message : String(error)}`
+      state.loadError = `读取课程库失败：${error instanceof Error ? error.message : String(error)}`
       renderIfChanged(root)
       return
     }
@@ -640,7 +649,7 @@ async function finalizeDelete(mediaId: string): Promise<void> {
           : null
       render(currentRoot)
     } catch (error) {
-      state.loadError = `读取素材库失败：${error instanceof Error ? error.message : String(error)}`
+      state.loadError = `读取课程库失败：${error instanceof Error ? error.message : String(error)}`
       render(currentRoot)
     }
   }

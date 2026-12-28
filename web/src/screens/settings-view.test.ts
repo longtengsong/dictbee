@@ -13,11 +13,15 @@ import {
 } from '../storage/settings'
 
 describe('settings 模板', () => {
-  it('包含播放 / 判定 / 数据三组，不保留听写模式项', () => {
+  it('包含播放 / 检查 / 数据三组，不保留听写模式项', () => {
     const html = panelHtml({ ...DEFAULT_SETTINGS })
     expect(html).toContain('aria-labelledby="playback-title"')
     expect(html).toContain('aria-labelledby="judge-title"')
     expect(html).toContain('aria-labelledby="data-title"')
+    expect(html).toContain('<h3 id="judge-title">检查</h3>')
+    expect(html).toContain('填满自动检查')
+    expect(html).not.toContain('判定')
+    expect(html).not.toContain('填满自动判分')
     expect(html).not.toContain('听写模式')
     expect(html).not.toContain('defaultMode')
   })

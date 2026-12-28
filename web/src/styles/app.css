@@ -356,34 +356,6 @@ svg { display: block; }
 .sc-item b { font-size: var(--fs-12); font-weight: 600; color: var(--muted); letter-spacing: 0.02em; }
 
 /* ============================================================
-   蜜蜂印章：一次过专用，轻微旋转
-   ============================================================ */
-.seal {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 26px;
-  padding: 0 9px 0 7px;
-  border: 1px solid color-mix(in srgb, var(--honey-2) 60%, transparent);
-  border-radius: var(--r-full);
-  background: var(--honey-wash);
-  color: var(--honey);
-  font-size: var(--fs-11);
-  font-weight: 700;
-  letter-spacing: 0.1em;
-  white-space: nowrap;
-  transform: rotate(-2deg);
-}
-.seal svg { width: 13px; height: 13px; }
-.seal-lg {
-  height: 34px;
-  padding: 0 13px 0 10px;
-  font-size: var(--fs-12);
-  gap: 6px;
-}
-.seal-lg svg { width: 16px; height: 16px; }
-
-/* ============================================================
    纸页 / 细线 / 进度
    ============================================================ */
 .sheet {

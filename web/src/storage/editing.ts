@@ -1,13 +1,14 @@
 /**
  * 句单编辑 / 重导 / 导出 API（v2）。
+ * 听写记录只插不改；删除只随结构删行（并句被并行、重导缺行）与课程级联。
+ * 级联删除单事务；segments.outcome 只由 saveAttempt 写。
+ * 重导保留人工修正句全部字段；未修正句更新文本 / 时间但保留听写记录。
  * 段 id 一经生成永不变（attempts 外键稳定），拆并只重排 index。
- * 答案 token 序列变化 → outcome=null 并删除该句全部 attempts（C.4 不变量 4）。
  */
-import { normalize, tokenize } from '../core/normalize'
 import { buildSlots } from '../core/judge'
 import { validateSentenceJson } from '../core/sentences'
 import type { SentenceJson } from '../core/sentences'
-import { STORE, allByIndex, allRows, delRow, getRow, putRow, withTransaction } from './db'
+import { STORE, allRows, getRow, putRow, withTransaction } from './db'
 import type { AttemptRow, MediaRow, SegmentRow, SetRow } from './db'
 import {
   REIMPORT_WARN_RATIO,
@@ -29,7 +30,6 @@ import {
 } from './common'
 import type { ReimportResult } from './common'
 
-const tokenSequence = (text: string): string[] => tokenize(normalize(text))
 const EDGE_NON_WORD = /^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu
 
 /** 错词本展示原词；聚合仍用归一化 token。首尾标点剥掉，词内 ' / - 保留。 */
@@ -39,92 +39,60 @@ function originalAnswerWord(text: string, slotIndex: number, fallback: string): 
   return word || fallback
 }
 
-/** 重置单句 v2 进度；deleteAttempts=true 时同事务清空该句练习历史。 */
-async function resetSegmentInTx(
-  tx: IDBTransaction,
-  seg: SegmentRow,
-  deleteAttempts = true,
-): Promise<SegmentRow> {
-  if (deleteAttempts) {
-    const attempts = await allByIndex<AttemptRow>(tx, STORE.attempts, 'segmentId', seg.id)
-    for (const attempt of attempts) await delRow(tx, STORE.attempts, attempt.id)
-  }
-  const next: SegmentRow = {
-    ...seg,
-    outcome: null,
-  }
-  await putRow(tx, STORE.segments, next)
-  return next
-}
-
-/** 答案文本编辑：归一化 token 序列变化 → outcome=null + 删 attempts。 */
-export async function updateSegmentText(id: string, text: string): Promise<SegmentRow> {
-  if (text.trim().length === 0) throw new RepoError(['句文本不能为空'])
-  return withTransaction([STORE.segments, STORE.attempts], 'readwrite', async (tx) => {
-    const seg = await getRow<SegmentRow>(tx, STORE.segments, id)
-    if (!seg) throw new RepoError([`找不到句子 ${id}（updateSegmentText）`])
-    const tokenChanged =
-      JSON.stringify(tokenSequence(seg.text)) !== JSON.stringify(tokenSequence(text))
-    const next: SegmentRow = { ...seg, text, textSource: 'user' }
-    if (tokenChanged) return resetSegmentInTx(tx, next, true)
-    await putRow(tx, STORE.segments, next)
-    return next
-  })
-}
-
-export interface BoundaryPatch {
+export interface SegmentEditPatch {
   startMs?: number
   endMs?: number
+  text?: string
 }
 
 /**
- * 起止时间编辑（U10 ±100ms 步进 / 数值输入）。校验 0 ≤ start < end ≤ media.durationMs
- * （U3 口径：编辑严于导入的 +2000ms 导出容差）；写 boundaryAdjusted=true。
+ * 句子编辑：文本与起止时间单事务更新。人工改文本标 textSource=user，改边界标
+ * boundaryAdjusted=true；听写记录只由 saveAttempt 写，编辑不触碰 outcome / attempts。
  */
-export async function updateSegmentBoundary(id: string, patch: BoundaryPatch): Promise<SegmentRow> {
+export async function updateSegment(id: string, patch: SegmentEditPatch): Promise<SegmentRow> {
   return withTransaction([STORE.segments, STORE.media], 'readwrite', async (tx) => {
     const seg = await getRow<SegmentRow>(tx, STORE.segments, id)
-    if (!seg) throw new RepoError([`找不到句子 ${id}（updateSegmentBoundary）`])
-    const media = await getRow<MediaRow>(tx, STORE.media, seg.mediaId)
-    if (!media) throw new RepoError([`句子 ${id} 的源素材缺失，无法编辑时间`])
+    if (!seg) throw new RepoError([`找不到句子 ${id}（updateSegment）`])
+    if (patch.text !== undefined && patch.text.trim().length === 0) {
+      throw new RepoError(['句文本不能为空'])
+    }
     const startMs = patch.startMs ?? seg.startMs
     const endMs = patch.endMs ?? seg.endMs
-    const errors: string[] = []
-    if (!Number.isInteger(startMs) || !Number.isInteger(endMs)) errors.push('startMs/endMs 必须是整数毫秒')
-    if (startMs < 0) errors.push(`startMs(${startMs}) 不能为负数`)
-    if (startMs >= endMs) errors.push(`startMs(${startMs}) 必须 < endMs(${endMs})`)
-    if (media.durationMs > 0 && endMs > media.durationMs) errors.push(`endMs(${endMs}) 超出视频时长 ${media.durationMs}ms`)
-    if (errors.length > 0) throw new RepoError(errors)
-    const next: SegmentRow = { ...seg, startMs, endMs, boundaryAdjusted: true }
+    const boundaryChanged =
+      (patch.startMs !== undefined && patch.startMs !== seg.startMs) ||
+      (patch.endMs !== undefined && patch.endMs !== seg.endMs)
+    const next: SegmentRow = {
+      ...seg,
+      ...(patch.text !== undefined && patch.text !== seg.text ? { text: patch.text, textSource: 'user' } : {}),
+      ...(boundaryChanged
+        ? { startMs, endMs, boundaryAdjusted: true as const }
+        : {}),
+    }
+    if (boundaryChanged) {
+      const media = await getRow<MediaRow>(tx, STORE.media, seg.mediaId)
+      if (!media) throw new RepoError([`句子 ${id} 的源素材缺失，无法编辑时间`])
+      const errors: string[] = []
+      if (!Number.isInteger(startMs) || !Number.isInteger(endMs)) errors.push('startMs/endMs 必须是整数毫秒')
+      if (startMs < 0) errors.push(`startMs(${startMs}) 不能为负数`)
+      if (startMs >= endMs) errors.push(`startMs(${startMs}) 必须 < endMs(${endMs})`)
+      if (media.durationMs > 0 && endMs > media.durationMs) errors.push(`endMs(${endMs}) 超出视频时长 ${media.durationMs}ms`)
+      if (errors.length > 0) throw new RepoError(errors)
+    }
     await putRow(tx, STORE.segments, next)
     return next
-  })
-}
-
-/** 错句重练（Q5）：删除选中句全部 attempts + outcome=null。 */
-export async function resetSegments(ids: readonly string[]): Promise<SegmentRow[]> {
-  if (ids.length === 0) return []
-  return withTransaction([STORE.segments, STORE.attempts], 'readwrite', async (tx) => {
-    const out: SegmentRow[] = []
-    for (const id of ids) {
-      const seg = await getRow<SegmentRow>(tx, STORE.segments, id)
-      if (!seg) throw new RepoError([`找不到句子 ${id}（resetSegments）`])
-      out.push(await resetSegmentInTx(tx, seg, true))
-    }
-    return out
   })
 }
 
 /**
  * 拆句（U10）：在词界 wordIndex（第 wordIndex 个词前）与时间点 splitMs 处把一句拆成两句。
- * 前半保留原 id 与练习历史；后半新 id（`.n` 后缀）从零计数。两句均标 boundaryAdjusted=true，
+ * 前半保留原 id 与听写记录；后半新 id（`.n` 后缀）从零计数。两句均标 boundaryAdjusted=true，
  * 两句区间拼回原区间，后续句 index 自动重排。
  * 同语法句组标记（CLI v2.1）：两句继承原句 groupId 后按全课重算 partIndex/partCount
  * （拆一组中的一段 → 该组 partCount +1）；原句无组（整句语法句 / 跨组清过组）则两句仍无组
  * ——手工拆分不发明新组，组标记只表达「ASR 断句产出的同一语法句」。
  */
 export async function splitSegment(id: string, wordIndex: number, splitMs: number): Promise<[SegmentRow, SegmentRow]> {
-  return withTransaction([STORE.segments, STORE.sets, STORE.attempts], 'readwrite', async (tx) => {
+  return withTransaction([STORE.segments, STORE.sets], 'readwrite', async (tx) => {
     const seg = await getRow<SegmentRow>(tx, STORE.segments, id)
     if (!seg) throw new RepoError([`找不到句子 ${id}（splitSegment）`])
     const words = seg.text.trim().split(/\s+/).filter((w) => w.length > 0)
@@ -142,7 +110,6 @@ export async function splitSegment(id: string, wordIndex: number, splitMs: numbe
       text: words.slice(0, wordIndex).join(' '),
       endMs: splitMs,
       boundaryAdjusted: true,
-      outcome: null,
     }
     const halfB: SegmentRow = {
       ...seg,
@@ -166,8 +133,6 @@ export async function splitSegment(id: string, wordIndex: number, splitMs: numbe
       row.index = i
     })
     recountPartMarks(ordered) // 组内拆一段 → 同组各段 partIndex/partCount 重算（两句经 spread 继承 groupId）
-    // 前半沿用原 id，必须清掉旧答案对应的 attempts；后半还没有 attempts。
-    await resetSegmentInTx(tx, halfA, true)
     for (const row of ordered) await putRow(tx, STORE.segments, row)
     await bumpSetStats(tx, seg.setId, ordered.length)
     return [halfA, halfB]
@@ -197,7 +162,6 @@ export async function mergeSegments(idA: string, idB: string): Promise<SegmentRo
       textSource: a.textSource === 'user' || b.textSource === 'user' ? 'user' : a.textSource,
       boundaryAdjusted: true,
       lastActiveAt: Math.max(a.lastActiveAt, b.lastActiveAt),
-      outcome: null,
     }
     if (!sameGroup) {
       delete merged.groupId // 跨组并句清组标记（part 字段由 recountPartMarks 兜底清）
@@ -212,8 +176,6 @@ export async function mergeSegments(idA: string, idB: string): Promise<SegmentRo
       row.index = i
     })
     recountPartMarks(ordered)
-    // 合并文本变化：A 原有 attempts 清空；B 的 attempts 随 B 行在下一句级联删除。
-    await resetSegmentInTx(tx, merged, true)
     for (const row of ordered) await putRow(tx, STORE.segments, row)
     await deleteSegmentInTx(tx, b.id) // 被并句删行，其 attempts 随句清理（保证课程级联后无孤儿）
     await bumpSetStats(tx, a.setId, ordered.length)
@@ -224,7 +186,7 @@ export async function mergeSegments(idA: string, idB: string): Promise<SegmentRo
 /**
  * 重导句单（重跑解析 / 手动重导，§3.2 不变量）：按 index 匹配新句单与现有 segments——
  * 凡 textSource=user 或 boundaryAdjusted=true 的句，保留其文本与 startMs/endMs
- * （attempts 历史原样保留）；未修正句按新 JSON 更新；多出的句追加、缺的句删除
+ * （听写记录原样保留）；未修正句按新 JSON 更新但保留听写记录；多出的句追加、缺的句删除
  * （已人工修正的句永不删）；句数严重不一致（±30% 以上）给 UI 警告；
  * confirmed 重置 false（新解析结果需重新核对）。序号重排保持连续（导出校验依赖）。
  * 「读 segments → 计算合并 → 写回」在同一 readwrite 事务内完成：并发 saveAttempt
@@ -273,7 +235,6 @@ export async function reimportSet(mediaId: string, newJson: SentenceJson): Promi
     const byIndex = new Map(existing.map((s) => [s.index, s]))
     const takenIds = new Set(existing.map((s) => s.id))
     const finalRows: SegmentRow[] = []
-    const tokenChangedRows: SegmentRow[] = []
     const toRemoveIds: string[] = []
     let kept = 0
     let updated = 0
@@ -288,8 +249,6 @@ export async function reimportSet(mediaId: string, newJson: SentenceJson): Promi
         continue
       }
       if (prev) {
-        const tokenChanged =
-          JSON.stringify(tokenSequence(prev.text)) !== JSON.stringify(tokenSequence(s.text))
         const row: SegmentRow = {
           ...prev,
           text: s.text,
@@ -300,10 +259,6 @@ export async function reimportSet(mediaId: string, newJson: SentenceJson): Promi
           groupId: s.groupId,
           partIndex: s.groupId !== undefined ? s.partIndex : undefined,
           partCount: s.groupId !== undefined ? s.partCount : undefined,
-        }
-        if (tokenChanged) {
-          row.outcome = null
-          tokenChangedRows.push(row)
         }
         finalRows.push(row)
         updated++
@@ -341,7 +296,6 @@ export async function reimportSet(mediaId: string, newJson: SentenceJson): Promi
     }
     await putRow(tx, STORE.sets, nextSet)
     for (const row of finalRows) await putRow(tx, STORE.segments, row)
-    for (const row of tokenChangedRows) await resetSegmentInTx(tx, row, true)
     for (const id of toRemoveIds) await deleteSegmentInTx(tx, id)
     return { mediaId, setId: old.id, created: false, kept, updated, added, removed, warnings }
   })
@@ -408,23 +362,26 @@ export interface CourseReviewExport {
   hardest: { segmentNo: number; attempts: number; seconds: number }[]
 }
 
-/** 复盘导出 v2：三档来自 segments.outcome，错词/最难题来自 attempts。 */
+/** 复盘导出 v2：两态来自 segments.outcome；错词只取每句最近一次 attempt，最难题来自全部 attempts。 */
 export async function exportReviewJson(
   setId: string,
   exportedAt: Date = new Date(),
 ): Promise<CourseReviewExport> {
   const set = await getSetRow(setId)
-  if (!set) throw new RepoError([`找不到课程 ${setId}，无法导出成绩`])
+  if (!set) throw new RepoError([`找不到课程 ${setId}，无法导出听写记录`])
   const media = await getMediaRow(set.mediaId)
   const segments = await getSegmentsOfSet(set.id)
   const attempts = await withTransaction([STORE.attempts], 'readonly', (tx) => allRows<AttemptRow>(tx, STORE.attempts))
   const bySeg = new Map(segments.map((s) => [s.id, s]))
   const segAttempts = new Map<string, AttemptRow[]>()
+  const latestAttempts = new Map<string, AttemptRow>()
   for (const a of attempts) {
     if (!bySeg.has(a.segmentId)) continue
     const list = segAttempts.get(a.segmentId) ?? []
     list.push(a)
     segAttempts.set(a.segmentId, list)
+    const current = latestAttempts.get(a.segmentId)
+    if (!current || a.seq > current.seq) latestAttempts.set(a.segmentId, a)
   }
   const firstPass = segments.filter((s) => s.outcome === 'first-pass').length
   const rewrittenPass = segments.filter((s) => s.outcome === 'rewritten-pass').length
@@ -433,26 +390,24 @@ export async function exportReviewJson(
 
   const words = new Map<string, { word: string; count: number; wrongForms: string[]; missed: number; segmentNo: number }>()
   for (const seg of segments) {
-    const list = segAttempts.get(seg.id) ?? []
-    if (list.length === 0) continue
+    const latest = latestAttempts.get(seg.id)
+    if (!latest) continue
     const slots = buildSlots(seg.text)
-    for (const a of list) {
-      for (const w of a.wordAttempts) {
-        const slot = slots[w.slotIndex]
-        if (!slot || w.final === 'correct') continue
-        const answerWord = originalAnswerWord(seg.text, w.slotIndex, slot.answer)
-        const entry = words.get(slot.answer) ?? {
-          word: answerWord,
-          count: 0,
-          wrongForms: [],
-          missed: 0,
-          segmentNo: seg.index + 1,
-        }
-        entry.count++
-        if (w.final === 'missed') entry.missed++
-        else if (w.input && !entry.wrongForms.includes(w.input)) entry.wrongForms.push(w.input)
-        words.set(slot.answer, entry)
+    for (const w of latest.wordAttempts) {
+      const slot = slots[w.slotIndex]
+      if (!slot || w.final === 'correct') continue
+      const answerWord = originalAnswerWord(seg.text, w.slotIndex, slot.answer)
+      const entry = words.get(slot.answer) ?? {
+        word: answerWord,
+        count: 0,
+        wrongForms: [],
+        missed: 0,
+        segmentNo: seg.index + 1,
       }
+      entry.count++
+      if (w.final === 'missed' || w.input.trim() === '') entry.missed++
+      else if (w.input && !entry.wrongForms.includes(w.input)) entry.wrongForms.push(w.input)
+      words.set(slot.answer, entry)
     }
   }
 

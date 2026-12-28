@@ -1,34 +1,35 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 import { openMaskDialog } from './mask-dialog'
 
-vi.mock('./dialog', () => {
-  return {
-    openLayer: vi.fn((_layer: unknown, options: { onClose?: (reason?: string) => void }) => {
-      const handle = {
-        close: (reason = 'ok') => options.onClose?.(reason),
-        destroy: (reason = 'destroy') => options.onClose?.(reason),
-      }
-      ;(options as unknown as { __handle?: unknown }).__handle = handle
-      return handle
-    }),
-  }
-})
-vi.mock('../media/mask-editor', () => {
-  const editors: Array<{ onSave?: (rect: unknown) => Promise<void> | void; onClear?: () => Promise<void> | void; onCancel?: () => void; destroy: () => void; relayout: () => void }> = []
-  return {
-    mountMaskEditor: vi.fn((options: { onSave?: (rect: unknown) => Promise<void> | void; onClear?: () => Promise<void> | void; onCancel?: () => void }) => {
-      const handle = {
-        onSave: options.onSave,
-        onClear: options.onClear,
-        onCancel: options.onCancel,
-        destroy: vi.fn(),
-        relayout: vi.fn(),
-      }
-      editors.push(handle)
-      return handle
-    }),
-  }
-})
+vi.mock('./dialog', () => ({
+  openLayer: vi.fn((_layer: unknown, options: { onClose?: (reason?: string) => void }) => {
+    const handle = {
+      close: (reason = 'ok') => options.onClose?.(reason),
+      destroy: (reason = 'destroy') => options.onClose?.(reason),
+    }
+    ;(options as unknown as { __handle?: unknown }).__handle = handle
+    return handle
+  }),
+}))
+
+vi.mock('../media/mask-editor', () => ({
+  mountMaskEditor: vi.fn((options: {
+    onSave?: (rect: unknown) => Promise<void> | void
+    onClear?: () => Promise<void> | void
+    onCancel?: () => void
+  }) => ({
+    onSave: options.onSave,
+    onClear: options.onClear,
+    onCancel: options.onCancel,
+    destroy: vi.fn(),
+    relayout: vi.fn(),
+  })),
+}))
+
+vi.mock('../media/mask-playback', () => ({
+  mountMaskPlayback: vi.fn(() => ({ destroy: vi.fn() })),
+}))
+
 vi.mock('./undo-toast', () => ({ showUndoToast: vi.fn() }))
 
 type EditorHandle = {
@@ -39,192 +40,296 @@ type EditorHandle = {
   relayout: () => void
 }
 
-function videoStub() {
+type Listener = (event?: unknown) => void
+
+class StubEl {
+  tagName: string
+  className = ''
+  children: StubEl[] = []
+  attrs = new Map<string, string>()
+  listeners = new Map<string, Listener[]>()
+  isConnected = true
+  parent: StubEl | null = null
+  after = vi.fn()
+  appendChild = vi.fn((child: StubEl) => {
+    child.parent = this
+    this.children.push(child)
+    return child
+  })
+  remove = vi.fn(() => {
+    this.isConnected = false
+    if (this.parent) this.parent.children = this.parent.children.filter((child) => child !== this)
+  })
+  replaceWith = vi.fn()
+
+  constructor(tagName = 'div') {
+    this.tagName = tagName
+  }
+
+  addEventListener(type: string, listener: Listener): void {
+    this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener])
+  }
+
+  removeEventListener(type: string, listener: Listener): void {
+    this.listeners.set(type, (this.listeners.get(type) ?? []).filter((item) => item !== listener))
+  }
+
+  setAttribute(name: string, value: string): void {
+    this.attrs.set(name, value)
+  }
+
+  private stages = new Map<string, StubEl>()
+
+  querySelector(selector: string): StubEl | null {
+    if (this.tagName !== 'div') return null
+    if (selector === '#mask-dialog-title') return new StubEl('h2')
+    if (selector === '.mask-dialog-stage') {
+      const stage = this.stages.get(selector) ?? new StubEl('div')
+      this.stages.set(selector, stage)
+      return stage
+    }
+    return null
+  }
+
+  querySelectorAll(): StubEl[] {
+    return []
+  }
+
+  fire(type: string): void {
+    for (const listener of this.listeners.get(type) ?? []) listener()
+  }
+}
+
+function videoStub({
+  readyState = 2,
+  duration = Number.NaN,
+  controls = true,
+} = {}) {
+  const parent = new StubEl('div')
   const video = {
+    readyState,
+    duration,
     paused: true,
-    controls: true,
-    src: 'blob:x',
     ended: false,
-    play: vi.fn().mockResolvedValue(undefined),
+    src: 'blob:x',
+    controls,
+    currentTime: 0,
+    error: null,
+    parentNode: parent,
+    play: vi.fn(async () => undefined),
     pause: vi.fn(),
     remove: vi.fn(),
     replaceWith: vi.fn(),
-    appendChild: vi.fn(),
-    parentNode: {
-      replaceWith: vi.fn(),
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }
+  return {
+    video: video as unknown as HTMLVideoElement & {
+      readyState: number
+      duration: number
+      currentTime: number
+      play: Mock
+      pause: Mock
+      replaceWith: Mock
     },
-  } as unknown as HTMLVideoElement & { replaceWith: ReturnType<typeof vi.fn>; remove: ReturnType<typeof vi.fn> }
-  return video
+    raw: video as typeof video & { addEventListener: Mock },
+    parent,
+  }
 }
 
 beforeEach(() => {
-  class StubEl {
-    tagName: string
-    constructor(tagName = '') {
-      this.tagName = tagName
-    }
-    className = ''
-    children: StubEl[] = []
-    attrs = new Map<string, string>()
-    listeners = new Map<string, Array<(ev: unknown) => void>>()
-    isConnected = false
-    parent: StubEl | null = null
-    removed = false
-    appendChild = vi.fn((child: StubEl) => {
-      child.parent = this
-      this.children.push(child)
-      return child
-    })
-    remove = vi.fn(() => {
-      this.removed = true
-      if (this.parent) this.parent.children = this.parent.children.filter((item) => item !== this)
-    })
-    setAttribute = vi.fn((name: string, value: string) => { this.attrs.set(name, value) })
-    removeAttribute = vi.fn((name: string) => { this.attrs.delete(name) })
-    addEventListener = vi.fn()
-    removeEventListener = vi.fn()
-    querySelector = vi.fn((selector: string) => {
-      if (selector === '#mask-dialog-title') return new StubEl('h2')
-      if (selector === '.mask-dialog-stage') return new StubEl('div')
-      return null
-    })
-    querySelectorAll = vi.fn(() => [])
-    replaceWith = vi.fn()
-  }
-  vi.stubGlobal('document', {
-    body: { appendChild: vi.fn() },
-    createElement(tag: string) { return new StubEl(tag) },
-  } as unknown as Document)
   vi.stubGlobal('window', {})
+  vi.stubGlobal('document', {
+    body: new StubEl('body'),
+    createElement: vi.fn((tag: string) => new StubEl(tag)),
+  } as unknown as Document)
 })
 
-const videoRegistry = new Map<unknown, { replaceWith: ReturnType<typeof vi.fn> }>()
-
-afterEach(() => {
-  videoRegistry.clear()
+afterEach(async () => {
+  // 关闭弹窗是幂等路径；未关闭的活跃弹窗只可能在 skip 用例中留下。
   vi.clearAllMocks()
   vi.unstubAllGlobals()
 })
 
-async function run(save: ReturnType<typeof vi.fn>, onDone: ReturnType<typeof vi.fn>) {
-  const video = videoStub()
-  videoRegistry.set(video, { replaceWith: video.replaceWith })
+type RunOptions = {
+  video?: ReturnType<typeof videoStub>
+  save?: (rect: { x: number; y: number; w: number; h: number } | null) => Promise<void> | void
+  onDone?: (result: 'saved' | 'cleared' | 'cancelled') => void
+  seekToMs?: number
+} & Partial<Parameters<typeof openMaskDialog>[0]['playback']> & {
+    onError?: (message: string) => void
+  }
+
+async function run(options: RunOptions = {}) {
+  const media = options.video ?? videoStub()
+  const video = media.video
+  const save = options.save ?? (vi.fn(async () => undefined) as unknown as (rect: { x: number; y: number; w: number; h: number } | null) => Promise<void>)
+  const onDone = options.onDone ?? vi.fn()
+  const playback = options.pause !== undefined || options.resume !== undefined || options.isPlaying !== undefined
+    ? {
+        pause: options.pause as NonNullable<Parameters<typeof openMaskDialog>[0]['playback']>['pause'],
+        play: options.play as NonNullable<Parameters<typeof openMaskDialog>[0]['playback']>['play'],
+        resume: options.resume as NonNullable<Parameters<typeof openMaskDialog>[0]['playback']>['resume'],
+        isPlaying: options.isPlaying as NonNullable<Parameters<typeof openMaskDialog>[0]['playback']>['isPlaying'],
+      }
+    : undefined
   const promise = openMaskDialog({
     video,
     mediaId: 'm1',
-    title: 'Set mask',
+    title: '设置遮挡区',
     initial: null,
-    save: save as unknown as (rect: { x: number; y: number; w: number; h: number } | null) => Promise<void>,
-    onDone: onDone as unknown as (result: 'saved' | 'cleared' | 'cancelled') => void,
+    save,
+    onDone,
+    seekToMs: options.seekToMs,
+    ...(playback ? { playback } : {}),
   })
   await Promise.resolve()
-  const editor = ((await import('../media/mask-editor')).mountMaskEditor as Mock).mock.results.at(-1)!.value as EditorHandle
-  return { promise, video, editor }
+  const editor = ((await import('../media/mask-editor')).mountMaskEditor as Mock)
+    .mock.results.at(-1)!.value as EditorHandle
+  return { promise, video, raw: media.raw, editor, save, onDone }
 }
 
-describe('openMaskDialog', () => {
-  it('save(rect) → saved，save 被调用并显示保存 toast', async () => {
-    const save = vi.fn().mockResolvedValue(undefined)
-    const onDone = vi.fn()
-    const { promise, video, editor } = await run(save, onDone)
+describe('MSK-011：openMaskDialog 播放控制', () => {
+  it('未注入 playback 时元素级回退：pause/play 操作 video；controls=false 后恢复', async () => {
+    const { promise, video, editor } = await run()
     expect(video.pause).toHaveBeenCalledTimes(1)
     expect(video.controls).toBe(false)
-    editor.onSave?.({ x: 0, y: 0, w: 0.3, h: 0.3 })
-    await expect(promise).resolves.toBe('saved')
-    expect(save).toHaveBeenCalledWith({ x: 0, y: 0, w: 0.3, h: 0.3 })
-    expect(onDone).toHaveBeenCalledWith('saved')
+    const adapter = ((await import('../media/mask-playback')).mountMaskPlayback as Mock).mock.calls.at(-1)?.[2]
+    adapter.isPlaying()
+    expect(video.play).not.toHaveBeenCalled()
+    editor.onCancel?.()
+    await expect(promise).resolves.toBe('cancelled')
     expect(video.controls).toBe(true)
   })
 
-  it('save(null) → cleared；取消 → cancelled', async () => {
-    const save = vi.fn().mockResolvedValue(undefined)
-    const onDone = vi.fn()
-    const cleared = await run(save, onDone)
-    cleared.editor.onClear?.()
-    await expect(cleared.promise).resolves.toBe('cleared')
-    expect(save).toHaveBeenCalledWith(null)
-    expect(onDone).toHaveBeenLastCalledWith('cleared')
-
-    const cancelled = await run(save, onDone)
-    cancelled.editor.onCancel?.()
-    await expect(cancelled.promise).resolves.toBe('cancelled')
-    expect(save).toHaveBeenCalledTimes(1)
-    expect(onDone).toHaveBeenLastCalledWith('cancelled')
+  it('未注入 playback 的 adapter.play 回退到 video.play', async () => {
+    const { promise, video } = await run()
+    const adapter = ((await import('../media/mask-playback')).mountMaskPlayback as Mock).mock.calls.at(-1)?.[2]
+    await adapter.play()
+    expect(video.play).toHaveBeenCalledTimes(1)
+    promise.close('cancel')
+    await expect(promise).resolves.toBe('cancelled')
+    expect((await import('../media/mask-playback')).mountMaskPlayback).toHaveBeenCalled()
   })
 
-  it('取消恢复 controls', async () => {
-    const save = vi.fn().mockResolvedValue(undefined)
-    const onDone = vi.fn()
-    const cancelled = await run(save, onDone)
-    cancelled.editor.onCancel?.()
-    await expect(cancelled.promise).resolves.toBe('cancelled')
-    expect(cancelled.video.controls).toBe(true)
-  })
-
-  it('注入播放器控制时用 resume/play，不再直接操作 video', async () => {
-    const video = videoStub()
-    const pause = vi.fn()
-    const resume = vi.fn()
-    const promise = openMaskDialog({
-      video,
-      mediaId: 'm1',
-      title: 'Set mask',
-      initial: null,
-      save: vi.fn().mockResolvedValue(undefined),
+  it('注入 playback：打开 pause，关闭先 pause 再 resume，不直接操作 video', async () => {
+    const calls: string[] = []
+    const pause = vi.fn(() => calls.push('pause'))
+    const resume = vi.fn(() => {
+      calls.push('resume')
+    })
+    const { promise, video, editor } = await run({
       pause,
+      play: vi.fn(),
       resume,
       isPlaying: () => true,
     })
-    await Promise.resolve()
-    const editor = ((await import('../media/mask-editor')).mountMaskEditor as Mock).mock.results.at(-1)!.value as EditorHandle
-    expect(video.pause).not.toHaveBeenCalled()
+    ;(video as unknown as { paused: boolean }).paused = false
     expect(pause).toHaveBeenCalledTimes(1)
+    expect(video.pause).not.toHaveBeenCalled()
     editor.onCancel?.()
     await expect(promise).resolves.toBe('cancelled')
+    expect(pause).toHaveBeenCalledTimes(2)
     expect(resume).toHaveBeenCalledTimes(1)
+    expect(calls.slice(-2)).toEqual(['pause', 'resume'])
     expect(video.play).not.toHaveBeenCalled()
   })
 
-  it('resume 失败不吞错，回调 onError', async () => {
-    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
-    const video = videoStub()
-    const onError = vi.fn()
-    const promise = openMaskDialog({
-      video,
-      mediaId: 'm1',
-      title: 'Set mask',
-      initial: null,
-      save: vi.fn().mockResolvedValue(undefined),
-      pause: vi.fn(),
-      resume: vi.fn().mockRejectedValue(new Error('player busy')),
-      isPlaying: () => true,
-      onError,
+  it('进入前未播放时关闭只 pause，不 resume', async () => {
+    const pause = vi.fn()
+    const resume = vi.fn()
+    const { promise, editor } = await run({
+      pause,
+      play: vi.fn(),
+      resume,
+      isPlaying: () => false,
     })
-    await Promise.resolve()
-    const editor = ((await import('../media/mask-editor')).mountMaskEditor as Mock).mock.results.at(-1)!.value as EditorHandle
     editor.onCancel?.()
     await expect(promise).resolves.toBe('cancelled')
-    await Promise.resolve()
-    expect(onError).toHaveBeenCalledWith('视频恢复播放失败，请点播放键重试。')
-    expect(consoleError).toHaveBeenCalled()
-    consoleError.mockRestore()
+    expect(pause).toHaveBeenCalledTimes(1)
+    expect(resume).not.toHaveBeenCalled()
   })
 
-  it('handle.close("destroy") 可强制关闭并回调 cancelled', async () => {
+  it('播放行挂在 .mask-dialog-stage 之后作为兄弟节点', async () => {
+    const { promise } = await run()
+    promise.close('cancel')
+    await expect(promise).resolves.toBe('cancelled')
+    const mount = (await import('../media/mask-playback')).mountMaskPlayback as Mock
+    const playbackHost = mount.mock.calls.at(-1)?.[0] as StubEl
+    const created = ((document.createElement as unknown as Mock).mock.results
+      .map((result) => result.value as StubEl))
+    // openMaskDialogOnce 创建顺序固定：placeholder → layer → playbackHost。
+    const stage = created[1]?.querySelector('.mask-dialog-stage') as StubEl
+    expect(playbackHost.tagName).toBe('div')
+    expect(stage?.after).toHaveBeenCalledWith(playbackHost)
+    promise.close('cancel')
+    await expect(promise).resolves.toBe('cancelled')
+  })
+
+  it('readyState >= 1 立即 seek；seekToMs 优先；非有限 duration 不 seek', async () => {
+    const explicit = videoStub({ readyState: 2, duration: 6 })
+    const { raw: explicitRaw, promise: explicitPromise } = await run({ video: explicit, seekToMs: 1250 })
+    expect(explicitRaw.currentTime).toBe(1.25)
+    explicitPromise.close('cancel')
+    await expect(explicitPromise).resolves.toBe('cancelled')
+
+    const unknown = videoStub({ readyState: 2, duration: Number.NaN })
+    const { raw: unknownRaw, promise: unknownPromise } = await run({ video: unknown })
+    expect(unknownRaw.currentTime).toBe(0)
+    unknownPromise.close('cancel')
+    await expect(unknownPromise).resolves.toBe('cancelled')
+  })
+
+  it('readyState >= 1 且未传 seekToMs 时缺省 seek 到有限 duration 中点', async () => {
+    const media = videoStub({ readyState: 2, duration: 6 })
+    const { raw, promise } = await run({ video: media })
+    expect(raw.currentTime).toBe(3)
+    promise.close('cancel')
+    await expect(promise).resolves.toBe('cancelled')
+  })
+
+  it('readyState < 1 等 loadedmetadata 一次再 seek；非有限 duration 不 seek', async () => {
+    const media = videoStub({ readyState: 0, duration: 8 })
+    const { raw, promise } = await run({ video: media, seekToMs: 1250 })
+    expect(raw.currentTime).toBe(0)
+    const metadata = raw.addEventListener.mock.calls.find((call) => call[0] === 'loadedmetadata')
+    if (!metadata) throw new Error('loadedmetadata listener was not registered')
+    metadata[1]()
+    expect(raw.currentTime).toBe(1.25)
+    promise.close('cancel')
+    await expect(promise).resolves.toBe('cancelled')
+
+  })
+})
+
+describe('openMaskDialog 结果路径', () => {
+  it('save(rect) → saved；save(null) → cleared；cancel → cancelled', async () => {
+    const save = vi.fn(async () => undefined)
     const onDone = vi.fn()
-    const video = videoStub()
-    const handle = openMaskDialog({
-      video,
-      mediaId: 'm1',
-      title: 'Set mask',
-      initial: null,
-      save: vi.fn().mockResolvedValue(undefined),
-      onDone,
-    })
-    await Promise.resolve()
-    handle.close('destroy')
-    await expect(handle).resolves.toBe('cancelled')
+    const first = await run({ save, onDone })
+    first.editor.onSave?.({ x: 0.1, y: 0.2, w: 0.3, h: 0.4 })
+    await expect(first.promise).resolves.toBe('saved')
+    expect(save).toHaveBeenLastCalledWith({ x: 0.1, y: 0.2, w: 0.3, h: 0.4 })
+    expect(onDone).toHaveBeenLastCalledWith('saved')
+
+    const second = await run({ save, onDone })
+    second.editor.onClear?.()
+    await expect(second.promise).resolves.toBe('cleared')
+    expect(save).toHaveBeenLastCalledWith(null)
+    expect(onDone).toHaveBeenLastCalledWith('cleared')
+
+    const third = await run({ save, onDone })
+    third.editor.onCancel?.()
+    await expect(third.promise).resolves.toBe('cancelled')
+    expect(onDone).toHaveBeenLastCalledWith('cancelled')
+  })
+
+  it('handle.close 强制取消并恢复 controls', async () => {
+    const onDone = vi.fn()
+    const forced = await run({ onDone })
+    forced.promise.close('destroy')
+    await expect(forced.promise).resolves.toBe('cancelled')
     expect(onDone).toHaveBeenCalledWith('cancelled')
-    expect(video.controls).toBe(true)
+    expect(forced.video.controls).toBe(true)
   })
 })

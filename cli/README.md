@@ -32,7 +32,7 @@ cd web && pnpm dev          # 起网页 dev；导入页会自动探测 8765 上�
   4. `cd cli && python3.13 -m dictbee_cli serve`（模块入口；系统解释器没装 faster-whisper 时只能起 serve 供探活，真正解析请用前三种）
 - 报 `Address already in use` 说明 8765 上已有 serve 在跑：先 `lsof -tiTCP:8765 | xargs kill` 再起，或换 `--port`。
 
-对音/视频做 whisper 词级转写 + 规则断句，产出网页可导入的「句单 JSON v2」（`dictbee.sentences`，契约见 `docs/design/mvp.md` §3.1）。
+对音/视频素材做 whisper 词级转写 + 规则断句，产出课程句单来源「句单 JSON v2」（`dictbee.sentences`，契约见 `docs/design/mvp.md` §3.1）。
 解码走 PyAV（faster-whisper 自带），mp4/m4a/mp3/wav 直接读，**无需系统 ffmpeg**。
 
 ## 故障排查：导入页 chip 显示「CLI 未运行」
@@ -125,7 +125,7 @@ curl http://127.0.0.1:8765/api/jobs/j1/result > 1.sentences.json
 
 | 参数 | 默认 | 说明 |
 |---|---|---|
-| `<媒体文件>` | — | 输入音/视频 |
+| `<素材文件>` | — | 输入音/视频 |
 | `-o, --out` | `<媒体名>.sentences.json` | 输出路径（同目录） |
 | `--model` | `small` | `tiny/base/small/medium`（int8 量化，medium 一行参数升级） |
 | `--language` | `en` | 教材朗读固定英文 |

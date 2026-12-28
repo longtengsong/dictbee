@@ -1,12 +1,11 @@
 /**
  * 复盘页 controller（#/review/:setId）。
  * 状态对象 + 显式 render；模板 ./review-view、聚合 ./review-model。
- * 写操作只走 repo：resetSegments（勾选重练 / 清成绩）、deleteMedia（删课程）。
+ * 写操作只走 repo：deleteMedia（删课程）；「听写选中」只构造深链，不写库。
  */
 import '../styles/screens/review.css'
 import { armDanger, type DangerArmHandle } from '../components/confirm'
 import { resolveRules } from '../core/normalize'
-import { showUndoToast } from '../components/undo-toast'
 import type { View } from '../router'
 import { STORE, allRows, withTransaction } from '../storage/db'
 import type { AttemptRow } from '../storage/db'
@@ -16,7 +15,6 @@ import {
   exportReviewJson,
   getCourse,
   getSettings,
-  resetSegments,
 } from '../storage/repo'
 import type { Course } from '../storage/repo'
 import { backHtml, setBarActHandler, setBarContent, setBarLead } from './app-bar'
@@ -176,7 +174,7 @@ function render(): void {
   for (const handle of dangerHandles) handle.revert()
   dangerHandles = []
 
-  setBarLead(backHtml('返回素材库'))
+  setBarLead(backHtml('返回课程库'))
   if (!state.model) {
     setBarContent('<div class="bar-crumb"><span>复盘</span></div><span class="bar-grow"></span>')
     host.innerHTML = `<div class="review-host">${emptyHtml(
@@ -197,15 +195,6 @@ function render(): void {
 
 function wireDangerActions(): void {
   const token = generation
-  const clearScores = screenEl?.querySelector<HTMLButtonElement>('[data-danger="clear-scores"]')
-  if (clearScores) {
-    dangerHandles.push(
-      armDanger(clearScores, {
-        confirmLabel: '确认清除全部成绩',
-        onConfirm: () => clearAllScores(token),
-      }),
-    )
-  }
   const deleteCourse = screenEl?.querySelector<HTMLButtonElement>('[data-danger="delete-course"]')
   if (deleteCourse) {
     dangerHandles.push(
@@ -218,13 +207,13 @@ function wireDangerActions(): void {
 }
 
 function syncSelection(): void {
-  const retryButton = screenEl?.querySelector<HTMLButtonElement>('[data-ref="retry-selected"]')
+  const dictateButton = screenEl?.querySelector<HTMLButtonElement>('[data-ref="dictate-selected"]')
   const selectAll = screenEl?.querySelector<HTMLInputElement>('[data-ref="select-all"]')
-  if (!retryButton || !state.model) return
+  if (!dictateButton || !state.model) return
   const candidates = state.model.retryIds
   const selectedCount = candidates.filter((id) => state.selectedIds.has(id)).length
-  retryButton.disabled = selectedCount === 0 || state.busy
-  retryButton.innerHTML = `<svg aria-hidden="true"><use href="/icons.svg#i-replay"/></svg>重练选中（${selectedCount}）`
+  dictateButton.disabled = selectedCount === 0
+  dictateButton.innerHTML = `<svg aria-hidden="true"><use href="/icons.svg#i-replay"/></svg>听写选中（${selectedCount}）`
   if (selectAll) {
     selectAll.checked = candidates.length > 0 && selectedCount === candidates.length
     selectAll.indeterminate = selectedCount > 0 && selectedCount < candidates.length
@@ -243,32 +232,12 @@ function download(name: string, mime: string, text: string): void {
   window.setTimeout(() => URL.revokeObjectURL(url), 1_000)
 }
 
-async function resetSelected(token: number, ids: readonly string[], message: string): Promise<void> {
-  if (state.busy || ids.length === 0) return
-  state.busy = true
-  state.error = null
-  render()
-  try {
-    await resetSegments(ids)
-    if (token !== generation || !screenEl?.isConnected) return
-    state.busy = false
-    await loadReview(token)
-    showUndoToast({ message, durationMs: 5_000 })
-  } catch (error) {
-    if (token !== generation || !screenEl?.isConnected) return
-    state.busy = false
-    state.error = showError(error)
-    render()
-  }
-}
-
-async function retrySelected(token: number): Promise<void> {
-  await resetSelected(token, [...state.selectedIds], `已重置 ${state.selectedIds.size} 句，可继续听写`)
-}
-
-async function clearAllScores(token: number): Promise<void> {
-  const ids = state.model?.segments.map((segment) => segment.id) ?? []
-  await resetSelected(token, ids, `已清除 ${ids.length} 句成绩`)
+function dictateSelected(): void {
+  const ids = state.model
+    ? state.model.retryIds.filter((id) => state.selectedIds.has(id))
+    : []
+  if (ids.length === 0) return
+  location.hash = `#/dictation/${encodeURIComponent(state.setId)}?ids=${encodeURIComponent(ids.join(','))}`
 }
 
 async function deleteCurrentCourse(token: number): Promise<void> {
@@ -300,7 +269,7 @@ async function exportJson(): Promise<void> {
       JSON.stringify(payload, null, 2),
     )
     state.error = null
-    state.notice = '成绩 JSON 已导出'
+    state.notice = '听写记录 JSON 已导出'
     render()
   } catch (error) {
     state.error = showError(error)
@@ -339,10 +308,9 @@ async function requestPersist(): Promise<void> {
 function onClick(event: MouseEvent): void {
   const target = (event.target as HTMLElement | null)?.closest<HTMLElement>('[data-act]')
   if (!target || target.dataset.act === undefined) return
-  const token = generation
   switch (target.dataset.act) {
-    case 'retry-selected':
-      return void retrySelected(token)
+    case 'dictate-selected':
+      return dictateSelected()
     case 'export-csv':
       return exportCsv()
     case 'export-json':
@@ -384,7 +352,7 @@ export const reviewView: View = (root, params) => {
   state.setId = params.setId ?? ''
   root.innerHTML = `<div class="review-host">${emptyHtml('载入中…')}</div>`
   screenEl = root.querySelector<HTMLElement>('.review-host')
-  setBarLead(backHtml('返回素材库'))
+  setBarLead(backHtml('返回课程库'))
   setBarContent('<div class="bar-crumb"><span>复盘</span></div><span class="bar-grow"></span>')
   setBarActHandler(onClick)
   unmountObserver?.observe(root, { childList: true })

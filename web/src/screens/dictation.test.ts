@@ -7,6 +7,21 @@ import * as slotModule from '../components/slot-input'
 import { mountVideoZone } from '../components/video-zone'
 import * as playerModule from '../media/player'
 
+const { appBarMocks, maskDialogMocks, repoMocks } = vi.hoisted(() => ({
+  appBarMocks: { backHtml: vi.fn(() => 'back'), setBarActHandler: vi.fn(), setBarContent: vi.fn(), setBarLead: vi.fn() },
+  maskDialogMocks: { openMaskDialog: vi.fn() },
+  repoMocks: {
+    clearCursor: vi.fn(async () => undefined),
+    getCourse: vi.fn(),
+    getSettings: vi.fn(),
+    saveAttempt: vi.fn(),
+    setCursor: vi.fn(async () => undefined),
+    setMediaMaskRect: vi.fn(),
+    setSetting: vi.fn(),
+  },
+}))
+
+vi.mock('./app-bar', () => appBarMocks)
 vi.mock('../components/slot-input', () => {
   const instances: Array<Record<string, unknown>> = []
   class SlotInput {
@@ -38,25 +53,20 @@ vi.mock('../components/slot-input', () => {
   }
   return { SlotInput, __instances: instances }
 })
-vi.mock('../components/video-zone', () => {
-  const calls: Array<Record<string, unknown>> = []
-  return {
-    mountVideoZone: vi.fn((host: unknown, options: Record<string, unknown>) => {
-      calls.push({ host, options })
-      return {
-        video: { paused: true, controls: false },
-        sync: vi.fn(),
-        applyMask: vi.fn(),
-        destroy: vi.fn(),
-      }
-    }),
-  }
-})
-vi.mock('../components/mask-dialog', () => ({ openMaskDialog: vi.fn() }))
+vi.mock('../components/video-zone', () => ({
+  mountVideoZone: vi.fn(() => ({
+    video: { paused: true, play: vi.fn(), controls: false },
+    sync: vi.fn(),
+    applyMask: vi.fn(),
+    destroy: vi.fn(),
+  })),
+}))
+vi.mock('../components/mask-dialog', () => maskDialogMocks)
 vi.mock('../media/player', () => {
   const instances: Array<Record<string, unknown>> = []
   class SegmentPlayer {
     playing = false
+    positionMs = vi.fn(() => 1234)
     on = vi.fn(() => () => {})
     load = vi.fn()
     setLoop = vi.fn()
@@ -71,18 +81,9 @@ vi.mock('../media/player', () => {
   }
   return { SegmentPlayer, __instances: instances }
 })
-vi.mock('../storage/repo', () => ({
-  getSettings: vi.fn(),
-  getCourse: vi.fn(),
-  nextSegment: vi.fn(),
-  saveAttempt: vi.fn(),
-  setMediaMaskRect: vi.fn(),
-  setSetting: vi.fn(),
-}))
+vi.mock('../storage/repo', () => repoMocks)
 
 const settings = (over: Partial<SettingsRecord> = {}): SettingsRecord => ({ ...DEFAULT_SETTINGS, ...over })
-
-const mountedRoots: Array<{ refs: Map<string, ReturnType<typeof refEl>> }> = []
 
 function seg(index: number, outcome: 'first-pass' | 'rewritten-pass' | 'failed' | null = null) {
   return {
@@ -100,7 +101,7 @@ function seg(index: number, outcome: 'first-pass' | 'rewritten-pass' | 'failed' 
   }
 }
 
-function course(segments = [seg(0), seg(1)]): Course {
+function course(segments = [seg(0), seg(1)], cursor?: { segId: string; scopeKey: string }): Course {
   return {
     media: {
       id: 'm1',
@@ -123,6 +124,7 @@ function course(segments = [seg(0), seg(1)]): Course {
       confirmed: true,
       createdAt: 0,
       lastActiveAt: 0,
+      cursor,
     },
     segments,
   }
@@ -147,7 +149,7 @@ function refEl(_name: string, over: Record<string, unknown> = {}) {
 function stubRoot() {
   const refs = new Map<string, ReturnType<typeof refEl>>()
   for (const name of [
-    'prog', 'bar-done', 'seg-no', 'seg-total', 'rh-center', 'first-pass', 'badge',
+    'prog', 'bar-done', 'seg-no', 'seg-total', 'rh-center', 'badge', 'scope-chip',
     'result-banner', 'result-text', 'undo-link', 'submit-error', 'submit-error-text',
     'media-error', 'media-error-text',
   ]) refs.set(name, refEl(name))
@@ -174,23 +176,31 @@ function stubRoot() {
       if (type === 'pointerdown') root.pointerHandlers.push(handler)
     },
     fireClick(dataset: Record<string, string>): void {
-      const target = { closest: (sel: string) => (sel === '[data-act]' ? { dataset } : null) }
-      for (const handler of root.clickHandlers) handler({ target, preventDefault: () => {} })
+      const target = { closest: (selector: string) => (selector === '[data-act]' ? { dataset } : null) }
+      for (const handler of root.clickHandlers) handler({ target, preventDefault: vi.fn() })
     },
-  } as unknown as HTMLElement & { refs: typeof refs; dictPage: typeof dictPage; slotsHost: { appendChild: (v: unknown) => void }; videoHost: { appendChild: (v: unknown) => void }; clickHandlers: Listener[]; pointerHandlers: Listener[]; fireClick: (dataset: Record<string, string>) => void }
-  mountedRoots.push(root as unknown as { refs: typeof refs })
+  } as unknown as HTMLElement & {
+    refs: typeof refs
+    dictPage: typeof dictPage
+    slotsHost: { appendChild: (v: unknown) => void }
+    videoHost: { appendChild: (v: unknown) => void }
+    clickHandlers: Listener[]
+    pointerHandlers: Listener[]
+    fireClick: (dataset: Record<string, string>) => void
+  }
   return root
 }
 
-async function mount(root = stubRoot(), next: Course['segments'][number] | null = seg(1)) {
-  const courseRow = course()
-  ;(await import('../storage/repo')).getSettings as Mock
+async function mount(
+  params: Record<string, string> = { setId: 'set-1' },
+  courseRow = course(),
+) {
   const repo = await import('../storage/repo')
   ;(repo.getSettings as Mock).mockResolvedValue(settings())
   ;(repo.getCourse as Mock).mockResolvedValue(courseRow)
-  ;(repo.nextSegment as Mock).mockResolvedValue(next)
   ;(repo.saveAttempt as Mock).mockResolvedValue({ id: 'attempt', segmentId: seg(0).id, seq: 1 })
-  dictationView(root, { setId: 'set-1', segId: seg(0).id })
+  const root = stubRoot()
+  dictationView(root, params)
   await vi.advanceTimersByTimeAsync(0)
   const input = (slotModule as unknown as { __instances: Array<Record<string, unknown>> }).__instances.at(-1)! as unknown as {
     cb: { onChange?: () => void; onJudge?: (judge: SentenceJudge) => void; onNext?: () => void }
@@ -205,6 +215,7 @@ async function mount(root = stubRoot(), next: Course['segments'][number] | null 
     onControl?: (control: string, value: number | string | null) => void
     onMaskEdit?: () => void
     onError?: (message: string) => void
+    onCollapse?: () => void
   }
   return { root, course: courseRow, input, zoneOptions, repo }
 }
@@ -219,228 +230,188 @@ const judge = (over: Partial<SentenceJudge> = {}): SentenceJudge => ({
   ...over,
 })
 
-function simulateJudge(
-  input: {
-    session: { state: { phase: 'typing' | 'checking'; lastJudge: SentenceJudge | null } }
-    cb: { onJudge?: (judge: SentenceJudge) => void }
-  },
-  value: SentenceJudge,
-): void {
+function simulateJudge(input: Parameters<typeof mount> extends never ? never : any, value: SentenceJudge): void {
   input.session.state.phase = 'checking'
   input.session.state.lastJudge = value
   input.cb.onJudge?.(value)
 }
 
-describe('听写编排（判分不落库 / 撤销 / 下一句落库）', () => {
-  beforeEach(() => {
-    vi.useFakeTimers()
-    vi.clearAllMocks()
-    vi.stubGlobal('addEventListener', vi.fn())
-    vi.stubGlobal('location', { hash: '' })
-    vi.stubGlobal('document', {
-      addEventListener: vi.fn(),
-      getElementById: (id: string) => (id === 'bar-lead' || id === 'bar-slot'
-        ? { innerHTML: '', addEventListener: vi.fn(), removeEventListener: vi.fn() }
-        : null),
-    } as unknown as Document)
-    vi.stubGlobal('window', { addEventListener: vi.fn(), setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout })
-  })
+beforeEach(() => {
+  vi.useFakeTimers()
+  vi.clearAllMocks()
+  vi.stubGlobal('addEventListener', vi.fn())
+  vi.stubGlobal('location', { hash: '' })
+  vi.stubGlobal('document', {
+    addEventListener: vi.fn(),
+    getElementById: (id: string) => (id === 'bar-lead' || id === 'bar-slot'
+      ? { innerHTML: '', addEventListener: vi.fn(), removeEventListener: vi.fn() }
+      : null),
+  } as unknown as Document)
+  vi.stubGlobal('window', { addEventListener: vi.fn(), setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout })
+})
 
-  afterEach(() => {
-    vi.useRealTimers()
-    vi.unstubAllGlobals()
-  })
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
 
-  it('onJudge 只展示横幅，不调用 saveAttempt', async () => {
-    const { input, repo } = await mount()
+describe('听写编排 · 范围与游标（DIC-016/023/024）', () => {
+  it('默认 remaining 从首个未听写句开始；下一句按计划句序推进并每句写游标', async () => {
+    const { input, repo, course: mountedCourse } = await mount({ setId: 'set-1' }, course([seg(0), seg(1)]))
+    expect(input.load).toHaveBeenLastCalledWith(mountedCourse.segments[0].text)
+    expect(repo.setCursor).toHaveBeenCalledTimes(1)
+    expect(repo.setCursor).toHaveBeenLastCalledWith('set-1', 'set-1:0', 'remaining')
     simulateJudge(input, judge())
-    expect(input.session.state.phase).toBe('checking')
-    expect(repo.saveAttempt).not.toHaveBeenCalled()
-    const banner = rootRefs().get('result-banner')!
-    expect(banner.hidden).toBe(false)
-  })
-
-  it('5 秒撤销入口自动隐藏；撤销恢复打字态并隐藏横幅', async () => {
-    const { input } = await mount()
-    simulateJudge(input, judge())
-    const refs = rootRefs()
-    expect(refs.get('undo-link')!.hidden).toBe(false)
-    await vi.advanceTimersByTimeAsync(5_000)
-    expect(refs.get('undo-link')!.hidden).toBe(true)
-
-    const { zoneOptions } = await mount()
-    zoneOptions.onMaskEdit?.()
-    const current = (slotModule as unknown as { __instances: Array<Record<string, unknown>> }).__instances.at(-1)! as unknown as {
-      cb: { onJudge?: (j: SentenceJudge) => void; onChange?: () => void }
-      undo: (mode: 'restore' | 'first-unresolved') => void
-    }
-    simulateJudge(current as unknown as Parameters<typeof simulateJudge>[0], judge())
-    ;(current as unknown as { session: { state: { phase: string } } }).session.state.phase = 'typing'
-    current.cb.onChange?.()
-    current.undo('restore')
-    expect(rootRefs().get('result-banner')!.hidden).toBe(true)
-  })
-
-  it('检查态回车调用 saveAttempt({... nextOutcome}) 一次，然后加载下一句', async () => {
-    const { input, repo } = await mount()
-    simulateJudge(input, judge())
-    input.session.nextOutcome.mockReturnValueOnce('rewritten-pass')
     input.cb.onNext?.()
     await vi.advanceTimersByTimeAsync(0)
-    expect(repo.saveAttempt).toHaveBeenCalledTimes(1)
-    expect(repo.saveAttempt).toHaveBeenCalledWith(expect.objectContaining({
-      segmentId: 'set-1:0',
-      outcome: 'rewritten-pass',
-      wordAttempts: judge().wordAttempts,
-      extraCount: 0,
-    }))
+    expect(repo.saveAttempt).toHaveBeenCalledWith(expect.objectContaining({ segmentId: 'set-1:0', outcome: 'first-pass' }))
+    expect(input.load).toHaveBeenLastCalledWith('four five')
+    expect(repo.setCursor).toHaveBeenLastCalledWith('set-1', 'set-1:1', 'remaining')
+    expect(repo.clearCursor).not.toHaveBeenCalled()
+  })
+
+  it('?scope=failed 只计划没听对句并从首个 failed 开始；范围 chip 正确', async () => {
+    const { root, input, repo } = await mount({ setId: 'set-1', scope: 'failed' }, course([seg(0, 'first-pass'), seg(1, 'failed'), seg(2, 'failed')]))
+    expect(input.load).toHaveBeenLastCalledWith('four five')
+    expect(repo.setCursor).toHaveBeenLastCalledWith('set-1', 'set-1:1', 'failed')
+    expect(root.refs.get('scope-chip')!.textContent).toBe('只听写没听对的 · 1/2')
+  })
+
+  it('?ids= 只听写选中并按句序推进；范围 chip 正确', async () => {
+    const { input, repo, root } = await mount(
+      { setId: 'set-1', scope: 'ids', ids: 'set-1:1,set-1:0' },
+      course([seg(0, 'first-pass'), seg(1, 'rewritten-pass')]),
+    )
+    expect(input.load).toHaveBeenLastCalledWith('one two three')
+    expect(repo.setCursor).toHaveBeenLastCalledWith('set-1', 'set-1:0', 'ids:set-1:0,set-1:1')
+    expect(root.refs.get('scope-chip')!.textContent).toBe('听写选中 · 1/2')
+  })
+
+  it('scope=all 从第一句开始并显示重新听写 chip', async () => {
+    const { input, repo, root } = await mount({ setId: 'set-1', scope: 'all' }, course([seg(0, 'failed'), seg(1, 'failed')]))
+    expect(input.load).toHaveBeenLastCalledWith('one two three')
+    expect(repo.setCursor).toHaveBeenLastCalledWith('set-1', 'set-1:0', 'all')
+    expect(root.refs.get('scope-chip')!.textContent).toBe('重新听写 · 1/2')
+  })
+
+  it('深链 :segId 在范围内定位优先于游标', async () => {
+    const { input } = await mount(
+      { setId: 'set-1', segId: 'set-1:1' },
+      course([seg(0), seg(1)], { segId: 'set-1:0', scopeKey: 'remaining' }),
+    )
     expect(input.load).toHaveBeenLastCalledWith('four five')
   })
 
-  it('outcome 三档口径由 session.nextOutcome 决定', async () => {
-    for (const outcome of ['first-pass', 'rewritten-pass', 'failed'] as const) {
-      const { input, repo } = await mount()
-      simulateJudge(input, judge())
-      input.session.nextOutcome.mockReturnValueOnce(outcome)
-      input.cb.onNext?.()
-      await vi.advanceTimersByTimeAsync(0)
-      expect(repo.saveAttempt).toHaveBeenLastCalledWith(expect.objectContaining({ outcome }))
-    }
+  it('游标 scopeKey 匹配优先于首句；不匹配忽略', async () => {
+    const matched = await mount({ setId: 'set-1' }, course([seg(0), seg(1)], { segId: 'set-1:1', scopeKey: 'remaining' }))
+    expect(matched.input.load).toHaveBeenLastCalledWith('four five')
+    const unmatched = await mount({ setId: 'set-1' }, course([seg(0), seg(1)], { segId: 'set-1:1', scopeKey: 'all' }))
+    expect(unmatched.input.load).toHaveBeenLastCalledWith('one two three')
   })
 
-  it('保存失败显示错误条 + 重试；重试成功后清错并继续', async () => {
-    const { input, repo, root } = await mount()
+  it('走完计划先清游标再跳复盘；保存失败显示新文案并保留重试', async () => {
+    const { input, repo } = await mount({ setId: 'set-1', scope: 'all' }, course([seg(0, 'first-pass')]))
     simulateJudge(input, judge())
+    input.cb.onNext?.()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(repo.clearCursor).toHaveBeenCalledWith('set-1')
+    expect(location.hash).toBe('#/review/set-1')
+
+    const failed = await mount({ setId: 'set-1', scope: 'all' }, course([seg(0, 'first-pass')]))
+    simulateJudge(failed.input, judge())
     ;(repo.saveAttempt as Mock).mockRejectedValueOnce(new Error('IDB busy'))
-    input.cb.onNext?.()
+    failed.input.cb.onNext?.()
     await vi.advanceTimersByTimeAsync(0)
-    const refs = rootRefs()
-    expect(refs.get('submit-error')!.hidden).toBe(false)
-    expect(refs.get('submit-error-text')!.textContent).toContain('IDB busy')
-    ;(repo.saveAttempt as Mock).mockResolvedValueOnce({ id: 'ok', seq: 1 })
-    root.fireClick({ act: 'retry-submit' })
-    await vi.advanceTimersByTimeAsync(0)
-    expect(repo.saveAttempt).toHaveBeenCalledTimes(2)
-    expect(refs.get('submit-error')!.hidden).toBe(true)
-  })
-
-  it('进度 n/N 与 badge 更新；一次过数来自 segments', async () => {
-    const { zoneOptions } = await mount()
-    zoneOptions.onMaskEdit?.()
-    const refs = rootRefs()
-    expect(refs.get('bar-done')!.textContent).toBe('0')
-    expect(refs.get('seg-total')!.textContent).toBe('2')
-    expect(refs.get('seg-no')!.textContent).toBe('1')
-    expect(refs.get('first-pass')!.textContent).toBe('0')
-    expect(refs.get('badge')!.hidden).toBe(true)
-  })
-
-  it('SETTINGS_EVENT 只同步当前播放/autoJudge；规则在下一句 load 前调用', async () => {
-    const { input, repo } = await mount()
-    const handler = (window.addEventListener as Mock).mock.calls.find(([event]) => event === 'dictbee:settings')?.[1] as (ev: unknown) => void
-    handler({ detail: settings({ autoJudge: false, loopTimes: 5 }) })
-    expect(input.setAutoJudge).toHaveBeenCalledWith(false)
-    simulateJudge(input, judge())
-    input.cb.onNext?.()
-    await vi.advanceTimersByTimeAsync(0)
-    const setOrder = input.setRules.mock.invocationCallOrder[0]
-    const loadOrder = input.load.mock.invocationCallOrder.at(-1)!
-    expect(setOrder).toBeLessThan(loadOrder)
-    expect(repo.setSetting).not.toHaveBeenCalled()
-  })
-
-  it('控制条 loop / gap / rate 写 settings 并同步状态行', async () => {
-    const { zoneOptions, repo } = await mount()
-    zoneOptions.onControl?.('loop', 5)
-    zoneOptions.onControl?.('gap', 1500)
-    zoneOptions.onControl?.('rate', 1.25)
-    expect(repo.setSetting).toHaveBeenNthCalledWith(1, 'loopTimes', 5)
-    expect(repo.setSetting).toHaveBeenNthCalledWith(2, 'loopGapMs', 1500)
-    expect(repo.setSetting).toHaveBeenNthCalledWith(3, 'rate', 1.25)
-  })
-
-  it('路由离开 abort / cleanup 销毁 input、videoZone、player', async () => {
-    const addEventListener = vi.fn()
-    vi.stubGlobal('addEventListener', addEventListener)
-    const { input } = await mount()
-    const hashHandler = addEventListener.mock.calls.at(-1)?.[1] as () => void
-    hashHandler()
-    expect(input.destroy).toHaveBeenCalled()
-    expect((playerModule as unknown as { __instances: Array<{ destroy: Mock }> }).__instances.at(-1)!.destroy).toHaveBeenCalled()
-  })
-
-  it('路由离开强制关闭仍打开的遮挡弹窗', async () => {
-    const close = vi.fn()
-    const mask = await import('../components/mask-dialog')
-    ;(mask.openMaskDialog as Mock).mockImplementationOnce(() => Object.assign(Promise.resolve('cancelled'), { close }))
-    const addEventListener = vi.fn()
-    vi.stubGlobal('addEventListener', addEventListener)
-    const { zoneOptions } = await mount()
-    zoneOptions.onMaskEdit?.()
-    const hashHandler = addEventListener.mock.calls.at(-1)?.[1] as () => void
-    hashHandler()
-    expect(close).toHaveBeenCalledWith('destroy')
-  })
-
-  it('遮挡弹窗注入播放器暂停/恢复/状态，不再依赖裸 video 控制', async () => {
-    const close = vi.fn()
-    const mask = await import('../components/mask-dialog')
-    let captured: Record<string, unknown> | undefined
-    ;(mask.openMaskDialog as Mock).mockImplementationOnce((options: Record<string, unknown>) => {
-      captured = options
-      return Object.assign(Promise.resolve('cancelled'), { close })
-    })
-    const { course } = await mount()
-    course.media.maskRect = { x: 0, y: 0, w: 0.2, h: 0.2 }
-    ;(mountVideoZone as Mock).mock.calls.at(-1)?.[1].onMaskEdit?.()
-    expect(captured?.pause).toBeTypeOf('function')
-    expect(captured?.resume).toBeTypeOf('function')
-    expect(captured?.isPlaying).toBeTypeOf('function')
-    expect(captured?.onError).toBeTypeOf('function')
-  })
-
-  it('播放器 error 显示可关闭的媒体错误行', async () => {
-    const { zoneOptions } = await mount()
-    zoneOptions.onError?.('视频格式不受支持，请重新导入可用素材。')
-    const refs = rootRefs()
-    expect(refs.get('media-error')!.hidden).toBe(false)
-    expect(refs.get('media-error-text')!.textContent).toContain('视频格式不受支持')
-    // 关闭按钮走 root data-act 委托；这里直接验证回调文案后，由 view 测试钉模板语义。
-  })
-
-  it('strictNorm=true 时状态行词数与槽数同源', async () => {
-    const root = stubRoot()
-    const courseRow = course()
-    courseRow.segments[0].text = 'one , two'
-    const repo = await import('../storage/repo')
-    ;(repo.getSettings as Mock).mockResolvedValue(settings({ strictNorm: true }))
-    ;(repo.getCourse as Mock).mockResolvedValue(courseRow)
-    ;(repo.nextSegment as Mock).mockResolvedValue(courseRow.segments[1])
-    dictationView(root, { setId: 'set-1', segId: courseRow.segments[0].id })
-    await vi.advanceTimersByTimeAsync(0)
-    expect(rootRefs().get('rh-center')!.textContent).toContain('词数 3')
-    expect(root.innerHTML).toContain('3 词')
+    expect(failed.root.refs.get('submit-error')!.hidden).toBe(false)
+    expect(failed.root.refs.get('submit-error-text')!.textContent).toContain('本句听写记录保存失败')
+    expect(failed.root.refs.get('submit-error-text')!.textContent).toContain('IDB busy')
   })
 })
 
-describe('听写设置载入与下一句播放', () => {
-  beforeEach(() => {
-    vi.useFakeTimers()
-    vi.clearAllMocks()
-    vi.stubGlobal('addEventListener', vi.fn())
-    vi.stubGlobal('location', { hash: '' })
-    vi.stubGlobal('document', {
-      addEventListener: vi.fn(),
-      getElementById: (id: string) => (id === 'bar-lead' || id === 'bar-slot'
-        ? { innerHTML: '', addEventListener: vi.fn(), removeEventListener: vi.fn() }
-        : null),
-    } as unknown as Document)
-    vi.stubGlobal('window', { addEventListener: vi.fn(), setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout })
+describe('听写编排 · 检查 / 遮挡播放 / 设置', () => {
+  it('onJudge 只展示横幅，不调用 saveAttempt；5 秒撤销入口隐藏', async () => {
+    const { input, repo, root } = await mount()
+    simulateJudge(input, judge({ passed: false }))
+    expect(repo.saveAttempt).not.toHaveBeenCalled()
+    const refs = root.refs
+    expect(refs.get('result-banner')!.hidden).toBe(false)
+    expect(refs.get('result-text')!.innerHTML).toContain('没听对')
+    expect(refs.get('undo-link')!.hidden).toBe(false)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(refs.get('undo-link')!.hidden).toBe(true)
+    root.fireClick({ act: 'undo-judge' })
+    expect(input.undo).toHaveBeenCalledWith('restore')
+    expect(refs.get('result-banner')!.hidden).toBe(true)
   })
 
-  afterEach(() => {
-    vi.useRealTimers()
-    vi.unstubAllGlobals()
+  it('遮挡弹窗播放控制分别绑定 video 元素、SegmentPlayer 和播放态（MSK-011）', async () => {
+    const { zoneOptions } = await mount()
+    zoneOptions.onMaskEdit?.()
+    expect(maskDialogMocks.openMaskDialog).toHaveBeenCalledWith(expect.objectContaining({
+      mediaId: 'm1',
+      title: '设置遮挡区 · unit4-modal.mp4',
+      seekToMs: expect.any(Function),
+    }))
+    const options = maskDialogMocks.openMaskDialog.mock.calls.at(-1)![0] as {
+      playback: { play: () => unknown; pause: () => unknown; resume: () => unknown; isPlaying: () => boolean }
+      seekToMs?: () => number
+    }
+    const video = (mountVideoZone as Mock).mock.results.at(-1)!.value.video
+    video.paused = false
+    expect(options.playback.play()).toBe(video.play.mock.results.at(-1)?.value)
+    expect(options.playback.isPlaying()).toBe(true)
+    const player = (playerModule as unknown as { __instances: Array<Record<string, unknown>> }).__instances.at(-1)! as unknown as {
+      play: Mock
+      pause: Mock
+    }
+    expect(options.playback.resume()).toBe(player.play.mock.results.at(-1)?.value)
+    expect(options.playback.pause()).toBe(player.pause.mock.results.at(-1)?.value)
+    expect(options.seekToMs?.()).toBe(1234)
+  })
+
+  it('循环气口期打开遮挡弹窗，关闭后按播放意图恢复循环', async () => {
+    const { zoneOptions } = await mount()
+    const player = (playerModule as unknown as { __instances: Array<Record<string, unknown>> })
+      .__instances.at(-1)! as unknown as { wantsPlay: boolean; play: Mock; pause: Mock }
+    player.wantsPlay = true
+    const video = (mountVideoZone as Mock).mock.results.at(-1)!.value.video
+    video.paused = true
+
+    maskDialogMocks.openMaskDialog.mockImplementationOnce((options: {
+      playback: { pause(): void; resume(): void; isPlaying(): boolean }
+    }) => {
+      const wasPlaying = options.playback.isPlaying()
+      const playCountBefore = player.play.mock.calls.length
+      const pauseCountBefore = player.pause.mock.calls.length
+      options.playback.pause()
+      if (wasPlaying) options.playback.resume()
+      expect(player.pause.mock.calls.length).toBe(pauseCountBefore + 1)
+      expect(player.play.mock.calls.length).toBe(playCountBefore + 1)
+      return Object.assign(Promise.resolve('cancelled'), { close: vi.fn() })
+    })
+
+    zoneOptions.onMaskEdit?.()
+    const returned = maskDialogMocks.openMaskDialog.mock.results.at(-1)!.value
+    expect(maskDialogMocks.openMaskDialog).toHaveBeenCalledTimes(1)
+    expect(typeof (returned as { close?: unknown })?.close).toBe('function')
+    await vi.advanceTimersByTimeAsync(0)
+  })
+
+  it('控制条 loop / gap / rate 写 settings 并同步状态行', async () => {
+    const { input, repo } = await mount()
+    const zoneOptions = (mountVideoZone as Mock).mock.calls.at(-1)?.[1] as {
+      onControl?: (control: string, value: number | string | null) => void
+    }
+    zoneOptions.onControl?.('loop', 5)
+    zoneOptions.onControl?.('gap', 1500)
+    zoneOptions.onControl?.('rate', 1.25)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(repo.setSetting).toHaveBeenNthCalledWith(1, 'loopTimes', 5)
+    expect(repo.setSetting).toHaveBeenNthCalledWith(2, 'loopGapMs', 1500)
+    expect(repo.setSetting).toHaveBeenNthCalledWith(3, 'rate', 1.25)
+    const handler = (window.addEventListener as Mock).mock.calls.find(([event]) => event === 'dictbee:settings')?.[1] as (ev: unknown) => void
+    handler({ detail: settings({ autoJudge: false, loopTimes: 5, loopGapMs: 1500, rate: 1.25 }) })
+    expect(input.setAutoJudge).toHaveBeenCalledWith(false)
   })
 
   it('loadSeg 应用 setRules、load、loop/rate 并播放', async () => {
@@ -468,37 +439,78 @@ describe('听写设置载入与下一句播放', () => {
     dictationView(root, { setId: 'missing' })
     await vi.advanceTimersByTimeAsync(0)
     expect(root.innerHTML).toContain('课程不存在或还没建好')
+    expect(root.innerHTML).toContain('课程库')
+    expect(root.innerHTML).not.toContain('素材库')
     expect((slotModule as unknown as { __instances: Array<Record<string, unknown>> }).__instances).toHaveLength(before)
+  })
+
+  it('video-zone 折叠为 none 时收掉 media-error', async () => {
+    const { root, zoneOptions } = await mount()
+    const bar = root.refs.get('media-error')!
+    const text = root.refs.get('media-error-text')!
+    zoneOptions.onError?.('媒体加载失败（MediaError code=4）')
+    expect(bar.hidden).toBe(false)
+    expect(text.textContent).toBe('媒体加载失败（MediaError code=4）')
+
+    zoneOptions.onCollapse?.()
+    expect(bar.hidden).toBe(true)
   })
 })
 
-describe('听写屏动作细节', () => {
-  beforeEach(() => {
-    vi.useFakeTimers()
-    vi.clearAllMocks()
-    vi.stubGlobal('addEventListener', vi.fn())
-    vi.stubGlobal('location', { hash: '' })
-    vi.stubGlobal('document', {
-      addEventListener: vi.fn(),
-      getElementById: (id: string) => (id === 'bar-lead' || id === 'bar-slot'
-        ? { innerHTML: '', addEventListener: vi.fn(), removeEventListener: vi.fn() }
-        : null),
-    } as unknown as Document)
-    vi.stubGlobal('window', { addEventListener: vi.fn(), setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout })
+describe('听写编排 · 回归保护', () => {
+  it('SETTINGS_EVENT 同步设置；malformed detail 不炸屏', async () => {
+    const { input } = await mount()
+    const handler = (window.addEventListener as Mock).mock.calls.find(([event]) => event === 'dictbee:settings')?.[1] as
+      | ((ev: unknown) => void)
+      | undefined
+    handler?.({ detail: settings({ autoJudge: false, loopTimes: 5 }) })
+    expect(input.setAutoJudge).toHaveBeenCalledWith(false)
+    expect(() => handler?.({ detail: null })).not.toThrow()
+    expect(input.setAutoJudge).toHaveBeenCalledTimes(1)
   })
 
-  afterEach(() => {
-    vi.useRealTimers()
-    vi.unstubAllGlobals()
+  it('strictNorm=true 时状态行词数与模板槽数同源', async () => {
+    const courseRow = course()
+    courseRow.segments[0].text = 'one , two'
+    ;(repoMocks.getSettings as Mock).mockResolvedValue(settings({ strictNorm: true }))
+    ;(repoMocks.getCourse as Mock).mockResolvedValue(courseRow)
+    const root = stubRoot()
+    dictationView(root, { setId: 'set-1', segId: courseRow.segments[0].id })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(root.refs.get('rh-center')!.textContent).toContain('词数 3')
+    expect(root.innerHTML).toContain('3 词')
   })
 
-  it('撤销判定按钮调用 input.undo 并回 typing、隐藏横幅', async () => {
-    const { input, root } = await mount()
-    simulateJudge(input, judge({ passed: false }))
-    root.fireClick({ act: 'undo-judge' })
-    expect(input.undo).toHaveBeenCalledWith('restore')
-    expect(rootRefs().get('result-banner')!.hidden).toBe(true)
-    expect(rootRefs().get('result-text')!.classList.toggle).toHaveBeenCalledWith('bad', true)
+  it('路由离开 cleanup 销毁 input、videoZone 与 player', async () => {
+    const addEventListener = vi.fn()
+    vi.stubGlobal('addEventListener', addEventListener)
+    const { input } = await mount()
+    const hashHandler = addEventListener.mock.calls.at(-1)?.[1] as (() => void) | undefined
+    hashHandler?.()
+    expect(input.destroy).toHaveBeenCalled()
+    expect((mountVideoZone as Mock).mock.results.at(-1)!.value.destroy).toHaveBeenCalled()
+    expect((playerModule as unknown as { __instances: Array<{ destroy: Mock }> }).__instances.at(-1)!.destroy).toHaveBeenCalled()
+  })
+
+  it('路由离开强制关闭仍打开的遮挡弹窗', async () => {
+    const close = vi.fn()
+    maskDialogMocks.openMaskDialog.mockImplementationOnce(() => Object.assign(Promise.resolve('cancelled'), { close }))
+    const addEventListener = vi.fn()
+    vi.stubGlobal('addEventListener', addEventListener)
+    const { zoneOptions } = await mount()
+    zoneOptions.onMaskEdit?.()
+    const hashHandler = addEventListener.mock.calls.at(-1)?.[1] as (() => void) | undefined
+    hashHandler?.()
+    expect(close).toHaveBeenCalledWith('destroy')
+  })
+
+  it('NotAllowedError 文案显示可关闭媒体错误行', async () => {
+    const { root, zoneOptions } = await mount()
+    zoneOptions.onError?.('浏览器拦住了自动播放，请点「播放」开始。')
+    expect(root.refs.get('media-error')!.hidden).toBe(false)
+    expect(root.refs.get('media-error-text')!.textContent).toContain('浏览器拦住了自动播放')
+    root.fireClick({ act: 'dismiss-media-error' })
+    expect(root.refs.get('media-error')!.hidden).toBe(true)
   })
 
   it('非 checking 态回车不落库；retry / dismiss 只操作错误条', async () => {
@@ -507,47 +519,35 @@ describe('听写屏动作细节', () => {
     input.cb.onNext?.()
     await vi.advanceTimersByTimeAsync(0)
     expect(repo.saveAttempt).not.toHaveBeenCalled()
-    root.fireClick({ act: 'dismiss-submit-err' })
-    expect(rootRefs().get('submit-error')!.hidden).toBe(true)
-  })
+    const submitError = root.refs.get('submit-error')!
+    const mediaError = root.refs.get('media-error')!
+    submitError.hidden = false
+    root.refs.get('submit-error-text')!.textContent = '旧错误'
+    mediaError.hidden = false
+    root.refs.get('media-error-text')!.textContent = '媒体错误'
 
-  it('SETTINGS_EVENT malformed detail 不炸屏', async () => {
-    const { input } = await mount()
-    const handler = (window.addEventListener as Mock).mock.calls.find(([event]) => event === 'dictbee:settings')?.[1] as (ev: unknown) => void
-    expect(() => handler({ detail: null })).not.toThrow()
-    expect(input.setAutoJudge).not.toHaveBeenCalled()
-  })
-
-  it('进度条按已判分句比例更新，badge 未确认才显示', async () => {
-    const { course } = await mount()
-    course.segments[0].outcome = 'first-pass'
-    const addEventListener = vi.fn()
-    vi.stubGlobal('addEventListener', addEventListener)
-    const root = stubRoot()
-    ;(await import('../storage/repo')).getSettings as Mock
-    const repo = await import('../storage/repo')
-    ;(repo.getSettings as Mock).mockResolvedValue(settings())
-    ;(repo.getCourse as Mock).mockResolvedValue(course)
-    ;(repo.nextSegment as Mock).mockResolvedValue(course.segments[1])
-    dictationView(root, { setId: 'set-1', segId: course.segments[1].id })
+    root.fireClick({ act: 'retry-submit' })
     await vi.advanceTimersByTimeAsync(0)
-    const refs = rootRefs()
-    expect(refs.get('bar-done')!.textContent).toBe('1')
-    expect(refs.get('prog')!.style.width).toBe('50%')
-    expect(refs.get('badge')!.hidden).toBe(true)
+    expect(repo.saveAttempt).not.toHaveBeenCalled()
+    expect(mediaError.hidden).toBe(false)
+    expect(root.refs.get('media-error-text')!.textContent).toBe('媒体错误')
+
+    root.fireClick({ act: 'dismiss-submit-err' })
+    expect(submitError.hidden).toBe(true)
+    expect(mediaError.hidden).toBe(false)
   })
 
-  it('loadSeg 先 setRules 再 load；重入 cleanup 销毁 videoZone', async () => {
-    const addEventListener = vi.fn()
-    vi.stubGlobal('addEventListener', addEventListener)
-    const { input } = await mount()
-    expect(input.setRules.mock.invocationCallOrder[0]).toBeLessThan(input.load.mock.invocationCallOrder.at(-1)!)
-    const hashHandler = addEventListener.mock.calls.at(-1)?.[1] as () => void
-    hashHandler()
-    expect(input.destroy).toHaveBeenCalled()
+  it('进度条按已听写句比例更新，badge 未确认才显示', async () => {
+    const courseRow = course([seg(0, 'first-pass'), seg(1)])
+    const { root } = await mount({ setId: 'set-1', segId: courseRow.segments[1].id }, courseRow)
+    expect(root.refs.get('bar-done')!.textContent).toBe('1')
+    expect(root.refs.get('prog')!.style.width).toBe('50%')
+    expect(root.refs.get('badge')!.hidden).toBe(true)
+
+    const draftCourseRow = course([seg(0, 'first-pass'), seg(1)])
+    if (!draftCourseRow.set) throw new Error('fixture missing set')
+    draftCourseRow.set.confirmed = false
+    const draft = await mount({ setId: 'set-1', segId: draftCourseRow.segments[1].id }, draftCourseRow)
+    expect(draft.root.refs.get('badge')!.hidden).toBe(false)
   })
 })
-
-function rootRefs() {
-  return mountedRoots.at(-1)!.refs
-}

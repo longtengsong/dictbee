@@ -900,3 +900,5 @@ node e2e/acceptance.mjs                       # 全绿（需 web:5180 + serve:87
 | 2026-12-25 | §A.2 壳 | 原“theme-color 改纸色 token”改为“批 3 删除两条 theme-color meta”；深浅色由 tokens 随系统切换 | `web/index.html:3`–`:30`；Q3 已拍板删除 PWA 安装入口 |
 | 2026-12-25 | §H.2 / §H.3 | Q1/Q6/Q7/Q8 标为已确认；Q2 删除、Q3 删除、Q4 采纳、Q5 采纳标为已拍板；派发前工作区提醒标为已处理 | 2026-12-24/25 ledger 决策；当前批 3 前提 |
 | 2026-12-25 | §G.1 单测处置 | `web/src/styles/screens/dictation-slots.test.ts` 与“不换行”改为 `web/src/styles/components/slot-input.test.ts` 与“safe center 且可换行”，三条不变量与 §G.3 一致 | 依据同 §G.3 |
+| 2026-12-27 | §C.4 不变量 4 | 「文本变更重置成绩」作废——用户 2026-12-27 拍板听写记录只增不删 | 批 4 · 用户 2026-12-27 拍板 |
+| 2026-12-27 | §D.4 / H.2-Q5 | 「重练清空 attempts」作废——同上；Q5 结论反转 | 批 4 · 用户 2026-12-27 拍板 |

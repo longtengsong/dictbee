@@ -65,21 +65,30 @@ export interface TimeDraft {
   endMs: number
 }
 
+/** 时间框的未解析原文；仅输入过程保存，任何整块重渲染前清空。 */
+export interface TimeRawState {
+  start?: string
+  end?: string
+}
+
 export interface EditState {
   course: Course | null
   /** 当前句 id；null = 尚未进入某一句 */
   selectedId: string | null
   /** 当前句可以只用于顺序进度；编辑草稿面板单独开合。 */
   panelOpen: boolean
-  /** 选中行文本草稿；失焦 / Enter 自动落库 */
+  /** 选中行文本草稿；显式保存才落库。 */
   textDraft: string
   timeDraft: TimeDraft | null
-  /** 打开面板那一刻的文本 / 边界快照：「撤销本次改动」用它 */
-  originText: string | null
-  originDraft: TimeDraft | null
+  timeRaw?: TimeRawState
+  /** 面板内保存 / 时间解析错误；route=站内确认条拦截路由，action=确认后执行的被暂留动作。 */
+  editError: string | null
+  saving: boolean
+  leave: { kind: 'route' } | { kind: 'action'; run: () => void } | null
   splitId: string | null
   splitWordIndex: number
   splitMs?: number | null
+  splitRaw?: string
   playingId: string | null
   loopOn: boolean
   ctxOn: boolean
@@ -176,8 +185,8 @@ function timelineHtml(state: EditState): string {
     })
     .join('')
   return `
-    <section class="sheet timeline" aria-label="句块时间轴">
-      <div class="timeline-head"><span>句块分布 · 点击句块定位</span><span>${media.durationMs > 0 ? `全课 ${fmtDur(media.durationMs)}` : `共 ${segments.length} 句`}</span></div>
+    <section class="sheet timeline" aria-label="句子时间轴">
+      <div class="timeline-head"><span>句子分布 · 点击句子定位</span><span>${media.durationMs > 0 ? `全部句子 ${fmtDur(media.durationMs)}` : `共 ${segments.length} 句`}</span></div>
       <div class="tl-track">${track}</div>
     </section>`
 }
@@ -194,11 +203,11 @@ function marksHtml(seg: SegmentRow): string {
   )
 }
 
-function stepper(field: 'start' | 'end', value: number, label: string): string {
+function stepper(field: 'start' | 'end', value: string, label: string): string {
   return `
     <div class="time-control">
       <button type="button" class="tool" data-act="step" data-field="${field}" data-dir="-1" aria-label="${label}减 100ms">−100ms</button>
-      <input class="time-input" type="text" inputmode="numeric" value="${value}" data-field="${field}" aria-label="${label}时间（毫秒，可直接输入）">
+      <input class="time-input" type="text" inputmode="text" value="${esc(value)}" data-field="${field}" aria-label="${label}时间（m:ss.s）">
       <button type="button" class="tool" data-act="step" data-field="${field}" data-dir="1" aria-label="${label}加 100ms">＋100ms</button>
     </div>`
 }
@@ -221,13 +230,13 @@ function splitAreaHtml(state: EditState, seg: SegmentRow): string {
       <label class="field-label">点词选拆分界 · 默认区间中点</label>
       <div class="split-words">${chips}</div>
       <div class="split-preview">
-        <span>前半</span><b>${esc(words.slice(0, wordIndex).join(' '))}</b><span class="tab-num">${fmtPrecise(seg.startMs)} – ${fmtPrecise(splitMs)}</span>
+        <span>前半</span><b>${esc(words.slice(0, wordIndex).join(' '))}</b><span class="tab-num" data-ref="split-first-range">${fmtPrecise(seg.startMs)} – ${fmtPrecise(splitMs)}</span>
         <span class="pc-divider" aria-hidden="true"></span>
-        <span>后半</span><b>${esc(words.slice(wordIndex).join(' '))}</b><span class="tab-num">${fmtPrecise(splitMs)} – ${fmtPrecise(seg.endMs)}</span>
+        <span>后半</span><b>${esc(words.slice(wordIndex).join(' '))}</b><span class="tab-num" data-ref="split-second-range">${fmtPrecise(splitMs)} – ${fmtPrecise(seg.endMs)}</span>
       </div>
       <div class="split-actions">
         <button type="button" class="tool" data-act="split-step" data-dir="-1" aria-label="拆分点减 100ms">拆分点 −100ms</button>
-        <input class="time-input split-time-input" data-ref="split-time" type="text" inputmode="numeric" value="${splitMs}" aria-label="拆分点时间（毫秒，可直接输入）">
+        <input class="time-input split-time-input" data-ref="split-time" type="text" inputmode="text" value="${esc(state.splitRaw ?? fmtPrecise(splitMs))}" aria-label="拆分点时间（m:ss.s）">
         <button type="button" class="tool" data-act="split-step" data-dir="1" aria-label="拆分点加 100ms">拆分点 ＋100ms</button>
         <button type="button" class="tool" data-act="split-audition" data-half="a"${words.length >= 2 ? '' : ' disabled'} aria-label="试听前半">前半</button>
         <button type="button" class="tool" data-act="split-audition" data-half="b"${words.length >= 2 ? '' : ' disabled'} aria-label="试听后半">后半</button>
@@ -245,23 +254,24 @@ function editAreaHtml(state: EditState, seg: SegmentRow): string {
     <div class="edit-panel">
       <div class="edit-grid">
         <div>
-          <label class="field-label" for="sent-text">文本 · 已自动保存</label>
+          <label class="field-label" for="sent-text">文本</label>
           <textarea id="sent-text" class="text-input" data-ref="text-in" rows="2" aria-label="编辑句子文本">${esc(state.textDraft)}</textarea>
         </div>
         <div class="time-row">
-          <div><label class="field-label">起点</label>${stepper('start', d.startMs, '起点')}</div>
-          <div><label class="field-label">终点</label>${stepper('end', d.endMs, '终点')}</div>
+          <div><label class="field-label">起点</label>${stepper('start', state.timeRaw?.start ?? fmtPrecise(d.startMs), '起点')}</div>
+          <div><label class="field-label">终点</label>${stepper('end', state.timeRaw?.end ?? fmtPrecise(d.endMs), '终点')}</div>
         </div>
         <div class="edit-tools">
-          <button type="button" class="tool" data-act="${playing ? 'stop' : 'audition'}"><svg aria-hidden="true"><use href="/icons.svg#${playing ? 'i-pause' : 'i-play'}"/></svg>${playing ? '停止试听' : `试听 ${fmtPrecise(d.startMs)} – ${fmtPrecise(d.endMs)}`}</button>
+          <button type="button" class="tool" data-act="${playing ? 'stop' : 'audition'}"><svg aria-hidden="true"><use href="/icons.svg#${playing ? 'i-pause' : 'i-play'}"/></svg><span data-ref="audition-label">${playing ? '停止试听' : `试听 ${fmtPrecise(d.startMs)} – ${fmtPrecise(d.endMs)}`}</span></button>
           <span class="grow"></span>
           <button type="button" class="tool" data-act="nav-prev"><svg aria-hidden="true"><use href="/icons.svg#i-arrow-l"/></svg>上一句</button>
           <button type="button" class="tool" data-act="nav-next">下一句<svg aria-hidden="true"><use href="/icons.svg#i-arrow-r"/></svg></button>
         </div>
-        <div class="auto-save">
-          <span class="auto-copy"><svg aria-hidden="true"><use href="/icons.svg#i-check"/></svg>改动即时保存 · 本次编辑可撤销</span>
-          <span class="auto-note">文本撤销只恢复文本；归一化 token 序列变化时成绩不恢复。</span>
-          <button type="button" class="tool tool-danger" data-act="panel-undo"><svg aria-hidden="true"><use href="/icons.svg#i-undo"/></svg>撤销本次改动</button>
+        <p class="edit-error" role="alert" data-ref="edit-error"${state.editError ? '' : ' hidden'}>${esc(state.editError ?? '')}</p>
+        <div class="edit-actions">
+          <button type="button" class="btn btn-primary btn-40" data-act="save"${state.saving ? ' disabled' : ''}>保存</button>
+          <button type="button" class="btn btn-ghost btn-40" data-act="cancel"${state.saving ? ' disabled' : ''}>取消</button>
+          <span class="edit-hint">回车 保存并下一句 · Esc 取消</span>
         </div>
       </div>
       ${state.splitId === seg.id ? splitAreaHtml(state, seg) : ''}
@@ -271,12 +281,13 @@ function editAreaHtml(state: EditState, seg: SegmentRow): string {
 function rowHtml(state: EditState, seg: SegmentRow, checkedCount: number): string {
   const on = state.selectedId === seg.id
   const expanded = on && state.panelOpen
+  const displayedTime = expanded && state.timeDraft ? state.timeDraft : seg
   const checked = seg.index < checkedCount
   const playing = state.playingId === seg.id
   return `
     <div class="paper-row${on ? ' on' : ''}" data-seg-id="${esc(seg.id)}"${on ? ' data-current="true"' : ''} tabindex="-1">
       <span class="no${checked ? ' checked' : ''}">${checked ? '<svg aria-hidden="true"><use href="/icons.svg#i-check"/></svg>' : ''}${String(seg.index + 1).padStart(2, '0')}</span>
-      <span class="time tab-num">${fmtPrecise(seg.startMs)} – ${fmtPrecise(seg.endMs)}</span>
+      <span class="time tab-num">${fmtPrecise(displayedTime.startMs)} – ${fmtPrecise(displayedTime.endMs)}</span>
       <span class="tx">${esc(seg.text)}${marksHtml(seg)}</span>
       <div class="tools">
         <button type="button" class="tool tool-icon" data-act="${playing ? 'stop' : 'play'}" data-seg-id="${esc(seg.id)}" aria-label="${playing ? '停止试听' : '试听该句'}"><svg aria-hidden="true"><use href="/icons.svg#${playing ? 'i-pause' : 'i-play'}"/></svg></button>
@@ -294,11 +305,11 @@ function listHtml(state: EditState): string {
   const segs = state.course?.segments ?? []
   const checked = checkedProgressOf(segs, state.selectedId).checked
   return `
-    <section class="sheet list-card" aria-label="句单目录">
+    <section class="sheet list-card" aria-label="句单">
       <div class="list-head">
         <b>句单 · ${segs.length} 句</b>
         <span class="audition-switches">
-          <label class="mini-switch"><input type="checkbox" data-ref="loop-toggle"${state.loopOn ? ' checked' : ''} aria-label="循环本段"><i aria-hidden="true"></i><span>循环本段</span></label>
+          <label class="mini-switch"><input type="checkbox" data-ref="loop-toggle"${state.loopOn ? ' checked' : ''} aria-label="循环本句"><i aria-hidden="true"></i><span>循环本句</span></label>
           <label class="mini-switch"><input type="checkbox" data-ref="ctx-toggle"${state.ctxOn ? ' checked' : ''} aria-label="带前后衔接试听"><i aria-hidden="true"></i><span>带前后衔接</span></label>
         </span>
         <span class="check-pill"><svg aria-hidden="true"><use href="/icons.svg#i-check"/></svg>已核 ${checked} / ${segs.length}</span>
@@ -310,7 +321,7 @@ function listHtml(state: EditState): string {
 function confirmBarHtml(state: EditState): string {
   return `
     <div class="confirm-bar">
-      <span class="chip chip-honey"><span class="dot"></span>改动即存 · 重导入不覆盖已修正句</span>
+      <span class="chip chip-honey"><span class="dot"></span>重导入不覆盖已修正句</span>
       <span class="note">建议逐句听边界；确认后开始听写。</span>
       <button type="button" class="btn btn-primary btn-40" data-act="confirm"${state.splitId ? ' disabled' : ''}><svg aria-hidden="true"><use href="/icons.svg#i-check"/></svg>确认句单 · 开始听写</button>
     </div>`
@@ -320,8 +331,8 @@ export function emptyHtml(): string {
   return `
     <div class="sheet empty-state">
       <h2>句单还没生成</h2>
-      <p>这段素材还在解析中（或解析被取消）。等解析完成、或回素材库重新发起解析后，再来核对句单。</p>
-      <a class="btn btn-ghost" href="#/home"><svg aria-hidden="true"><use href="/icons.svg#i-back"/></svg>回素材库</a>
+      <p>这门课程还在解析中（或解析被取消）。等解析完成、或回课程库重新发起解析后，再来核对句单。</p>
+      <a class="btn btn-ghost" href="#/home"><svg aria-hidden="true"><use href="/icons.svg#i-back"/></svg>回课程库</a>
     </div>`
 }
 
@@ -334,10 +345,24 @@ function statusLineHtml(state: EditState): string {
     </div>`
 }
 
-/** .edit 内容：状态提示 + 时间轴 + 句单目录 + 确认栏；视频区由 controller 挂在 .edit 外 */
+/** 未保存修改的站内确认条；出现后由 controller 把焦点移到「保存并继续」。 */
+function dirtyBarHtml(state: EditState): string {
+  if (!state.leave) return ''
+  return `
+    <div class="dirty-bar" role="alert">
+      <b>有未保存的修改</b>
+      <div class="dirty-actions">
+        <button type="button" class="btn btn-primary btn-40" data-act="leave-save"${state.saving ? ' disabled' : ''}>保存并继续</button>
+        <button type="button" class="btn btn-ghost btn-40" data-act="leave-discard"${state.saving ? ' disabled' : ''}>放弃修改</button>
+        <button type="button" class="btn btn-ghost btn-40" data-act="leave-stay">继续编辑</button>
+      </div>
+    </div>`
+}
+
+/** .edit 内容：未保存确认条 + 状态提示 + 时间轴 + 句单 + 确认栏；视频区由 controller 挂在 .edit 外 */
 export function screenHtml(state: EditState): string {
   if (!state.course?.set) return emptyHtml()
-  return statusLineHtml(state) + timelineHtml(state) + listHtml(state) + confirmBarHtml(state)
+  return dirtyBarHtml(state) + statusLineHtml(state) + timelineHtml(state) + listHtml(state) + confirmBarHtml(state)
 }
 
 /** 壳 app-bar 内容：返回键在 lead 槽；导出是轻操作，主操作留在页面底部 */
@@ -348,7 +373,7 @@ export function barHtml(state: EditState): string {
   const { checked, percent } = progress
   const crumb = media ? `句单核对 · ${esc(displayTitle(media))}` : '句单核对'
   return `
-    <div class="bar-crumb"><span>课的准备</span><span class="sep">/</span><b>${crumb}</b></div>
+    <div class="bar-crumb"><span>课程准备</span><span class="sep">/</span><b>${crumb}</b></div>
     <span class="bar-grow"></span>
     <div class="bar-progress" role="progressbar" aria-label="核对进度" aria-valuemin="0" aria-valuemax="${segs.length}" aria-valuenow="${checked}">
       <span>已核</span><b>${checked}</b><span>/ ${segs.length}</span><span class="track"><i style="width:${percent}%"></i></span>

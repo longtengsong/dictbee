@@ -1,15 +1,10 @@
 /**
- * U10 · 句单编辑屏「编辑面板开合 + 草稿安全」的纯状态决策（回归测试锚点：./sentences-edit.state.test）。
- * 用户实测 bug 背景：面板展开后「保存/取消」只重渲染、从不清 selectedId，面板永远收不回；
- * 且时间步进/数值输入是即时落库（改动即存，editing.ts 写 boundaryAdjusted=true），
- * 所以「取消 = 放弃草稿」必须把边界写回展开前的落库值，而不是只清草稿。
- * 对抗审计补充（文本草稿 vs 即时动作，用户实测 P1–P6）：文本是显式保存草稿，而时间调整、
- * 拆/并、切行、导出、确认、路由离开全是即时动作 —— 一切即时动作前必须先把未落库文本写掉
- * （pendingTextWrite 给出这笔写），否则草稿会被 reload/换行/拆并拼旧文本静默覆盖丢失。
+ * 句单核对页的纯状态决策：文本与时间都先留在草稿里，只有显式保存才落库。
+ * 拆分 / 并句本身是显式确认动作，仍即时生效；行切换、导出、确认与路由离开前先处理未保存草稿。
  * 这里只做决策（纯函数、零副作用、无运行时依赖），DOM 执行在 ./sentences-edit.ts。
  */
 import type { LoopPlan } from '../media/player'
-import type { EditState, SegmentRow, TimeDraft } from './sentences-edit.view'
+import type { SegmentRow, TimeDraft } from './sentences-edit.view'
 
 /** 循环轮次之间的句尾静默（§4.4 气口口径，与 CLI 端 300ms pad 语义对齐的循环间停顿） */
 export const AUDITION_LOOP_GAP_MS = 600
@@ -57,12 +52,53 @@ export function contextRangeOf(range: TimeDraft, durationMs: number, withContext
   }
 }
 
-/** 收起面板要复位的字段（selectedId 清空 → 回行态；两类草稿、两类取消锚点与拆分面板一并收起） */
-export function collapsedPanel(): Pick<
-  EditState,
-  'selectedId' | 'textDraft' | 'timeDraft' | 'originDraft' | 'originText' | 'splitId'
-> {
-  return { selectedId: null, textDraft: '', timeDraft: null, originDraft: null, originText: null, splitId: null }
+/** 当前草稿相对落库行要写入的补丁；没有可保存的差异时返回 null。 */
+export function draftPatch(
+  seg: Pick<SegmentRow, 'id' | 'text' | 'startMs' | 'endMs'>,
+  textDraft: string,
+  timeDraft: TimeDraft | null,
+): { text?: string; startMs?: number; endMs?: number } | null {
+  const patch: { text?: string; startMs?: number; endMs?: number } = {}
+  if (textDraft !== seg.text) patch.text = textDraft
+  if (timeDraft && (timeDraft.startMs !== seg.startMs || timeDraft.endMs !== seg.endMs)) {
+    patch.startMs = timeDraft.startMs
+    patch.endMs = timeDraft.endMs
+  }
+  return Object.keys(patch).length > 0 ? patch : null
+}
+
+/** 显式保存前的人话校验；返回 null 表示补丁可以交给 storage。 */
+export function validateDraft(
+  patch: { text?: string; startMs?: number; endMs?: number },
+  mediaDurationMs: number,
+): string | null {
+  if (patch.text !== undefined && patch.text.trim().length === 0) return '句文本不能为空'
+  const hasTime = patch.startMs !== undefined || patch.endMs !== undefined
+  if (!hasTime) return null
+  const startMs = patch.startMs
+  const endMs = patch.endMs
+  if (
+    startMs === undefined ||
+    endMs === undefined ||
+    !Number.isInteger(startMs) ||
+    !Number.isInteger(endMs)
+  ) {
+    return '时间必须是整数毫秒'
+  }
+  if (startMs < 0) return '起点不能小于 0'
+  if (startMs >= endMs) return '起点必须早于终点'
+  if (mediaDurationMs > 0 && endMs > mediaDurationMs) return `终点不能超出课程时长 ${mediaDurationMs}ms`
+  return null
+}
+
+/** 时间输入统一用 m:ss.s；纯毫秒、秒、缺十位秒与非法分秒都拒绝。分钟放宽到三位，匹配 fmtPrecise 的 60:00.0。 */
+export function parseTimeInput(raw: string): number | null {
+  const match = /^(\d{1,3}):([0-5]\d)(?:\.(\d))?$/.exec(raw.trim())
+  if (!match) return null
+  const minutes = Number(match[1])
+  const seconds = Number(match[2])
+  const tenths = match[3] === undefined ? 0 : Number(match[3])
+  return (minutes * 60 + seconds) * 1000 + tenths * 100
 }
 
 /** 核对进度（IMP-007）：当前句计入已核，显示 n/N；不新增持久化字段。 */
@@ -144,55 +180,21 @@ export function splitPreviewOf(
   }
 }
 
-/** 边界当前值相对展开前落库值是否动过（步进/输入即时落库，据此决定要不要回滚/报角标） */
-export function boundaryMoved(origin: TimeDraft | null, now: TimeDraft | null): boolean {
-  return origin !== null && now !== null && (origin.startMs !== now.startMs || origin.endMs !== now.endMs)
-}
+export type BoundaryStepResult =
+  | { ok: true; startMs: number; endMs: number }
+  | { ok: false; reason: 'negative-start' | 'empty-range' }
 
-/**
- * 未落库文本草稿的写库决策（flush-first 核心，回归：P1 时间步进覆盖文本草稿）：
- * 草稿 ≠ 落库值 → 返回要执行的写（调用方 await 它再继续即时动作）；相同/未选中 → null（无事可做）。
- */
-export function pendingTextWrite(
-  seg: Pick<SegmentRow, 'id' | 'text'>,
-  textDraft: string,
-): { id: string; text: string } | null {
-  return textDraft !== seg.text ? { id: seg.id, text: textDraft } : null
-}
-
-/**
- * 取消的文本回退目标（回归：文本被时间调整顺带落库后，「取消」必须能回到展开前）：
- * 展开后落库文本已偏离展开前锚点 originText → 写回 originText；没偏离（含未展开 null）→ null 只丢弃草稿。
- */
-export function cancelTextRevert(originText: string | null, dbText: string): string | null {
-  return originText !== null && originText !== dbText ? originText : null
-}
-
-/**
- * 保存后的信息条文案。文本改动报「已修正」—— 判定基准是展开前锚点 originText 而不只是落库值：
- * 文本可能已被时间调整顺带落库（textDraft === seg.text），仍要如实报「已修正」（回归：漏报）。
- * 时间动过补「边界已调」，无改动照旧「文本未改动」。
- */
-export function saveNotice(
-  seg: Pick<SegmentRow, 'index' | 'text'>,
-  textDraft: string,
-  originText: string | null,
-  origin: TimeDraft | null,
-  timeDraft: TimeDraft | null,
-): string {
-  const parts: string[] = []
-  if (textDraft !== seg.text || (originText !== null && textDraft !== originText)) {
-    parts.push(`第 ${seg.index + 1} 句标「已修正」`)
-  }
-  if (boundaryMoved(origin, timeDraft)) parts.push('边界已调')
-  return parts.length > 0 ? `已保存 · ${parts.join(' · ')}` : '文本未改动'
-}
-
-/** 取消的回滚目标：时间动过 → 展开前的落库边界；没动过（或未展开）→ null（只收起，不写库） */
-export function cancelRevert(
-  origin: TimeDraft | null,
-  seg: Pick<SegmentRow, 'startMs' | 'endMs'>,
-): TimeDraft | null {
-  if (origin === null) return null
-  return origin.startMs !== seg.startMs || origin.endMs !== seg.endMs ? { ...origin } : null
+/** ±100ms 的草稿步进；起点变负与区间为空分别返回原因。 */
+export function clampBoundaryStep(
+  startMs: number,
+  endMs: number,
+  which: 'start' | 'end',
+  delta: number,
+): BoundaryStepResult {
+  const nextStartMs = which === 'start' ? startMs + delta : startMs
+  const nextEndMs = which === 'end' ? endMs + delta : endMs
+  if (!Number.isFinite(nextStartMs) || !Number.isFinite(nextEndMs)) return { ok: false, reason: 'empty-range' }
+  if (nextStartMs < 0) return { ok: false, reason: 'negative-start' }
+  if (nextStartMs >= nextEndMs) return { ok: false, reason: 'empty-range' }
+  return { ok: true, startMs: nextStartMs, endMs: nextEndMs }
 }

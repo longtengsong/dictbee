@@ -1,12 +1,12 @@
 /**
  * 仓储层公开 API（v2）。句单编辑/重导/导出在 ./editing.ts（经本模块 re-export）；
- * 设置 KV 在 ./settings.ts。v2 进度事实源是 segments.outcome。
+ * 设置 KV 在 ./settings.ts。v2 听写状态事实源是 segments.outcome。
  */
 import { normalizeMaskRect } from '../core/mask-rect'
 import type { SentenceJson } from '../core/sentences'
 import type { MaskRect, Outcome, WordAttempt } from '../core/types'
 import { STORE, allByIndex, allRows, delRow, getRow, putRow, withTransaction } from './db'
-import type { AttemptRow, MediaRow, SegmentRow, SetRow } from './db'
+import type { AttemptRow, MediaKind, MediaRow, SegmentRow, SetRow } from './db'
 import {
   RepoError,
   assertValidSentenceJson,
@@ -27,6 +27,8 @@ export * from './settings'
 // ---------- media 草稿与导入 ----------
 
 export interface MediaDraftMeta {
+  /** 调用方已探测出的媒体形态；未传时按 MIME 推导。 */
+  kind?: MediaKind
   /** <video> 元数据读出的时长（ms）；未知 = 0。 */
   durationMs?: number
   fileHash?: string
@@ -56,7 +58,7 @@ export async function saveMediaDraft(file: File, meta: MediaDraftMeta = {}): Pro
   const row: MediaRow = {
     id: newId(),
     fileName: file.name,
-    kind: file.type.startsWith('audio/') ? 'audio' : 'video',
+    kind: meta.kind ?? (file.type.startsWith('audio/') ? 'audio' : 'video'),
     mime: file.type,
     durationMs: meta.durationMs ?? 0,
     sizeBytes: file.size,
@@ -129,7 +131,7 @@ export async function getCourse(mediaId: string): Promise<Course | null> {
   return { media, set, segments }
 }
 
-/** home 课时卡素材列表，最近导入在前（media.createdAt 索引已删，内存排序）。 */
+/** home 课程卡素材列表，最近导入在前（media.createdAt 索引已删，内存排序）。 */
 export async function listMedia(): Promise<MediaRow[]> {
   const rows = await withTransaction([STORE.media], 'readonly', (tx) => allRows<MediaRow>(tx, STORE.media))
   return rows.sort((a, b) => b.createdAt - a.createdAt)
@@ -151,8 +153,8 @@ export interface AttemptInputV2 extends AttemptInput {
 }
 
 /**
- * 记一次练习：插 1 行 attempt + 更新 segment.outcome（单事务）。
- * 判分不落库：调用方必须在检查态「下一句」时才调用。
+ * 记一次听写检查：插 1 行 attempt + 更新 segment.outcome（单事务）。
+ * 检查结果不重复落库：调用方必须在检查态「下一句」时才调用。
  */
 export async function saveAttempt(input: AttemptInputV2): Promise<AttemptRow> {
   return withTransaction([STORE.segments, STORE.attempts], 'readwrite', async (tx) => {
@@ -183,25 +185,29 @@ export async function saveAttempt(input: AttemptInputV2): Promise<AttemptRow> {
   })
 }
 
-export interface SegmentPatch {
-  confidence?: number
-  lastActiveAt?: number
-}
-
-export async function updateSegment(id: string, patch: SegmentPatch): Promise<SegmentRow> {
-  return withTransaction([STORE.segments], 'readwrite', async (tx) => {
-    const seg = await getRow<SegmentRow>(tx, STORE.segments, id)
-    if (!seg) throw new RepoError([`找不到句子 ${id}（updateSegment）`])
-    const next: SegmentRow = { ...seg, ...patch }
-    await putRow(tx, STORE.segments, next)
-    return next
+/** 续听游标：单游标 = 最近一次中断，记 scopeKey；同范围才续听。不改变听写记录。 */
+export async function setCursor(setId: string, segId: string, scopeKey: string): Promise<void> {
+  await withTransaction([STORE.sets], 'readwrite', async (tx) => {
+    const set = await getRow<SetRow>(tx, STORE.sets, setId)
+    if (!set) throw new RepoError([`找不到课程 ${setId}，无法保存续听游标`])
+    const next: SetRow = {
+      ...set,
+      cursor: { segId, scopeKey },
+      lastActiveAt: Date.now(),
+    }
+    await putRow(tx, STORE.sets, next)
   })
 }
 
-/** v2 口径：进入听写定位首个 outcome === null 的句；全部已判分 → null。 */
-export async function nextSegment(setId: string): Promise<SegmentRow | null> {
-  const segments = await getSegmentsOfSet(setId)
-  return segments.find((s) => s.outcome === null) ?? null
+/** 清除续听游标；不改变听写记录。 */
+export async function clearCursor(setId: string): Promise<void> {
+  await withTransaction([STORE.sets], 'readwrite', async (tx) => {
+    const set = await getRow<SetRow>(tx, STORE.sets, setId)
+    if (!set) throw new RepoError([`找不到课程 ${setId}，无法清除续听游标`])
+    const next: SetRow = { ...set, lastActiveAt: Date.now() }
+    delete next.cursor
+    await putRow(tx, STORE.sets, next)
+  })
 }
 
 // ---------- 课程级操作 ----------

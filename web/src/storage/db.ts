@@ -47,6 +47,8 @@ export interface SetRow {
   confirmed: boolean
   createdAt: number
   lastActiveAt: number
+  /** 续听游标（按听写范围 scopeKey 区分）。可选字段，不升版：IDB 记录无 schema。 */
+  cursor?: { segId: string; scopeKey: string }
 }
 
 export interface SegmentRow {
@@ -63,7 +65,7 @@ export interface SegmentRow {
   groupId?: string
   partIndex?: number
   partCount?: number
-  /** v2 唯一事实源：null = 本轮未判分。 */
+  /** v2 唯一事实源：null = 尚无听写记录。 */
   outcome: Outcome | null
   lastActiveAt: number
 }

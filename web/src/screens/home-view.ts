@@ -23,10 +23,14 @@ export interface CardModel {
   /** outcome !== null 的句数（v2 事实源，不读旧 status）。 */
   doneCount: number
   total: number
-  /** 首个 outcome === null 的序号；全部已判分 = null。 */
+  /** 首个 outcome === null 的序号；全部已有听写记录 = null。 */
   nextIndex: number | null
-  /** 一次过句数；只在 > 0 时渲染印章。 */
-  firstPass: number
+  /** outcome === failed 的句数；只在 > 0 时渲染「只听写没听对的」。 */
+  failedCount: number
+  /** 续听句号：优先游标句；无游标时沿用首个未完成句。 */
+  resumeIndex: number
+  /** 续听链接：all / failed 范围保留游标；ids 或无游标回到整课。 */
+  resumeHref: string
   lastActiveAt: number
   job: UnfinishedJob | null
   /** 'cli' = 不可达；'lost' = 已知任务连续消失；'job' = CLI 报 error。 */
@@ -133,7 +137,7 @@ const metaHtml = (c: CardModel): string => {
               : ['已保存草稿 · 未解析']
     return parts.map((p) => `<span>${esc(p)}</span>`).join(`<span class="dot" aria-hidden="true"></span>`)
   }
-  const base = c.state === 'pending' ? ['自动解析完成', `${c.total} 句`, `${esc(c.set?.generator.model ?? '')} 模型`] : [esc(extLabel(c.media)), fmtDur(c.media.durationMs), `${c.total} 句`]
+  const base = c.state === 'pending' ? ['解析完成', `${c.total} 句`, `${esc(c.set?.generator.model ?? '')} 模型`] : [esc(extLabel(c.media)), fmtDur(c.media.durationMs), `${c.total} 句`]
   return base.filter(Boolean).join(`<span class="dot" aria-hidden="true"></span>`)
 }
 
@@ -153,7 +157,7 @@ const progressHtml = (c: CardModel): string => {
 
 const previewHtml = (c: CardModel): string => {
   if (!c.set || c.segments.length === 0) {
-    return '<p class="pg-pending">正在转写音频…</p><p class="pg-pending">句单生成后显示课文预览</p>'
+    return '<p class="pg-pending">正在转写音频…</p><p class="pg-pending">句单生成后显示句子预览</p>'
   }
   return c.segments
     .slice(0, 3)
@@ -177,11 +181,12 @@ const goHtml = (c: CardModel): string => {
       <a class="btn btn-ghost" href="#/dictation/${setId}">直接听写</a>`
   }
   if (c.state === 'done') {
-    return `<a class="btn btn-primary" href="#/review/${esc(c.set?.id ?? '')}"><svg aria-hidden="true"><use href="/icons.svg#i-chart"/></svg>查看复盘</a>`
+    const setId = esc(c.set?.id ?? '')
+    return `
+      <a class="btn btn-primary" href="#/review/${setId}"><svg aria-hidden="true"><use href="/icons.svg#i-chart"/></svg>查看复盘</a>
+      <a class="btn btn-ghost" href="#/dictation/${setId}?scope=all">重新听写</a>`
   }
-  const setId = esc(c.set?.id ?? '')
-  const no = c.nextIndex === null ? 1 : c.nextIndex + 1
-  return `<a class="btn btn-primary" href="#/dictation/${setId}"><svg aria-hidden="true"><use href="/icons.svg#i-play"/></svg>继续 · 第 ${no} 句</a>`
+  return `<a class="btn btn-primary" href="${c.resumeHref}"><svg aria-hidden="true"><use href="/icons.svg#i-play"/></svg>继续 · 第 ${c.resumeIndex} 句</a>`
 }
 
 function cardHtml(c: CardModel, cliUp: HomeState['cliUp']): string {
@@ -199,14 +204,18 @@ function cardHtml(c: CardModel, cliUp: HomeState['cliUp']): string {
     c.set
       ? `<button type="button" class="tool" data-act="export" data-set-id="${esc(c.set.id)}" data-base="${esc(displayTitle(c.media) || 'sentences')}"><svg aria-hidden="true"><use href="/icons.svg#i-download"/></svg>导出</button>`
       : ''
-  const seal =
-    c.firstPass > 0 && c.state === 'done'
-      ? `<span class="seal"><svg aria-hidden="true"><use href="/icons.svg#i-bee"/></svg>一次过 ${c.firstPass}</span>`
+  const failedTool =
+    c.set && c.failedCount > 0 && (c.state === 'active' || c.state === 'done')
+      ? `<a class="tool" href="#/dictation/${esc(c.set.id)}?scope=failed"><svg aria-hidden="true"><use href="/icons.svg#i-target"/></svg>只听写没听对的</a>`
+      : ''
+  const editTool =
+    c.set && (c.state === 'active' || c.state === 'done')
+      ? `<a class="tool" href="#/sentences/${esc(c.set.id)}"><svg aria-hidden="true"><use href="/icons.svg#i-list"/></svg>修改句单</a>`
       : ''
   return `
     <article class="course state-${c.state}" data-state="${c.state}" data-media-id="${esc(c.media.id)}">
       <span class="spine" aria-hidden="true"></span>
-      <div class="course-top">${stateChip(c, cliUp)}${seal}<span class="course-page-no">${esc(pageLabel(c))}</span></div>
+      <div class="course-top">${stateChip(c, cliUp)}<span class="course-page-no">${esc(pageLabel(c))}</span></div>
       <div class="mini-page">
         <div class="mp-head"><span>${esc(title)}</span><span>${esc(fmtDur(c.media.durationMs) || '—')}</span></div>
         ${previewHtml(c)}
@@ -219,6 +228,8 @@ function cardHtml(c: CardModel, cliUp: HomeState['cliUp']): string {
         <div class="go">${goHtml(c)}</div>
         <div class="card-tools">
           ${exportTool}
+          ${failedTool}
+          ${editTool}
           ${maskTool}
           <button type="button" class="tool tool-danger" data-act="delete" data-media-id="${esc(c.media.id)}" data-title="${esc(title)}">
             <svg aria-hidden="true"><use href="/icons.svg#i-trash"/></svg>删除
@@ -230,7 +241,7 @@ function cardHtml(c: CardModel, cliUp: HomeState['cliUp']): string {
 
 function resumeHtml(resume: CardModel | null): string {
   if (!resume || !resume.set) return ''
-  const no = resume.nextIndex === null ? resume.total : resume.nextIndex + 1
+  const no = resume.resumeIndex
   const pct = Math.round((resume.doneCount / Math.max(1, resume.total)) * 100)
   return `
     <section class="resume" aria-label="接着上次">
@@ -244,7 +255,7 @@ function resumeHtml(resume: CardModel | null): string {
         <div class="progress"><i style="width:${pct}%"></i></div>
         <span>${resume.doneCount} / ${resume.total} 句</span>
       </div>
-      <a class="btn btn-primary btn-lg" href="#/dictation/${esc(resume.set.id)}">继续 · 第 ${no} 句<svg aria-hidden="true"><use href="/icons.svg#i-arrow-r"/></svg></a>
+      <a class="btn btn-primary btn-lg" href="${resume.resumeHref}">继续 · 第 ${no} 句<svg aria-hidden="true"><use href="/icons.svg#i-arrow-r"/></svg></a>
     </section>`
 }
 
@@ -271,7 +282,7 @@ function sideHtml(storage: HomeState['storage']): string {
   return `
     <nav class="side" aria-label="主导航">
       <div class="side-eyebrow">目录 · CONTENTS</div>
-      <a class="nav-item on" href="#/home" aria-current="page"><span class="nav-no">01</span><svg aria-hidden="true"><use href="/icons.svg#i-book"/></svg>素材库</a>
+      <a class="nav-item on" href="#/home" aria-current="page"><span class="nav-no">01</span><svg aria-hidden="true"><use href="/icons.svg#i-book"/></svg>课程库</a>
       <span class="nav-item is-disabled"><span class="nav-no">02</span><svg aria-hidden="true"><use href="/icons.svg#i-target"/></svg>错词本${soon}</span>
       <span class="nav-item is-disabled"><span class="nav-no">03</span><svg aria-hidden="true"><use href="/icons.svg#i-chart"/></svg>统计${soon}</span>
       <span class="nav-item is-disabled"><span class="nav-no">04</span><svg aria-hidden="true"><use href="/icons.svg#i-download"/></svg>备份导出${soon}</span>
@@ -330,18 +341,18 @@ export function template(s: HomeState): string {
           )
           .join('')}
         <span class="grow"></span>
-        <span class="filter-note">按最近练习排序</span>
+        <span class="filter-note">按最近听写排序</span>
       </div>
       <div class="grid">
         ${visible.map((c) => cardHtml(c, s.cliUp)).join('')}
         <a class="new-card" href="#/import">
           <svg aria-hidden="true"><use href="/icons.svg#i-film"/></svg>
-          <span>选视频新建课程<br>自动解析成句单</span>
+          <span>选素材新建课程<br>自动解析成句单</span>
         </a>
       </div>
       <p class="colophon">
         <svg aria-hidden="true"><use href="/icons.svg#i-help"/></svg>
-        <span><b>编者注</b>　CLI 不可达时可手动导入句单 JSON，仍可完成一课 → <a class="inline-link" href="#/import">去手动导入</a>。</span>
+        <span><b>编者注</b>　CLI 不可达时可手动导入句单 JSON，仍可完成一门课程 → <a class="inline-link" href="#/import">去手动导入</a>。</span>
         <span class="grow"></span>
         <span>数据全在本机浏览器</span>
       </p>`
@@ -353,8 +364,8 @@ export function template(s: HomeState): string {
           <header class="lib-head">
             <div>
               <div class="eyebrow">LIBRARY · 书架</div>
-              <h1>素材库</h1>
-              <p class="lede">${n} 门课 · ${counts.ongoing} 门进行中 · 数据全在本机浏览器</p>
+              <h1>课程库</h1>
+              <p class="lede">${n} 门课程 · ${counts.ongoing} 门进行中 · 数据全在本机浏览器</p>
             </div>
             <a class="btn ${n === 0 ? 'btn-ghost' : 'btn-primary'}" href="#/import"><svg aria-hidden="true"><use href="/icons.svg#i-plus"/></svg>新建课程</a>
           </header>

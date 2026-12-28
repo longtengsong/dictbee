@@ -24,12 +24,13 @@
   padding: var(--sp-2);
 }
 
-.edit-video.audio {
+.edit-video:has(.video-zone:is([data-media="audio"], [data-media="none"])) {
   height: auto;
   min-height: 48px;
 }
 
-.edit-video.audio .video-zone {
+.edit-video:has(.video-zone:is([data-media="audio"], [data-media="none"])) .video-zone {
+  height: auto;
   align-items: stretch;
   padding: var(--sp-2);
 }
@@ -40,6 +41,34 @@
   align-items: center;
   gap: var(--sp-2);
   min-height: 30px;
+  flex-wrap: wrap;
+}
+
+/* 未保存修改的站内确认条：贴列表顶部，不弹原生对话框。 */
+.dirty-bar {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  min-width: 0;
+  min-height: 48px;
+  padding: 8px 12px;
+  margin-bottom: var(--sp-2);
+  border: 1px solid color-mix(in srgb, var(--honey-2) 45%, transparent);
+  background: var(--honey-soft);
+  color: var(--ink);
+}
+.dirty-bar b {
+  font-family: var(--font-display);
+  white-space: nowrap;
+}
+.dirty-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-left: auto;
   flex-wrap: wrap;
 }
 
@@ -309,25 +338,24 @@
   gap: var(--sp-2);
   flex-wrap: wrap;
 }
-.auto-save {
+.edit-error {
+  margin: 0;
+  color: var(--bad);
+  font-size: var(--fs-12);
+}
+.edit-actions {
   display: flex;
   align-items: center;
-  gap: var(--sp-3);
+  gap: var(--sp-2);
   padding-top: 8px;
-  border-top: 1px dashed var(--hairline);
+  border-top: 1px solid var(--hairline);
   flex-wrap: wrap;
 }
-.auto-copy,
-.auto-note {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
+.edit-hint {
+  margin-left: auto;
   color: var(--muted);
   font-size: var(--fs-11);
 }
-.auto-copy svg { width: 13px; height: 13px; color: var(--good); }
-.auto-note { min-width: 0; text-align: left; }
-.auto-save .tool-danger { margin-left: auto; }
 
 /* 拆分面板：词界 + ±100ms + 前后半同源预览 */
 .split-panel {
@@ -423,6 +451,9 @@
   .paper-row { grid-template-columns: 40px 96px minmax(0, 1fr) auto; padding-right: 4px; }
   .paper-row .no { padding-left: 10px; }
   .time-row { grid-template-columns: minmax(0, 1fr); }
+  .dirty-bar { flex-direction: column; align-items: stretch; }
+  .dirty-actions { margin-left: 0; }
+  .dirty-actions .btn { flex: 1 1 auto; }
   .confirm-bar {
     flex-direction: column;
     align-items: stretch;

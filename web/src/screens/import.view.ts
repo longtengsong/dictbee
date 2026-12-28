@@ -35,6 +35,10 @@ export function viewStep(state: State): ViewStep {
   return state.step
 }
 
+export function probeHintHtml(): string {
+  return '<p class="probe-hint" role="status">正在检查这个文件能否播放…</p>'
+}
+
 function chip(value: string, modifier = ''): string {
   return `<span class="chip ${modifier}">${esc(value)}</span>`
 }
@@ -55,7 +59,7 @@ export function stepsHtml(step: ViewStep, source: Summary['source'] = 'auto'): s
   const item = (no: 1 | 2 | 3 | 4, label: string): string =>
     `<div class="step ${status(no)}" data-step="${no}"><i>${no === 1 && step !== 'idle' ? '✓' : no}</i>${esc(label)}</div>`
   return [
-    item(1, '选视频文件'),
+    item(1, '选素材文件'),
     '<span class="step-link" aria-hidden="true"></span>',
     item(2, '自动解析'),
     '<span class="step-link" aria-hidden="true"></span>',
@@ -67,10 +71,14 @@ export function stepsHtml(step: ViewStep, source: Summary['source'] = 'auto'): s
 
 function mediaChips(state: State): string {
   return [
-    chip(state.fileName || '未命名媒体', 'chip-ink'),
+    chip(state.fileName || '未命名素材', 'chip-ink'),
     state.file ? chip(fmtSize(state.file.size)) : '',
     state.durationMs > 0 ? chip(fmtClock(state.durationMs)) : '',
-    state.mediaId ? chip('草稿已建 · 素材库可见') : chip('正在保存草稿'),
+    state.probePending
+      ? chip('正在检查能否播放')
+      : state.step === 'unplayable'
+      ? chip('未保存草稿')
+      : state.mediaId ? chip('草稿已建 · 课程库可见') : chip('正在保存草稿'),
   ].filter(Boolean).join('')
 }
 
@@ -102,6 +110,7 @@ function progressHtml(state: State): string {
     idle: '等待选择',
     ready: '未开始解析',
     parsing: '解析中',
+    unplayable: '素材不可播放',
     done: state.summary?.source === 'json' ? '句单已导入' : '解析完成',
     error: '解析失败',
     'cli-off': 'CLI 未就绪',
@@ -123,18 +132,18 @@ function progressHtml(state: State): string {
 function actionsHtml(state: State): string {
   const retry = '<button class="btn btn-primary" type="button" data-act="parse"><svg aria-hidden="true"><use href="/icons.svg#i-replay" /></svg>重新解析</button>'
   const parse = '<button class="btn btn-primary" type="button" data-act="parse"><svg aria-hidden="true"><use href="/icons.svg#i-play" /></svg>开始解析</button>'
-  const pick = '<button class="btn btn-ghost" type="button" data-act="pick"><svg aria-hidden="true"><use href="/icons.svg#i-film" /></svg>重选视频</button>'
+  const pick = '<button class="btn btn-ghost" type="button" data-act="pick"><svg aria-hidden="true"><use href="/icons.svg#i-film" /></svg>重选素材</button>'
   switch (viewStep(state)) {
     case 'idle':
       return `
         <div class="action-row">
-          <button class="btn btn-primary" type="button" data-act="pick"><svg aria-hidden="true"><use href="/icons.svg#i-film" /></svg>选择视频</button>
+          <button class="btn btn-primary" type="button" data-act="pick"><svg aria-hidden="true"><use href="/icons.svg#i-film" /></svg>选择素材</button>
         </div>`
     case 'ready':
       return `
         <div class="action-row">
           ${state.autoParsePending ? retry : parse}
-          <button class="btn btn-ghost" type="button" data-act="remove"><svg aria-hidden="true"><use href="/icons.svg#i-x" /></svg>移除视频</button>
+          <button class="btn btn-ghost" type="button" data-act="remove"><svg aria-hidden="true"><use href="/icons.svg#i-x" /></svg>移除素材</button>
           ${pick}
         </div>`
     case 'parsing':
@@ -142,6 +151,13 @@ function actionsHtml(state: State): string {
         <div class="action-row">
           <button class="btn btn-ghost" type="button" data-act="cancel"><svg aria-hidden="true"><use href="/icons.svg#i-x" /></svg>取消解析</button>
           <span class="meter-note">取消会立即回到已选草稿。</span>
+        </div>`
+    case 'unplayable':
+      return `
+        <div class="action-row">
+          <button class="btn btn-primary" type="button" data-act="pick"><svg aria-hidden="true"><use href="/icons.svg#i-film" /></svg>换一个文件</button>
+          <button class="btn btn-ghost" type="button" data-act="parse-anyway"><svg aria-hidden="true"><use href="/icons.svg#i-play" /></svg>仍然解析</button>
+          <button class="btn btn-ghost" type="button" data-act="remove"><svg aria-hidden="true"><use href="/icons.svg#i-x" /></svg>移除</button>
         </div>`
     case 'done': {
       const setId = state.summary?.setId ?? ''
@@ -156,14 +172,14 @@ function actionsHtml(state: State): string {
       return `
         <div class="action-row">
           ${retry}
-          <button class="btn btn-ghost" type="button" data-act="remove"><svg aria-hidden="true"><use href="/icons.svg#i-x" /></svg>移除视频</button>
+          <button class="btn btn-ghost" type="button" data-act="remove"><svg aria-hidden="true"><use href="/icons.svg#i-x" /></svg>移除素材</button>
           ${pick}
         </div>`
     case 'cli-off':
       return `
         <div class="action-row">
           ${state.step === 'idle'
-            ? '<button class="btn btn-primary" type="button" data-act="pick"><svg aria-hidden="true"><use href="/icons.svg#i-film" /></svg>选择视频</button>'
+            ? '<button class="btn btn-primary" type="button" data-act="pick"><svg aria-hidden="true"><use href="/icons.svg#i-film" /></svg>选择素材</button>'
             : `<button class="btn btn-primary" type="button" data-act="reconnect"><svg aria-hidden="true"><use href="/icons.svg#i-replay" /></svg>重试连接</button>`}
         </div>`
   }
@@ -173,12 +189,12 @@ function statusBodyHtml(state: State): string {
   const step = viewStep(state)
   if (step === 'idle') {
     return `
-      <div class="work-head"><h2>新建课程 · 先选视频</h2><span class="grow"></span>${cliChip(state)}</div>
-      <p class="meter-note">选好文件会先存成本地草稿，再交给本机 CLI 转写并自动断句。mkv / mov / avi 可先无损转 mp4。</p>`
+      <div class="work-head"><h2>新建课程 · 先选素材</h2><span class="grow"></span>${cliChip(state)}</div>
+      <p class="meter-note">选好文件会先检查能否播放，再存成本地草稿，交给本机 CLI 转写并自动断句。</p>`
   }
   if (step === 'ready') {
     return `
-      <div class="work-head"><h2>已选视频 · 未开始解析</h2><span class="grow"></span>${cliChip(state)}</div>
+      <div class="work-head"><h2>已选素材 · 未开始解析</h2><span class="grow"></span>${cliChip(state)}</div>
       <div class="summary">${mediaChips(state)}</div>
       <p class="meter-note">${state.autoParsePending ? '本机 CLI 就绪后会自动开始解析。' : '选择后不会自动消耗转写时间；确认素材无误，再开始解析。'}</p>`
   }
@@ -187,25 +203,37 @@ function statusBodyHtml(state: State): string {
       <div class="work-head"><h2>正在自动解析</h2><span class="grow"></span><span class="chip chip-honey"><span class="dot" aria-hidden="true"></span>faster-whisper 断句 + 文本直出</span></div>
       <div class="phase-list" data-progress-list>${phaseListHtml(state)}</div>`
   }
+  if (step === 'unplayable') {
+    if (state.unplayableReason === 'timeout') {
+      return `
+        <div class="work-head"><h2>浏览器没及时解出首帧</h2><span class="grow"></span><span class="chip chip-bad"><svg aria-hidden="true"><use href="/icons.svg#i-x" /></svg>播放检查超时</span></div>
+        <div class="summary">${mediaChips(state)}</div>
+        <div class="guide guide-warn" role="status"><svg aria-hidden="true"><use href="/icons.svg#i-help" /></svg><p>浏览器 4 秒内没能解出这个文件的首帧，可能是文件较大或编码较慢。可以仍然解析，听写时若有画面会自动显示。</p></div>`
+    }
+    return `
+      <div class="work-head"><h2>这个文件浏览器放不出</h2><span class="grow"></span><span class="chip chip-bad"><svg aria-hidden="true"><use href="/icons.svg#i-x" /></svg>素材不可播放</span></div>
+      <div class="summary">${mediaChips(state)}</div>
+      <div class="guide guide-warn" role="status"><svg aria-hidden="true"><use href="/icons.svg#i-help" /></svg><p>听写需要能在本机播放的素材。可先用 ffmpeg 转成 mp4 / m4a 再导入；仍然解析的话，解析能完成，但听写页放不出画面和声音。</p></div>`
+  }
   if (step === 'done') {
     const summary = state.summary
     const importedByJson = summary?.source === 'json'
     return `
-      <div class="work-head"><h2>${importedByJson ? '句单已导入（手动 JSON）' : '自动解析完成'}</h2><span class="grow"></span><span class="chip chip-good"><svg aria-hidden="true"><use href="/icons.svg#i-check" /></svg>${importedByJson ? '手动 JSON' : '词级时间戳已对齐'}</span></div>
+      <div class="work-head"><h2>${importedByJson ? '句单已导入（手动 JSON）' : '解析完成'}</h2><span class="grow"></span><span class="chip chip-good"><svg aria-hidden="true"><use href="/icons.svg#i-check" /></svg>${importedByJson ? '手动 JSON' : '词级时间戳已对齐'}</span></div>
       ${summary ? `
         <div class="summary">
           ${chip(`${summary.count} 句`, 'chip-ink')}
           ${chip(`中位句长 ${summary.medianWords} 词 · 最长 ${summary.maxWords} 词`)}
           ${chip(`总时长 ${fmtClock(summary.totalMs)}`)}
-          ${chip(`答案来源 ${summary.generator}`)}
+          ${chip(`句单来源 ${summary.generator}`)}
         </div>
         ${summary.warnings.length > 0 ? `<div class="guide guide-warn" role="status"><svg aria-hidden="true"><use href="/icons.svg#i-help" /></svg><p>${esc(summary.warnings.join('；'))}</p></div>` : ''}
-        <p class="meter-note">建议先核对句单的文本与句界；核对过的课在素材库不再显示待核对。</p>` : '<p class="meter-note">句单已导入。</p>'}`
+        <p class="meter-note">建议先核对句单的文本与句界；核对过的课程在课程库不再显示待核对。</p>` : '<p class="meter-note">句单已导入。</p>'}`
   }
   if (step === 'error') {
     return `
       <div class="work-head"><h2>解析没有完成</h2><span class="grow"></span><span class="chip chip-bad"><svg aria-hidden="true"><use href="/icons.svg#i-x" /></svg>转写中断</span></div>
-      <p class="meter-note">原文件仍保留在草稿里；可以直接重试解析，不需要重新选择视频。</p>`
+      <p class="meter-note">原文件仍保留在草稿里；可以直接重试解析，不需要重新选择素材。</p>`
   }
   return `
     <div class="work-head"><h2>本机 CLI 未就绪</h2><span class="grow"></span>${cliChip(state)}</div>
@@ -237,10 +265,10 @@ function errorHtml(state: State): string {
 
 export function dropZoneHtml(): string {
   return `
-    <button class="drop-zone" type="button" data-act="pick" data-nofocus aria-label="选择视频或音频文件">
+    <button class="drop-zone" type="button" data-act="pick" data-nofocus aria-label="选择素材文件">
       <span class="drop-copy">
         <svg aria-hidden="true"><use href="/icons.svg#i-film" /></svg>
-        <h2>选择视频</h2>
+        <h2>选择素材</h2>
         <p>把 mp4 / m4a / mp3 / wav 放进这张空书页，或点击从本机选择。</p>
         <span class="kbd">点击选择</span>
       </span>
@@ -252,11 +280,11 @@ export function importShellHtml(state: State): string {
   return `
     <main class="import-page" data-state="${step}" data-ref="page">
       <nav class="steps" aria-label="导入流程" data-ref="steps">${stepsHtml(step, state.summary?.source)}</nav>
-      <section class="media-zone" aria-label="媒体预览" data-ref="player">${state.file ? '' : dropZoneHtml()}</section>
+      <section class="media-zone" aria-label="素材预览" data-ref="player">${state.file ? '' : dropZoneHtml()}</section>
       <section class="sheet import-sheet" aria-label="解析状态" data-ref="card" data-state="${step}">
         ${statusHtml(state)}
       </section>
-      <input type="file" data-ref="file-in" class="sr" accept="video/*,audio/*" aria-label="选择视频或音频文件" />
+      <input type="file" data-ref="file-in" class="sr" accept="video/*,audio/*" aria-label="选择素材文件" />
       <input type="file" data-ref="json-in" class="sr" accept=".json,application/json" aria-label="选择句单 JSON 文件" />
     </main>`
 }

@@ -149,6 +149,14 @@ export class SlotInput {
 
   private onKey = (ev: KeyboardEvent): void => {
     if (this.composing || ev.isComposing || ev.keyCode === 229) return
+    if (ev.key === 'Tab' && !ev.shiftKey) {
+      const slot = this.slotsEl.querySelector<HTMLElement>('[data-slot][tabindex="0"]')
+      if (slot) {
+        ev.preventDefault()
+        slot.focus({ preventScroll: true })
+      }
+      return
+    }
     if (ev.key === ' ') {
       ev.preventDefault()
       if (this.sessionApi.state.phase === 'checking') {
@@ -181,11 +189,29 @@ export class SlotInput {
 
   /** KEY-008/A11Y-008：焦点落在可回改槽上时，Enter/Space 与点击走同一条 setBuffer 回改路径。 */
   private onSlotKeydown = (ev: KeyboardEvent): void => {
+    if (ev.key === 'Tab') {
+      this.handleSlotTab(ev)
+      return
+    }
     if (ev.key !== 'Enter' && ev.key !== ' ') return
     const slot = (ev.target as HTMLElement | null)?.closest<HTMLElement>('[data-slot]') ?? null
     if (!slot || !slot.hasAttribute('tabindex')) return
     ev.preventDefault()
     this.rewriteSlot(slot)
+  }
+
+  /** KEY-008/KEY-010：槽位焦点顺序跟随 DOM 视觉顺序；边界方向交还浏览器。 */
+  private handleSlotTab(ev: KeyboardEvent): void {
+    if (ev.altKey || ev.ctrlKey || ev.metaKey) return
+    const slot = (ev.target as HTMLElement | null)?.closest<HTMLElement>('[data-slot]') ?? null
+    if (!slot || slot.getAttribute('tabindex') !== '0') return
+    const focusableSlots = Array.from(this.slotsEl.querySelectorAll<HTMLElement>('[data-slot][tabindex="0"]'))
+    const index = focusableSlots.indexOf(slot)
+    if (index < 0) return
+    const target = ev.shiftKey ? focusableSlots[index - 1] : focusableSlots[index + 1]
+    if (!target) return
+    ev.preventDefault()
+    target.focus({ preventScroll: true })
   }
 
   private rewriteSlot(slot: HTMLElement | null): void {
@@ -243,9 +269,9 @@ export class SlotInput {
         return `<span class="slot slot--filled slot-ok" aria-disabled="true"${attrs}>${this.esc(text)}<svg class="mark-icon" aria-hidden="true"><use href="/icons.svg#i-check"/></svg></span>`
       }
       if (final === 'wrong') {
-        return `<span class="slot slot--filled slot-bad" data-act="slot-rewrite" role="button" tabindex="0"${attrs}><span class="word">${this.esc(text)}</span><i class="mark">→ ${this.esc(answer)}</i><svg class="mark-icon" aria-hidden="true"><use href="/icons.svg#i-x"/></svg></span>`
+        return `<span class="slot slot--filled slot-bad" data-act="slot-rewrite" role="button" tabindex="0" aria-label="回改第 ${index + 1} 词：写成 ${this.esc(answer)}"${attrs}><span class="word">${this.esc(text)}</span><i class="mark">→ ${this.esc(answer)}</i><svg class="mark-icon" aria-hidden="true"><use href="/icons.svg#i-x"/></svg></span>`
       }
-      return `<span class="slot slot-miss" data-act="slot-rewrite" role="button" tabindex="0"${attrs}><i class="mark">漏</i></span>`
+      return `<span class="slot slot-miss" data-act="slot-rewrite" role="button" tabindex="0" aria-label="回改第 ${index + 1} 词"${attrs}><i class="mark">漏</i></span>`
     }
 
     if (index === st.cur) {
@@ -254,10 +280,10 @@ export class SlotInput {
     }
     const text = st.texts[index] ?? ''
     if (text !== '') {
-      return `<span class="slot slot--filled" data-act="slot-rewrite" role="button"${attrs}>${this.esc(text)}</span>`
+      return `<span class="slot slot--filled" data-act="slot-rewrite" role="button" tabindex="0" aria-label="回改第 ${index + 1} 词"${attrs}>${this.esc(text)}</span>`
     }
     if (st.skipped[index]) {
-      return `<span class="slot slot--skip" data-act="slot-rewrite" role="button"${attrs}><i class="mark">跳过</i></span>`
+      return `<span class="slot slot--skip" data-act="slot-rewrite" role="button" tabindex="0" aria-label="回改第 ${index + 1} 词"${attrs}><i class="mark">跳过</i></span>`
     }
     return `<span class="slot slot--empty slot--w" aria-disabled="true"${attrs}></span>`
   }

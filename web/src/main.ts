@@ -11,11 +11,11 @@ import { dictationView } from './screens/dictation'
 import { reviewView } from './screens/review'
 
 const ROUTES: Route[] = [
-  { pattern: '/home', title: '素材库', view: homeView },
+  { pattern: '/home', title: '课程库', view: homeView },
   { pattern: '/import', title: '新建课程', view: importScreen },
   // 裸 #/dictation（无 setId）不再有路由：落 router 未知路由回退 → 重定向 #/home
   { pattern: '/dictation/:setId', title: '听写', view: dictationView },
-  // 复盘「跳回原句 / 错句重练」的定位路由：segId 命中该句，无效时屏内回退首个未完成句
+  // 复盘「跳回原句 / 听写选中」的定位路由：segId 命中该句，无效时屏内回退首个未完成句
   { pattern: '/dictation/:setId/:segId', title: '听写', view: dictationView },
   { pattern: '/sentences/:setId', title: '句单核对', view: sentencesEditScreen },
   { pattern: '/review/:setId', title: '复盘', view: reviewView },

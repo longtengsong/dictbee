@@ -172,8 +172,8 @@ export async function bumpSetStats(tx: IDBTransaction, setId: string, sentenceCo
 }
 
 /**
- * 删除单句及其全部练习记录（同一事务）。适用：并句中被并的句、重导被移除的句、课程级联删除。
- * Attempt 不可变约束的是「句仍存在时的历史」（不重写输入、不回溯重判）；句本身被结构性删除时，
+ * 删除单句及其全部听写记录（同一事务）。适用：并句中被并的句、重导被移除的句、课程级联删除。
+ * 听写记录不可变约束的是「句仍存在时的历史」（不重写输入、不回溯重判）；句本身被结构性删除时，
  * 其 attempts 随句清理 —— 否则课程级联删除后 attempts store 残留孤儿，违反 U3「级联删除后全空」验收。
  */
 export async function deleteSegmentInTx(tx: IDBTransaction, segmentId: string): Promise<void> {

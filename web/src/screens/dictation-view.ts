@@ -19,7 +19,6 @@ export interface DictationTemplateOptions {
   loopTimes: number
   loopGapMs: number
   rate: number
-  firstPass: number
   setId: string
 }
 
@@ -59,16 +58,15 @@ export function template(o: DictationTemplateOptions): string {
         <div class="rh-left">
           <span class="rh-no">第 <span data-ref="seg-no">${segNo}</span> 句</span>
           <span class="rh-of">/ 共 <span data-ref="seg-total">${o.total}</span> 句${tag ? ` · ${esc(tag)}` : ''}</span>
+          <span class="scope-chip chip chip-ink" data-ref="scope-chip" hidden></span>
         </div>
         <div class="rh-center">
           <span data-ref="rh-center">词数 ${o.words} · ${o.durationSec.toFixed(1)}s · 循环 ${o.loopTimes === 0 ? '∞' : o.loopTimes} · 间停 ${o.loopGapMs}ms · 速度 ${o.rate.toFixed(1)}×</span>
         </div>
-        <div class="rh-right">
-          <span class="seal seal-sm"><svg aria-hidden="true"><use href="/icons.svg#i-bee"/></svg>一次过 <b data-ref="first-pass">${o.firstPass}</b></span>
-        </div>
+        <div class="rh-right"></div>
       </div>
 
-      <section class="video-host" data-ref="video-zone" aria-label="课程视频区"></section>
+      <section class="video-host" data-ref="video-zone" aria-label="课程播放区"></section>
 
       <section class="answer-sheet" aria-label="听写输入区">
         <div class="media-error" data-ref="media-error" role="alert" hidden>
@@ -83,7 +81,7 @@ export function template(o: DictationTemplateOptions): string {
             <span class="grow"></span>
             <div class="result-banner" data-ref="result-banner" role="status" aria-live="polite" hidden>
               <span class="status-live state-typing" data-ref="result-text"><span class="dot" aria-hidden="true"></span>进行中</span>
-              <button class="undo-link" type="button" data-act="undo-judge" data-ref="undo-link" data-nofocus>撤销判定</button>
+              <button class="undo-link" type="button" data-act="undo-judge" data-ref="undo-link" data-nofocus>撤销检查</button>
             </div>
           </div>
           <div class="slots-host" data-ref="slots-host"></div>
@@ -92,24 +90,23 @@ export function template(o: DictationTemplateOptions): string {
               <span><i class="ok"></i>对</span>
               <span><i class="bad"></i>错 · 点槽回改</span>
               <span><i class="skip"></i>漏</span>
-              <span>当场改对不降档</span>
             </div>
             <div class="shortcuts shortcuts--typing">
               <span class="sc-item"><kbd>空格</kbd><b>交词前进</b></span>
               <span class="sc-item"><kbd>退格</kbd><b>回上一词</b></span>
-              <span class="sc-item"><kbd>回车</kbd><b>判分（填满自动判分）</b></span>
+              <span class="sc-item"><kbd>回车</kbd><b>检查（填满自动检查）</b></span>
             </div>
             <div class="shortcuts shortcuts--checked">
               <span class="sc-item"><kbd>空格 / 回车</kbd><b>下一句</b></span>
-              <span class="sc-item"><kbd>退格</kbd><b>重写（定位首个错词）</b></span>
+              <span class="sc-item"><kbd>退格</kbd><b>回改（定位首个没听对的词）</b></span>
               <span class="sc-item"><b>点错槽 回改</b></span>
             </div>
           </div>
           <div class="submit-error" data-ref="submit-error" role="alert" hidden>
             <svg aria-hidden="true"><use href="/icons.svg#i-x"/></svg>
             <span data-ref="submit-error-text"></span>
-            <button class="btn btn-sm btn-ghost" type="button" data-act="retry-submit" data-nofocus>重试交卷</button>
-            <button class="btn btn-sm btn-ghost" type="button" data-act="dismiss-submit-err" data-nofocus>先不交</button>
+            <button class="btn btn-sm btn-ghost" type="button" data-act="retry-submit" data-nofocus>重试保存</button>
+            <button class="btn btn-sm btn-ghost" type="button" data-act="dismiss-submit-err" data-nofocus>先不保存</button>
           </div>
         </div>
       </section>

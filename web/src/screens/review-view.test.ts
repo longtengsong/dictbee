@@ -31,17 +31,21 @@ function makeModel() {
 describe('review-view', () => {
   const model = makeModel()
 
-  it('三档堆叠条与占比文案按已判分分母计算', () => {
+  it('两态分布按已听写分母计算，次级细分直接听对 / 改后听对（REV-001/002）', () => {
     const html = screenHtml(model, { ok: true, persisted: false, usage: '1 MB', quota: '100 MB' })
-    expect(html).toContain('一次过 1，重写后过 1，未通过 1')
-    expect(html).toContain('class="t-first" style="width:33%"')
-    expect(html).toContain('class="t-rewritten" style="width:33%"')
+    expect(html).toContain('听对率<b>67%</b>')
+    expect(html).toContain('class="t-pass" style="width:67%"')
     expect(html).toContain('class="t-failed" style="width:33%"')
-    expect(html).toContain('重写后过</span><span class="count"><b>1</b><small>33%</small>')
-    expect(html).toContain('未通过</span><span class="count"><b>1</b><small>33%</small>')
+    expect(html).toContain('aria-label="听写分布：听对 2，没听对 1"')
+    expect(html).toContain('听对</span><span class="count"><b>2</b><small>67%</small>')
+    expect(html).toContain('没听对</span><span class="count"><b>1</b><small>33%</small>')
+    expect(html).toContain('直接听对 1 · 改后听对 1')
+    expect(html).not.toContain('一次过')
+    expect(html).not.toContain('class="t-first"')
+    expect(html).not.toContain('class="t-rewritten"')
   })
 
-  it('导出成绩 JSON 是可聚焦按钮；模板引用图标都在雪碧图内', () => {
+  it('导出听写记录 JSON 是可聚焦按钮；模板引用图标都在雪碧图内', () => {
     const html = barHtml(model)
     expect(html).toContain('<button type="button" class="chip" data-act="export-json">')
     const viewSource = readFileSync(new URL('./review-view.ts', import.meta.url), 'utf8')
@@ -61,23 +65,40 @@ describe('review-view', () => {
     expect(html).toContain('漏写 1 次')
   })
 
-  it('错句重练默认选中所有非一次过项，按钮数量正确', () => {
+  it('重练区标题「没听对的句子」，默认只选中 failed，按钮为听写选中（REV-004）', () => {
     const html = screenHtml(model, { ok: true, persisted: null, usage: '', quota: '' })
-    const retryList = /<div class="retry-list">([\s\S]*?)<\/div>\s*<div class="card-foot">/.exec(html)?.[1] ?? ''
-    expect(retryList).toContain('data-seg-id="s1"')
-    expect(retryList).toContain('data-seg-id="s2"')
-    expect(retryList).not.toContain('data-seg-id="s0"')
-    expect(html).toContain('重练选中（2）')
-    expect(retryList).toMatch(/<input class="check" type="checkbox" data-seg-id="s1" checked>/)
+    expect(html).toContain('<h3>没听对的句子</h3>')
+    expect(html).toContain('data-act="dictate-selected" data-ref="dictate-selected"')
+    expect(html).toContain('听写选中（1）')
+    expect(html).not.toContain('data-act="retry-selected"')
+    expect(html).not.toContain('重练选中')
+    expect(html).toContain('data-seg-id="s2"')
+    expect(html).not.toContain('data-seg-id="s1" checked')
+    expect(html).not.toContain('data-seg-id="s0" checked')
   })
 
-  it('继续听写剩余 n 句；危险区两个独立动作', () => {
+  it('危险区只剩删除课程（REV-006）', () => {
+    const html = screenHtml(model, { ok: true, persisted: null, usage: '', quota: '' })
+    expect(html).toContain('data-danger="delete-course"')
+    expect(html).toContain('删除课程')
+    expect(html).not.toContain('data-danger="clear-scores"')
+    expect(html).not.toContain('清空听写记录')
+  })
+
+  it('继续听写剩余 n 句；全部听写时不再显示继续入口', () => {
     const html = `${barHtml(model)}${screenHtml(model, { ok: true, persisted: null, usage: '', quota: '' })}`
     expect(html).toContain('继续听写 · 剩 1 句')
-    expect(html).toContain('data-danger="clear-scores"')
-    expect(html).toContain('data-danger="delete-course"')
-    expect(html).toContain('练习次数</span><b>4</b>')
+    expect(html).toContain('听写次数</span><b>4</b>')
     expect(html).toContain('总用时</span><b>00:20</b>')
+    const done = buildReviewModel({
+      setId: 'set-1',
+      title: 'Unit 4',
+      segments: model.segments.map((seg) => ({ ...seg, outcome: seg.outcome === null ? 'first-pass' : seg.outcome })),
+      attempts: [],
+      rules: { ...DEFAULT_NORM_RULES },
+    })
+    expect(barHtml(done)).toContain('全部句已听写')
+    expect(barHtml(done)).not.toContain('继续听写')
   })
 
   it('wrongWordsCsv 使用 BOM、标题行与转义', () => {
@@ -89,23 +110,11 @@ describe('review-view', () => {
     expect(csv).toContain('"say ""hi""","2","secund","1","2"')
   })
 
-  it('emptyHtml 渲染回素材库按钮与副标题', () => {
-    const html = emptyHtml('课程不存在', '重新进入素材库')
+  it('emptyHtml 渲染返回课程库按钮与副标题', () => {
+    const html = emptyHtml('课程不存在', '重新进入课程库')
     expect(html).toContain('课程不存在')
-    expect(html).toContain('重新进入素材库')
+    expect(html).toContain('重新进入课程库')
     expect(html).toContain('href="#/home"')
-  })
-
-  it('全部判分时 barHtml 不再显示继续听写', () => {
-    const done = buildReviewModel({
-      setId: 'set-1',
-      title: 'Unit 4',
-      segments: model.segments.map((seg) => ({ ...seg, outcome: seg.outcome === null ? 'first-pass' : seg.outcome })),
-      attempts: [],
-      rules: { ...DEFAULT_NORM_RULES },
-    })
-    expect(barHtml(done)).toContain('全部句已判分')
-    expect(barHtml(done)).not.toContain('继续听写')
   })
 
   it('存储行区分正常/不可用，持久化 false 才给申请入口', () => {
@@ -125,29 +134,41 @@ describe('review-view', () => {
     expect(html).toMatch(/句 02 · 2 次 · 8s ↗/)
   })
 
-  it('busy 时重练按钮 disabled', () => {
+  it('busy 时听写选中按钮 disabled', () => {
     const html = screenHtml(model, { ok: true, persisted: null, usage: '', quota: '' }, { busy: true })
-    expect(html).toMatch(/data-act="retry-selected"[\s\S]{0,200}? disabled>/)
+    expect(html).toMatch(/data-act="dictate-selected"[\s\S]{0,200}? disabled>/)
   })
 
-  it('score card 无成绩时显示空提示，不渲染堆叠条/占比行', () => {
-    const empty = buildReviewModel({ setId: 'set-empty', title: 'Empty', segments: [{ id: 'e0', index: 0, text: 'No attempt.', outcome: null, lastActiveAt: 0 }], attempts: [], rules: { ...DEFAULT_NORM_RULES } })
+  it('无听写记录时显示空提示，不渲染堆叠条/两态行', () => {
+    const empty = buildReviewModel({
+      setId: 'set-empty',
+      title: 'Empty',
+      segments: [{ id: 'e0', index: 0, text: 'No attempt.', outcome: null, lastActiveAt: 0 }],
+      attempts: [],
+      rules: { ...DEFAULT_NORM_RULES },
+    })
     const html = screenHtml(empty, { ok: true, persisted: null, usage: '', quota: '' })
-    expect(html).toContain('还没有判分成绩')
+    expect(html).toContain('还没有听写记录')
     expect(html).not.toContain('class="stack"')
     expect(html).not.toContain('class="tier-row"')
-    expect(html).toContain('0 / 1 句已判分 · 剩 1 句')
+    expect(html).toContain('0 / 1 句已听写 · 剩 1 句')
   })
 
   it('错词本空态与 CSV/JSON 导出按钮', () => {
-    const empty = buildReviewModel({ setId: 'set-empty', title: 'Empty', segments: [{ id: 'e0', index: 0, text: 'No attempt.', outcome: null, lastActiveAt: 0 }], attempts: [], rules: { ...DEFAULT_NORM_RULES } })
+    const empty = buildReviewModel({
+      setId: 'set-empty',
+      title: 'Empty',
+      segments: [{ id: 'e0', index: 0, text: 'No attempt.', outcome: null, lastActiveAt: 0 }],
+      attempts: [],
+      rules: { ...DEFAULT_NORM_RULES },
+    })
     const html = screenHtml(empty, { ok: true, persisted: null, usage: '', quota: '' })
-    expect(html).toContain('还没有错词记录')
+    expect(html).toContain('还没有记录')
     expect(html.match(/data-act="export-csv"/g)).toHaveLength(2)
     expect(html.match(/data-act="export-json"/g)).toHaveLength(1)
   })
 
-  it('进度条宽度四舍五入；占比文字包含三档', () => {
+  it('两态进度条宽度四舍五入；占比文字包含两态', () => {
     const model = buildReviewModel({
       setId: 'set-rate',
       title: 'Rate',
@@ -161,14 +182,14 @@ describe('review-view', () => {
       rules: { ...DEFAULT_NORM_RULES },
     })
     const html = screenHtml(model, { ok: true, persisted: null, usage: '', quota: '' })
-    expect(html).toContain('style="width:25%"')
-    expect(html).toContain('一次过 1，重写后过 1，未通过 2')
-    expect(html).toContain('25%')
+    expect(html).toContain('style="width:50%"')
+    expect(html).toContain('aria-label="听写分布：听对 2，没听对 2"')
+    expect(html).toContain('50%')
   })
 
-  it('总用时取整到分钟秒；最近练习显示 fallback —', () => {
+  it('总用时取整到分钟秒；最近听写显示 fallback —', () => {
     const html = screenHtml(model, { ok: true, persisted: null, usage: '', quota: '' })
     expect(html).toContain('总用时 00:20')
-    expect(html).toMatch(/最近练习 (今天|昨天|\d+ 天前)/)
+    expect(html).toMatch(/最近听写 (今天|昨天|\d+ 天前)/)
   })
 })

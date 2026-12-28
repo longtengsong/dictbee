@@ -31,7 +31,14 @@
   background: transparent;
 }
 
-.video-zone[data-media="audio"] .video-stage { display: none; }
+.video-zone:is([data-media="audio"], [data-media="none"]) .video-stage { display: none; }
+
+.video-note {
+  margin: var(--sp-2) 0;
+  color: var(--muted);
+  font-size: var(--fs-12);
+  text-align: center;
+}
 
 .mask-region {
   position: absolute;

@@ -2,12 +2,12 @@
  * 复盘聚合模型（纯函数，零 DOM / 零 storage）。
  *
  * 口径（architecture-plan §D.4）：
- * - 三档事实源是 segments.outcome；null 不计入，占比分母 = 已判分句数。
- * - 重练候选 = failed / rewritten-pass；一次过不在列。
- * - 错词本遍历 attempts.wordAttempts，用 buildSlots(seg.text) 按 slotIndex 回查归一化 key，
+ * - 两态听对 / 没听对事实源是 segments.outcome；null 不计入，占比分母 = 已听写句数。
+ * - 听写选中候选 = failed；听对句不在列。
+ * - 错词本只看每句最近一次 attempt.wordAttempts，用 buildSlots(seg.text) 按 slotIndex 回查归一化 key，
  *   展示用 segment.text 的原始词（保留大小写，首尾标点剥离）；
  *   extraCount 不进错词本。
- * - 总用时 / 最难题 / 每句错词数来自 attempts；重练会删除对应 attempts，聚合后自动消失。
+ * - 总用时 / 最难题 / 听写次数来自全部 attempts。
  */
 import { buildSlots } from '../core/judge'
 import type { NormRules, Outcome, WordAttempt } from '../core/types'
@@ -49,7 +49,7 @@ export interface ReviewSegmentAgg {
   partCount?: number
   attempts: number
   elapsedMs: number
-  /** final !== 'correct' 的词次（不含 extraCount） */
+  /** 最近一次 attempt 中 final !== 'correct' 的词次（不含 extraCount） */
   wrongCount: number
 }
 
@@ -57,7 +57,7 @@ export interface RetryItem {
   segId: string
   index: number
   text: string
-  outcome: Exclude<Outcome, 'first-pass'>
+  outcome: 'failed'
   wrongCount: number
   partIndex?: number
   partCount?: number
@@ -90,7 +90,7 @@ export interface ReviewModel {
   title: string
   segments: readonly ReviewSegmentAgg[]
   outcomes: OutcomeCounts
-  /** 已判分句数（三档分布分母） */
+  /** 已听写句数（两态分布分母） */
   judged: number
   total: number
   /** outcome === null，即「继续听写 · 剩 n 句」的 n */
@@ -100,7 +100,7 @@ export interface ReviewModel {
   words: readonly WordBookEntry[]
   wrongCount: number
   hardest: readonly HardestSeg[]
-  /** 错句重练候选 id（failed / rewritten-pass） */
+  /** 没听对句候选 id（failed） */
   retryIds: readonly string[]
   retryItems: readonly RetryItem[]
 }
@@ -119,7 +119,7 @@ interface WordAccumulator extends WordBookEntry {
   lastSeq: number
 }
 
-/** 三档 / 剩余句数全部读 segment 终态，不从 attempts 推导。 */
+/** 两态 / 剩余句数全部读 segment 终态，不从 attempts 推导。 */
 export function countOutcomes(
   segments: readonly Pick<ReviewSegmentInput, 'outcome'>[],
 ): { outcomes: OutcomeCounts; judged: number; remaining: number } {
@@ -145,10 +145,8 @@ export function buildReviewModel(input: BuildReviewModelInput): ReviewModel {
 
   const segmentAgg = segments.map((seg): ReviewSegmentAgg => {
     const attempts = [...(bySeg.get(seg.id) ?? [])].sort((a, b) => a.seq - b.seq)
-    const wrongCount = attempts.reduce(
-      (n, attempt) => n + attempt.wordAttempts.filter((word) => word.final !== 'correct').length,
-      0,
-    )
+    const latest = attempts[attempts.length - 1] ?? null
+    const wrongCount = latest ? latest.wordAttempts.filter((word) => word.final !== 'correct').length : 0
     return {
       id: seg.id,
       index: seg.index,
@@ -181,8 +179,7 @@ export function buildReviewModel(input: BuildReviewModelInput): ReviewModel {
 
   const retryItems: RetryItem[] = segmentAgg
     .filter(
-      (seg): seg is ReviewSegmentAgg & { outcome: Exclude<Outcome, 'first-pass'> } =>
-        seg.outcome === 'failed' || seg.outcome === 'rewritten-pass',
+      (seg): seg is ReviewSegmentAgg & { outcome: 'failed' } => seg.outcome === 'failed',
     )
     .map((seg) => ({
       segId: seg.id,
@@ -231,49 +228,49 @@ function collectWrongWords(
 
   for (const seg of segments) {
     const attempts = bySeg.get(seg.id) ?? []
-    if (attempts.length === 0) continue
+    const latest = attempts.length === 0 ? null : attempts.reduce((a, b) => (b.seq > a.seq ? b : a))
+    if (!latest) continue
     let slots = slotCache.get(seg.id)
     if (!slots) {
       slots = buildSlots(seg.text, rules)
       slotCache.set(seg.id, slots)
     }
 
-    for (const attempt of attempts) {
-      for (const word of attempt.wordAttempts) {
-        if (word.final === 'correct') continue
-        const slot = slots[word.slotIndex]
-        if (!slot) continue
-        const entry = acc.get(slot.answer) ?? {
-          word: originalAnswerWord(seg.text, word.slotIndex, slot.answer),
-          forms: [],
-          formSet: new Set<string>(),
-          missed: 0,
-          count: 0,
-          segId: seg.id,
-          segIndex: seg.index,
-          ...(seg.partIndex !== undefined ? { partIndex: seg.partIndex } : {}),
-          ...(seg.partCount !== undefined ? { partCount: seg.partCount } : {}),
-          lastAt: Number.NEGATIVE_INFINITY,
-          lastSeq: Number.NEGATIVE_INFINITY,
-        }
-        entry.count++
-        if (word.final === 'missed' || word.input.trim() === '') entry.missed++
-        else if (!entry.formSet.has(word.input)) {
-          entry.formSet.add(word.input)
-          entry.forms.push(word.input)
-        }
-        if (attempt.at > entry.lastAt || (attempt.at === entry.lastAt && attempt.seq > entry.lastSeq)) {
-          entry.lastAt = attempt.at
-          entry.lastSeq = attempt.seq
-          entry.segId = seg.id
-          entry.segIndex = seg.index
-          if (seg.partIndex !== undefined) entry.partIndex = seg.partIndex
-          else delete entry.partIndex
-          if (seg.partCount !== undefined) entry.partCount = seg.partCount
-          else delete entry.partCount
-        }
-        acc.set(slot.answer, entry)
+    const attempt = latest
+    for (const word of attempt.wordAttempts) {
+      if (word.final === 'correct') continue
+      const slot = slots[word.slotIndex]
+      if (!slot) continue
+      const entry = acc.get(slot.answer) ?? {
+        word: originalAnswerWord(seg.text, word.slotIndex, slot.answer),
+        forms: [],
+        formSet: new Set<string>(),
+        missed: 0,
+        count: 0,
+        segId: seg.id,
+        segIndex: seg.index,
+        ...(seg.partIndex !== undefined ? { partIndex: seg.partIndex } : {}),
+        ...(seg.partCount !== undefined ? { partCount: seg.partCount } : {}),
+        lastAt: Number.NEGATIVE_INFINITY,
+        lastSeq: Number.NEGATIVE_INFINITY,
       }
+      entry.count++
+      if (word.final === 'missed' || word.input.trim() === '') entry.missed++
+      else if (!entry.formSet.has(word.input)) {
+        entry.formSet.add(word.input)
+        entry.forms.push(word.input)
+      }
+      if (attempt.at > entry.lastAt || (attempt.at === entry.lastAt && attempt.seq > entry.lastSeq)) {
+        entry.lastAt = attempt.at
+        entry.lastSeq = attempt.seq
+        entry.segId = seg.id
+        entry.segIndex = seg.index
+        if (seg.partIndex !== undefined) entry.partIndex = seg.partIndex
+        else delete entry.partIndex
+        if (seg.partCount !== undefined) entry.partCount = seg.partCount
+        else delete entry.partCount
+      }
+      acc.set(slot.answer, entry)
     }
   }
 
@@ -282,7 +279,7 @@ function collectWrongWords(
     .map(({ formSet: _formSet, lastAt: _lastAt, lastSeq: _lastSeq, ...entry }) => entry)
 }
 
-// ---------- 错词 CSV（成绩 JSON 走 storage/exportReviewJson v2） ----------
+// ---------- 错词 CSV（听写记录 JSON 走 storage/exportReviewJson v2） ----------
 
 const csvCell = (value: string | number): string => {
   const raw = String(value)

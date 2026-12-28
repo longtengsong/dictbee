@@ -291,7 +291,7 @@ export function createSession(
       return target >= 0 && resumeRewriteAt(target)
     },
     nextOutcome(): Outcome {
-      if (!lastJudge) throw new SessionError('还没有判分结果')
+      if (!lastJudge) throw new SessionError('还没有检查结果')
       return !lastJudge.passed ? 'failed' : judges === 1 ? 'first-pass' : 'rewritten-pass'
     },
     hasContent,

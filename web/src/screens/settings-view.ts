@@ -1,5 +1,5 @@
 /**
- * 设置面板渲染层（纯模板）：播放 / 判定 / 数据三组；由 settings-panel.ts 调用。
+ * 设置面板渲染层（纯模板）：播放 / 检查 / 数据三组；由 settings-panel.ts 调用。
  * 改动即存；听写中改口径由听写页在下一句生效（不在本层打断）。
  */
 import { resolveRules } from '../core/normalize'
@@ -7,7 +7,7 @@ import { LOOP_GAP_MS, LOOP_TIMES, RATES } from '../core/settings'
 import type { NormRules } from '../core/types'
 import type { SettingsRecord } from '../storage/settings'
 
-/** 判定四开关元数据：UI 标签按设计稿；N2 是撇号/引号等价。 */
+/** 检查四开关元数据：UI 标签按设计稿；N2 是撇号/引号等价。 */
 export const RULE_META: ReadonlyArray<{ key: keyof NormRules; name: string; example: string }> = [
   { key: 'n6', name: '大小写等价', example: 'The = the' },
   { key: 'n7', name: '标点剥离', example: 'judge my vow. = judge my vow' },
@@ -80,10 +80,10 @@ export function panelHtml(rec: SettingsRecord): string {
         </div>
       </section>
       <section class="set-sec" aria-labelledby="judge-title">
-        <h3 id="judge-title">判定</h3>
+        <h3 id="judge-title">检查</h3>
         <div class="set-row">
-          <div class="set-txt"><b>填满自动判分</b><small>整句填满且全对时自动判分；关闭后手动回车判分。</small></div>
-          ${switchHtml('autoJudge', rec.autoJudge === true, false, '填满自动判分')}
+          <div class="set-txt"><b>填满自动检查</b><small>整句填满且全对时自动检查；关闭后手动回车检查。</small></div>
+          ${switchHtml('autoJudge', rec.autoJudge === true, false, '填满自动检查')}
         </div>
         ${ruleRowsHtml(rules, rec.strictNorm === true)}
         <div class="set-row">

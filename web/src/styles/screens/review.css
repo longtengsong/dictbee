@@ -52,7 +52,7 @@
 .btn.is-busy,
 .btn[disabled] { opacity: .58; pointer-events: none; }
 
-/* ---- 成绩分布 ---- */
+/* ---- 听写分布 ---- */
 .score-card {
   display: grid;
   gap: var(--sp-4);
@@ -105,13 +105,12 @@
   overflow: hidden;
 }
 .stack i { min-width: 0; height: 100%; }
-.stack .t-first { background: var(--honey); }
-.stack .t-rewritten { background: var(--ink-2); }
+.stack .t-pass { background: var(--good); }
 .stack .t-failed { background: var(--bad); }
 
 .tier-row {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--sp-3);
 }
 .tier {
@@ -134,8 +133,7 @@
   border-radius: 50%;
   flex: none;
 }
-.tier .dot-first { background: var(--honey); }
-.tier .dot-rewritten { background: var(--ink-2); }
+.tier .dot-pass { background: var(--good); }
 .tier .dot-failed { background: var(--bad); }
 .tier .count {
   display: flex;
@@ -155,14 +153,12 @@
   font-size: var(--fs-11);
   font-variant-numeric: tabular-nums;
 }
-.definition {
+.distribution-detail {
   margin: 0;
-  padding: 9px 12px;
-  border-left: 2px solid var(--honey-2);
-  background: var(--honey-wash);
-  color: var(--ink-2);
+  color: var(--muted);
   font-size: var(--fs-12);
-  line-height: 1.7;
+  line-height: 1.6;
+  text-align: center;
 }
 
 /* ---- 批注双栏 ---- */
@@ -385,7 +381,7 @@
 }
 .danger-actions {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--sp-2);
 }
 .confirm-btn {

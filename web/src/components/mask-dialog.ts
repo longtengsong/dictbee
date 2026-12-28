@@ -8,6 +8,8 @@ import type { MaskRect } from '../core/types'
 import type { LayerCloseReason } from './dialog'
 import { openLayer } from './dialog'
 import { mountMaskEditor } from '../media/mask-editor'
+import { mountMaskPlayback } from '../media/mask-playback'
+import '../styles/mask-playback.css'
 import { showUndoToast } from './undo-toast'
 
 export type MaskDialogResult = 'saved' | 'cleared' | 'cancelled'
@@ -23,9 +25,14 @@ export interface MaskDialogOptions {
   /** 关闭后的统一回调；通常用于同步三处遮挡区状态。 */
   onDone?: (result: MaskDialogResult) => void
   /** 屏注入播放器状态机；未注入时回退操作 video 节点。 */
-  pause?: () => void
-  resume?: () => void
-  isPlaying?: () => boolean
+  playback?: {
+    pause(): void
+    play(): void | Promise<void>
+    resume(): void | Promise<void>
+    isPlaying(): boolean
+  }
+  /** 打开后定位的帧；缺省 = 素材中点（duration 有限且 > 0 时）。 */
+  seekToMs?: number
   /** resume 失败时的人话提示；屏显示一行可关闭提示。 */
   onError?: (message: string) => void
 }
@@ -62,7 +69,13 @@ async function openMaskDialogOnce(
   registerLayer: (handle: { close(reason?: LayerCloseReason): void }) => void,
 ): Promise<MaskDialogResult> {
   const video = options.video
-  const wasPlaying = options.isPlaying?.() ?? !video.paused
+  const playback = options.playback ?? {
+    pause: () => video.pause(),
+    play: () => video.play(),
+    resume: () => video.play(),
+    isPlaying: () => !video.paused,
+  }
+  const wasPlaying = playback.isPlaying()
   const hadControls = video.controls
   const placeholder = document.createElement('div')
   const parent = video.parentNode
@@ -102,9 +115,28 @@ async function openMaskDialogOnce(
   } else {
     ;(stage as HTMLElement).appendChild(video)
   }
-  if (options.pause) options.pause()
-  else video.pause()
+  playback.pause()
   video.controls = false // L4：编辑期间关原生 controls，退出时统一恢复
+
+  const playbackHost = document.createElement('div')
+  ;(stage as HTMLElement).after(playbackHost)
+  const playbackHandle = mountMaskPlayback(playbackHost, video, playback)
+
+  const seekAbort = new AbortController()
+  const seekToFrame = (): void => {
+    const fallbackDurationMs =
+      Number.isFinite(video.duration) && video.duration > 0 ? video.duration * 1000 : null
+    const targetMs =
+      options.seekToMs ?? (fallbackDurationMs === null ? null : fallbackDurationMs / 2)
+    if (targetMs === null) return
+    video.currentTime = targetMs / 1000
+  }
+  if (video.readyState >= 1) seekToFrame()
+  else
+    video.addEventListener('loadedmetadata', seekToFrame, {
+      once: true,
+      signal: seekAbort.signal,
+    })
 
   const handle = mountMaskEditor({
     video,
@@ -134,24 +166,20 @@ async function openMaskDialogOnce(
   const layerHandle = openLayer(layer, {
     initialFocus: layer.querySelector<HTMLElement>('.mask-editor-bar button:not([disabled])') ?? undefined,
     onClose() {
+      if (!video.paused) playback.pause()
+      playbackHandle.destroy()
+      seekAbort.abort()
       handle.destroy() // 幂等：编辑器按钮已销毁时不再二次触发
       if (video.parentNode === stage) video.remove()
       if (placeholder.parentNode) placeholder.replaceWith(video)
       video.controls = hadControls
       if (wasPlaying && !video.ended && video.src) {
-        if (options.resume) {
-          void Promise.resolve()
-            .then(() => options.resume?.())
-            .catch((error: unknown) => {
-              console.error('遮挡弹窗恢复播放失败', error)
-              options.onError?.('视频恢复播放失败，请点播放键重试。')
-            })
-        } else {
-          void video.play().catch((error: unknown) => {
+        void Promise.resolve()
+          .then(() => playback.resume())
+          .catch((error: unknown) => {
             console.error('遮挡弹窗恢复播放失败', error)
             options.onError?.('视频恢复播放失败，请点播放键重试。')
           })
-        }
       }
       layer.remove()
       notifyDone()

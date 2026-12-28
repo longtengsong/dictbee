@@ -3,8 +3,17 @@
  * DOM 播放逻辑不引 jsdom（§1.1 纪律：DOM 行为由 E2E 与听写页真机走查覆盖），
  * 这里只测从 player.ts 导出的纯判定：变速合法域、时钟文案、区间规整。
  */
-import { describe, expect, it } from 'vitest'
-import { MIN_RANGE_MS, clampRate, fmtClock, needsSeek, normalizeRange, shouldPauseSync } from './player'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  MIN_RANGE_MS,
+  SegmentPlayer,
+  UNSUPPORTED_SOURCE_ERROR_MESSAGE,
+  clampRate,
+  fmtClock,
+  needsSeek,
+  normalizeRange,
+  shouldPauseSync,
+} from './player'
 
 describe('clampRate（变速合法域 0.5–2.0）', () => {
   it('界内原样返回', () => {
@@ -115,5 +124,105 @@ describe('needsSeek（播放头是否落在区间外）', () => {
   it('endMs=Infinity：pos>=Infinity 恒 false（不因到尾回跳）；句头之前仍 true', () => {
     expect(needsSeek(10_000, start, Number.POSITIVE_INFINITY)).toBe(false)
     expect(needsSeek(start - 2, start, Number.POSITIVE_INFINITY)).toBe(true)
+  })
+})
+
+describe('SegmentPlayer failPlay（MediaError 与自动播放拒绝的分流）', () => {
+  type VideoStub = HTMLVideoElement & {
+    error: { code: number } | null
+    play: () => Promise<void>
+  }
+
+  function mountPlayer(playRejection: Error): { player: SegmentPlayer; video: VideoStub; errors: string[]; states: boolean[] } {
+    const video = {
+      error: null,
+      src: 'blob:test',
+      currentTime: 0,
+      duration: Number.NaN,
+      ended: false,
+      paused: true,
+      playbackRate: 1,
+      preservesPitch: false,
+      pause: vi.fn(),
+      play: vi.fn(() => Promise.reject(playRejection)),
+      setAttribute: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    } as unknown as VideoStub
+    vi.stubGlobal('document', {
+      createElement: () => video,
+    } as unknown as Document)
+    const errors: string[] = []
+    const states: boolean[] = []
+    const player = new SegmentPlayer()
+    player.attach({ appendChild: vi.fn() } as unknown as HTMLElement)
+    player.on('error', ({ message }) => errors.push(message))
+    player.on('state', ({ playing }) => states.push(playing))
+    return { player, video, errors, states }
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('MediaError 已置位时，即使 play() 以 NotAllowedError 拒绝也发不可解码文案', async () => {
+    const { player, video, errors } = mountPlayer(Object.assign(new Error('autoplay blocked'), { name: 'NotAllowedError' }))
+    video.error = { code: 4 } as unknown as MediaError
+
+    player.play()
+    await vi.waitFor(() => expect(errors).toEqual([UNSUPPORTED_SOURCE_ERROR_MESSAGE]))
+  })
+
+  it('素材真能播但被自动播放策略拦住（无 MediaError）仍发自动播放文案', async () => {
+    const { player, video, errors } = mountPlayer(Object.assign(new Error('autoplay blocked'), { name: 'NotAllowedError' }))
+    expect(video.error).toBeNull()
+
+    player.play()
+    await vi.waitFor(() => expect(errors).toEqual(['浏览器拦住了自动播放，请点「播放」开始。']))
+  })
+
+  it('play() 被 pause / load 打断（AbortError）不判素材失败，直接回到空闲', async () => {
+    const { player, video, errors, states } = mountPlayer(Object.assign(new Error('play interrupted'), { name: 'AbortError' }))
+
+    player.play()
+    player.pause()
+    await vi.waitFor(() => expect(states).toEqual([false, false]))
+
+    const internals = player as unknown as { wantPlay: boolean; phase: 'idle' | 'gap' | 'playing' }
+    expect(errors).toEqual([])
+    expect(internals.wantPlay).toBe(false)
+    expect(internals.phase).toBe('idle')
+    expect(player.playing).toBe(false)
+    expect(video.play).toHaveBeenCalledTimes(1)
+  })
+
+  it('play() 未决时 pause 再 play，旧 AbortError 不打断新播放意图', async () => {
+    vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1))
+    vi.stubGlobal('cancelAnimationFrame', vi.fn())
+    const { player, video, errors, states } = mountPlayer(new Error('unused'))
+    const deferreds: Array<{ resolve: () => void; reject: (err: unknown) => void }> = []
+    video.play = vi.fn(() => new Promise<void>((resolve, reject) => {
+      deferreds.push({ resolve, reject })
+    })) as unknown as VideoStub['play']
+
+    player.play()
+    player.pause()
+    player.play()
+
+    const internals = player as unknown as { wantPlay: boolean; phase: 'idle' | 'gap' | 'playing' }
+    expect(deferreds).toHaveLength(2)
+    expect(internals.wantPlay).toBe(true)
+
+    deferreds[0]!.reject(Object.assign(new Error('old play interrupted'), { name: 'AbortError' }))
+    await vi.waitFor(() => expect(errors).toEqual([]))
+    expect(internals.wantPlay).toBe(true)
+
+    deferreds[1]!.resolve()
+    await vi.waitFor(() => expect(states).toEqual([false, true]))
+    expect(errors).toEqual([])
+    expect(internals.wantPlay).toBe(true)
+    expect(internals.phase).toBe('playing')
+    expect(player.playing).toBe(true)
+    expect(video.play).toHaveBeenCalledTimes(2)
   })
 })

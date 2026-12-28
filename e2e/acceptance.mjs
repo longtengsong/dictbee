@@ -2,8 +2,8 @@
 /**
  * DictBee 界面重设计 E2E：Chromium headless-shell + CDP（零 npm 依赖）。
  *
- * 覆盖新交互：单一整句判分、内联判定横幅 + 5 秒撤销、六态书架、三档复盘、
- * 勾选重练、新设置面板、遮挡区两入口。种子直接写 IndexedDB v2；键盘用真实
+ * 覆盖新交互：单一整句检查、内联检查横幅 + 5 秒撤销、六态书架、听对·没听对、
+ * 勾选重新听写、新设置面板、遮挡区两入口。种子直接写 IndexedDB v2；键盘用真实
  * CDP Input 通道。批次 2 的导入 / 句单只做加载冒烟，不测编辑交互。
  */
 import { spawn } from 'node:child_process';
@@ -220,6 +220,30 @@ const rect = selector => query(`
   const r = el.getBoundingClientRect();
   return { left: r.left, top: r.top, width: r.width, height: r.height };
 `);
+const realClick = async selector => {
+  const target = await query(`
+    const el = document.querySelector(${JSON.stringify(selector)});
+    if (!el) return null;
+    el.scrollIntoView({ block: 'center', inline: 'nearest' });
+    const r = el.getBoundingClientRect();
+    return {
+      exists: true,
+      enabled: !(el instanceof HTMLButtonElement && el.disabled),
+      visible: r.width > 0 && r.height > 0,
+      left: Math.round(r.left + r.width / 2),
+      top: Math.round(r.top + r.height / 2),
+    };
+  `);
+  if (!target?.exists || !target.visible || !target.enabled) {
+    throw new Error(`真实鼠标点击目标不可用：${selector} ${JSON.stringify(target)}`);
+  }
+  await send('Input.dispatchMouseEvent', {
+    type: 'mousePressed', x: target.left, y: target.top, button: 'left', clickCount: 1,
+  });
+  await send('Input.dispatchMouseEvent', {
+    type: 'mouseReleased', x: target.left, y: target.top, button: 'left', clickCount: 1,
+  });
+};
 const setViewport = async (width, height) => {
   await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
   await sleep(450);
@@ -316,6 +340,8 @@ const setBrowserFile = async (selector, fileName, kind = 'media') => {
     let file;
     if (${JSON.stringify(kind)} === 'json') {
       file = new File([JSON.stringify(${JSON.stringify(e2eJson)})], ${JSON.stringify(fileName)}, { type: 'application/json' });
+    } else if (${JSON.stringify(kind)} === 'broken') {
+      file = new File([new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112])], ${JSON.stringify(fileName)}, { type: 'video/mp4' });
     } else {
       const canvas = document.createElement('canvas');
       canvas.width = 96; canvas.height = 64;
@@ -399,6 +425,22 @@ const courses = [
       { seg: 1, seq: 2, outcome: 'rewritten-pass', words: [[0, 'have', 'correct'], [1, 'a', 'correct'], [2, 'nice', 'correct'], [3, 'day', 'correct']] },
     ],
   },
+  {
+    id: 'e2e-media-scope', fileName: 'e2e-scope-course.webm', kind: 'video', mime: 'video/webm',
+    durationMs: 6000, sizeBytes: 8192, confirmed: true, lastActiveAtOffset: 600,
+    segments: [
+      'Deep blue oceans cover earth.',
+      'Student voices echo loudly.',
+      'Bright stars light the sky.',
+      'Morning birds sing sweetly.',
+      'Small bees visit flowers.',
+    ],
+    outcomes: ['failed', 'failed', null, null, null],
+    attempts: [
+      { seg: 0, seq: 1, outcome: 'failed', words: [[0, 'deep', 'correct'], [1, 'bleu', 'wrong'], [2, 'oceans', 'correct'], [3, 'cover', 'correct'], [4, 'earth', 'correct']] },
+      { seg: 1, seq: 1, outcome: 'failed', words: [[0, 'student', 'correct'], [1, 'voyces', 'wrong'], [2, 'echo', 'correct'], [3, 'loudly', 'correct']] },
+    ],
+  },
 ];
 
 const seedV2 = () => evl(`(async () => {
@@ -443,10 +485,18 @@ const seedV2 = () => evl(`(async () => {
       const chunks = [];
       const rec = new MediaRecorder(stream);
       const stopped = new Promise(resolve => { rec.onstop = resolve; });
+      let frame = 0;
+      const frameTimer = setInterval(() => {
+        frame += 1;
+        ctx.fillStyle = frame % 2 ? '#221c14' : '#3a2f22';
+        ctx.fillRect(0, 0, 96, 64);
+        ctx.fillStyle = '#f2ebdc'; ctx.font = '16px sans-serif'; ctx.fillText('E2E ' + frame, 20, 36);
+      }, 80);
       rec.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
       rec.start();
-      await new Promise(r => setTimeout(r, 180));
+      await new Promise(r => setTimeout(r, 2000));
       rec.stop();
+      clearInterval(frameTimer);
       await stopped;
       if (chunks.length === 0) throw new Error('empty recorder blob');
       return new Blob(chunks, { type: rec.mimeType || 'video/webm' });
@@ -555,9 +605,9 @@ try {
   // ---------- A 启动路由 ----------
   section('A 启动路由');
   T('A1 #view 壳容器存在', await query(`return !!document.getElementById('view')`));
-  T('A2 首页 title = DictBee · 素材库', await evl('document.title') === 'DictBee · 素材库', await evl('document.title'));
+  T('A2 首页 title = DictBee · 课程库', await evl('document.title') === 'DictBee · 课程库', await evl('document.title'));
   const routeChecks = [
-    ['#/home', 'DictBee · 素材库'],
+    ['#/home', 'DictBee · 课程库'],
     ['#/import', 'DictBee · 新建课程'],
     ['#/sentences/e2e-media-pending', 'DictBee · 句单核对'],
     ['#/dictation/e2e-media-active', 'DictBee · 听写'],
@@ -574,8 +624,8 @@ try {
   T('A5 旧深链 #/verdict/:x/:y 回 #/home', await evl('location.hash') === '#/home', await evl('location.hash'));
   await nav('#/home', 800);
 
-  // ---------- B 种子 + 六态素材库 ----------
-  section('B 种子 + 素材库');
+  // ---------- B 种子 + 六态课程库 ----------
+  section('B 种子 + 课程库');
   const storesNow = await idb(`
     const db = await new Promise((resolve, reject) => { const r = indexedDB.open('dictbee', 2); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
     const out = Array.from(db.objectStoreNames); db.close(); return out;
@@ -589,12 +639,22 @@ try {
       name: c.querySelector('h2')?.textContent ?? '',
     }));
   `);
-  T('B2 课程卡带 data-media-id 与文件名', cardInfo?.length === 5 && cardInfo.every(c => c.id && c.name), JSON.stringify(cardInfo));
+  T('B2 课程卡带 data-media-id 与文件名', cardInfo?.length === 6 && cardInfo.every(c => c.id && c.name), JSON.stringify(cardInfo));
   const stateOf = id => cardInfo?.find(c => c.id === id)?.state;
   T('B3a waiting 态：仅 media 草稿', stateOf('e2e-media-waiting') === 'waiting', stateOf('e2e-media-waiting'));
   T('B3b pending 态：句单未确认', stateOf('e2e-media-pending') === 'pending', stateOf('e2e-media-pending'));
   T('B3c active 态：部分 outcome 非空', stateOf('e2e-media-active') === 'active', stateOf('e2e-media-active'));
   T('B3d done 态：全部 outcome 非空', stateOf('e2e-media-done') === 'done', stateOf('e2e-media-done'));
+  const doneEntries = await query(`
+    const card = document.querySelector('article.course[data-media-id="e2e-media-done"]');
+    return [...card.querySelectorAll('a')].map(a => ({ href: a.getAttribute('href'), text: a.textContent.trim() }));
+  `);
+  T('B3d done 卡入口：复盘 / 重新听写 / 修改句单，无失败重练',
+    doneEntries?.some(a => a.href === '#/review/e2e-media-done') === true
+      && doneEntries?.some(a => a.href === '#/dictation/e2e-media-done?scope=all') === true
+      && doneEntries?.some(a => a.href === '#/sentences/e2e-media-done') === true
+      && !doneEntries?.some(a => a.href.includes('scope=failed')),
+    JSON.stringify(doneEntries));
   await send('Fetch.enable', { patterns: [{ urlPattern: 'http://127.0.0.1:8765/api/jobs', requestStage: 'Response' }] });
   jobStub = [{ jobId: 'e2e-job', fileName: 'e2e-waiting-course.mp4', phase: 'transcribe', pct: 37 }];
   await reloadNav('#/home', 1600);
@@ -778,7 +838,45 @@ try {
         && confirmOk,
       JSON.stringify({ sentences: sentencePageSize, importIdle: importIdlePageSize }));
 
-    await reloadNav('#/dictation/e2e-media-long', 1800);
+    await reloadNav('#/dictation/e2e-media-long', 0);
+    const fakeMediaSamples = [];
+    for (const delayMs of [500, 1500, 4000]) {
+      await sleep(delayMs);
+      fakeMediaSamples.push(await query(`
+        const zone = document.querySelector('.video-zone');
+        const note = document.querySelector('.video-note');
+        const mediaError = document.querySelector('.media-error');
+        const video = document.querySelector('.video-zone video');
+        return {
+          media: zone?.dataset.media ?? null,
+          note: {
+            text: note?.textContent ?? '',
+            hidden: note?.hidden ?? null,
+            display: note ? getComputedStyle(note).display : null,
+          },
+          mediaError: {
+            text: mediaError?.textContent ?? '',
+            hidden: mediaError?.hidden ?? null,
+            display: mediaError ? getComputedStyle(mediaError).display : null,
+          },
+          video: {
+            errorCode: video?.error ? video.error.code : null,
+            currentSrc: video?.currentSrc?.slice(0, 40) ?? '',
+            readyState: video?.readyState ?? null,
+            networkState: video?.networkState ?? null,
+          },
+        };
+      `));
+    }
+    console.log(`fakeVideo diagnostics ${width}×${height}: ${JSON.stringify(fakeMediaSamples)}`);
+    const fakeMediaState = fakeMediaSamples.at(-1);
+    T(`A07-${width}×${height} fakeVideo 视频区收起且无错误行`,
+      fakeMediaState?.media === 'none'
+        && fakeMediaState.note.hidden === false
+        && fakeMediaState.note.display === 'block'
+        && fakeMediaState.mediaError.hidden === true
+        && fakeMediaState.mediaError.display === 'none',
+      JSON.stringify(fakeMediaState));
     const dictPageSize = await query(`
       return {
         sw: document.documentElement.scrollWidth, sh: document.documentElement.scrollHeight,
@@ -933,6 +1031,15 @@ try {
 
   await reloadNav('#/dictation/e2e-media-active/e2e-media-active:3', 1800);
   await focusInput();
+  for (let i = 0; i < 12; i++) {
+    if (await query(`return document.querySelector('.media-error')?.hidden === false`)) {
+      await query(`document.querySelector('[data-act="dismiss-media-error"]')?.click()`);
+      await sleep(250);
+      await focusInput();
+      break;
+    }
+    await sleep(120);
+  }
   const stageRect = await rect('.video-stage');
   if (stageRect) {
     const cx = Math.round(stageRect.left + stageRect.width / 2);
@@ -960,6 +1067,112 @@ try {
   T('C1-9 点视频画面不夺焦，随后输入仍进缓冲',
     afterStageClick?.stillInput === true && afterStageType?.value === 'x' && afterStageType?.typing === 'x',
     JSON.stringify({ afterStageClick, afterStageType }));
+
+  section('C1 整句键盘');
+  await reloadNav('#/dictation/e2e-media-long/e2e-media-long:0', 1800);
+  await focusInput();
+  await typeText('The');
+  await sleep(180);
+  await ENTER();
+  await sleep(350);
+  const beforeSpaceNext = await query(`
+    return {
+      state: document.querySelector('main.dict-page')?.dataset.state,
+      segNo: document.querySelector('[data-ref="seg-no"]')?.textContent,
+      bannerHidden: document.querySelector('[data-ref="result-banner"]')?.hidden,
+    };
+  `);
+  await SPACE();
+  await sleep(900);
+  const afterSpaceNext = await query(`
+    return {
+      state: document.querySelector('main.dict-page')?.dataset.state,
+      segNo: document.querySelector('[data-ref="seg-no"]')?.textContent,
+      bannerHidden: document.querySelector('[data-ref="result-banner"]')?.hidden,
+    };
+  `);
+  T('C1-10 检查态空格 = 下一句',
+    beforeSpaceNext?.state === 'checking' && afterSpaceNext?.segNo === '2' && afterSpaceNext?.bannerHidden === true,
+    JSON.stringify({ before: beforeSpaceNext, after: afterSpaceNext }));
+
+  await reloadNav('#/dictation/e2e-media-long/e2e-media-long:1', 1800);
+  if (await query(`return document.querySelector('.media-error')?.hidden === false`)) {
+    await query(`document.querySelector('[data-act="dismiss-media-error"]')?.click()`);
+    await sleep(250);
+  }
+  await focusInput();
+  await typeText('Time');
+  await sleep(180);
+  await SPACE();
+  await sleep(300);
+  await TAB();
+  await sleep(120);
+  const filledSlotFocus = await query(`
+    return {
+      slot: document.activeElement?.dataset?.slot ?? null,
+      cls: document.activeElement?.className ?? document.activeElement?.tagName,
+    };
+  `);
+  T('C1-11a Time + 空格后 Tab 聚焦已填槽',
+    filledSlotFocus?.slot === '0' && /slot--filled/.test(filledSlotFocus.cls ?? ''),
+    JSON.stringify(filledSlotFocus));
+  await ENTER();
+  await sleep(300);
+  const filledSlotRewrite = await query(`
+    return {
+      cur: document.querySelector('.slot-cur')?.dataset.cur,
+      value: document.querySelector('.slot-input-field')?.value,
+      focused: document.activeElement?.className === 'slot-input-field',
+    };
+  `);
+  T('C1-11b 已填槽 Enter 回改：cur=0 / value=time / 焦点回输入框',
+    filledSlotRewrite?.cur === '0' && filledSlotRewrite.value === 'time' && filledSlotRewrite.focused === true,
+    JSON.stringify(filledSlotRewrite));
+  await reloadNav('#/dictation/e2e-media-long/e2e-media-long:1', 1800);
+  if (await query(`return document.querySelector('.media-error')?.hidden === false`)) {
+    await query(`document.querySelector('[data-act="dismiss-media-error"]')?.click()`);
+    await sleep(250);
+  }
+  await focusInput();
+  await typeText('Time');
+  await sleep(180);
+  await SPACE();
+  await sleep(300);
+  await SPACE();
+  await sleep(300);
+  await TAB();
+  await sleep(120);
+  const firstTabFocus = await query(`
+    return {
+      slot: document.activeElement?.dataset?.slot ?? null,
+      cls: document.activeElement?.className ?? document.activeElement?.tagName,
+    };
+  `);
+  T('C1-11c 空槽跳过后 Tab① 按视觉顺序落在已填槽',
+    firstTabFocus?.slot === '0' && /slot--filled/.test(firstTabFocus.cls ?? ''),
+    JSON.stringify(firstTabFocus));
+  await TAB();
+  await sleep(120);
+  const skipSlotFocus = await query(`
+    return {
+      slot: document.activeElement?.dataset?.slot ?? null,
+      cls: document.activeElement?.className ?? document.activeElement?.tagName,
+    };
+  `);
+  T('C1-11d Tab② 聚焦跳过槽', skipSlotFocus?.slot === '1' && /slot--skip/.test(skipSlotFocus.cls ?? ''),
+    JSON.stringify(skipSlotFocus));
+  await ENTER();
+  await sleep(300);
+  const skipSlotRewrite = await query(`
+    return {
+      cur: document.querySelector('.slot-cur')?.dataset.cur,
+      value: document.querySelector('.slot-input-field')?.value,
+      focused: document.activeElement?.className === 'slot-input-field',
+    };
+  `);
+  T('C1-11e 跳过槽 Enter 回改：cur=1 / 焦点回输入框',
+    skipSlotRewrite?.cur === '1' && skipSlotRewrite.value === '' && skipSlotRewrite.focused === true,
+    JSON.stringify(skipSlotRewrite));
 
   section('D 内联判定');
   await reloadNav('#/dictation/e2e-media-active/e2e-media-active:3', 1800);
@@ -1021,7 +1234,7 @@ try {
     const banner = document.querySelector('[data-ref="result-banner"]');
     return { hidden: banner?.hidden, cls: banner?.className, text: banner?.textContent?.replace(/\\s+/g, ' ').trim(), undo: document.querySelector('[data-act="undo-judge"]')?.hidden };
   `);
-  T('D7 通过横幅带对/错/漏计数', passBanner?.hidden === false && /通过/.test(passBanner.text) && /对 2/.test(passBanner.text) && /错 0/.test(passBanner.text) && /漏 0/.test(passBanner.text), JSON.stringify(passBanner));
+  T('D7 听对横幅带对/错/漏计数', passBanner?.hidden === false && /听对/.test(passBanner.text) && /对 2/.test(passBanner.text) && /错 0/.test(passBanner.text) && /漏 0/.test(passBanner.text), JSON.stringify(passBanner));
   const attemptsSeg4Before = (await readRows('attempts')).filter(r => r.segmentId === 'e2e-media-active:4').length;
   T('D8 通过判分仍未落库', attemptsSeg4Before === 0, `attempts=${attemptsSeg4Before}`);
   await query(`document.querySelector('[data-act="undo-judge"]')?.click()`);
@@ -1056,37 +1269,54 @@ try {
   const seg4 = (await readRows('segments')).find(r => r.id === 'e2e-media-active:4');
   T('D10 最后一句下一句后落库并转复盘', finalHash === '#/review/e2e-media-active' && seg4Rows.length === 1 && seg4?.outcome === 'first-pass', JSON.stringify({ hash: finalHash, rows: seg4Rows.length, outcome: seg4?.outcome }));
 
-  section('C1 整句键盘');
-  await reloadNav('#/dictation/e2e-media-long/e2e-media-long:0', 1800);
-  await focusInput();
-  await typeText('The');
-  await sleep(180);
-  await ENTER();
-  await sleep(350);
-  const beforeSpaceNext = await query(`
-    return {
-      state: document.querySelector('main.dict-page')?.dataset.state,
-      segNo: document.querySelector('[data-ref="seg-no"]')?.textContent,
-      bannerHidden: document.querySelector('[data-ref="result-banner"]')?.hidden,
-    };
-  `);
-  await SPACE();
-  await sleep(900);
-  const afterSpaceNext = await query(`
-    return {
-      state: document.querySelector('main.dict-page')?.dataset.state,
-      segNo: document.querySelector('[data-ref="seg-no"]')?.textContent,
-      bannerHidden: document.querySelector('[data-ref="result-banner"]')?.hidden,
-    };
-  `);
-  T('C1-10 检查态空格 = 下一句',
-    beforeSpaceNext?.state === 'checking' && afterSpaceNext?.segNo === '2' && afterSpaceNext?.bannerHidden === true,
-    JSON.stringify({ before: beforeSpaceNext, after: afterSpaceNext }));
-
   // ---------- I′ 遮挡区两入口 ----------
   section('I′ 遮挡区');
   await reloadNav('#/dictation/e2e-media-active/e2e-media-active:0', 1800);
-  await query(`document.querySelector('[data-control="mask"]')?.click()`);
+  const dictationVideoZone = await waitFor(
+    () => query(`
+      const zone = document.querySelector('.video-zone');
+      return {
+        mounted: !!zone,
+        media: zone?.dataset.media ?? null,
+        hasControls: !!document.querySelector('.player-controls'),
+        hasMask: !!document.querySelector('.player-controls [data-control="mask"]'),
+        errorText: document.querySelector('.media-error')?.textContent?.replace(/\\s+/g, ' ').trim() ?? '',
+        videoWidth: document.querySelector('.video-zone video')?.videoWidth ?? 0,
+      };
+    `),
+    value => value?.mounted === true && value.videoWidth > 0, 5000,
+  );
+  T('I′-6a 听写页视频区控制条含遮挡入口', dictationVideoZone?.hasMask === true, JSON.stringify(dictationVideoZone));
+  const dictationReplay = await query(`
+    const btn = document.querySelector('.player-controls [data-control="replay"]');
+    const r = btn?.getBoundingClientRect();
+    return { exists: !!btn, left: Math.round(r?.left + r.width / 2), top: Math.round(r?.top + r.height / 2) };
+  `);
+  if (dictationReplay?.exists) {
+    await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: dictationReplay.left, y: dictationReplay.top, button: 'left', clickCount: 1 });
+    await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: dictationReplay.left, y: dictationReplay.top, button: 'left', clickCount: 1 });
+    await sleep(200);
+  }
+  const dictationToggle = await query(`
+    const btn = document.querySelector('.player-controls [data-control="toggle"]');
+    const r = btn?.getBoundingClientRect();
+    return { exists: !!btn, left: Math.round(r?.left + r.width / 2), top: Math.round(r?.top + r.height / 2) };
+  `);
+  for (let i = 0; i < 5; i++) {
+    const playing = await query(`return document.querySelector('.video-zone video')?.paused === false`);
+    if (playing) break;
+    if (dictationToggle?.exists) {
+      await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: dictationToggle.left, y: dictationToggle.top, button: 'left', clickCount: 1 });
+      await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: dictationToggle.left, y: dictationToggle.top, button: 'left', clickCount: 1 });
+    }
+    await sleep(250);
+  }
+  const dictationBeforePlayback = await queryAsync(`
+    const video = document.querySelector('.video-zone video');
+    return { paused: video?.paused ?? null, currentSrc: video?.currentSrc ?? '', currentTime: video?.currentTime ?? 0 };
+  `);
+  const i6Segment = (await readRows('segments')).find(r => r.id === 'e2e-media-active:0');
+  await query(`document.querySelector('.player-controls [data-control="mask"]')?.click()`);
   await sleep(600);
   const dictationMask = await queryAsync(`
     const btn = document.querySelector('[data-control="mask"]');
@@ -1095,10 +1325,89 @@ try {
     const dialog = document.querySelector('.mask-dialog[role="dialog"]');
     return { btn: !!btn, dialog: !!dialog, bodyHas: !!document.body.querySelector('.mask-dialog'), role: dialog?.getAttribute('role') };
   `);
-  T('I′-1 听写控制条打开同一遮挡弹窗', dictationMask?.dialog === true, JSON.stringify(dictationMask));
+  T('I′-6b 听写控制条打开遮挡弹窗', dictationMask?.dialog === true, JSON.stringify(dictationMask));
+  const maskPlaybackExists = await query(`return !!document.querySelector('.mask-dialog .mask-playback')`);
+  T('I′-6c 遮挡弹窗有播放行', maskPlaybackExists === true, String(maskPlaybackExists));
+  const maskPlaybackControls = await query(`
+    const video = document.querySelector('.mask-dialog video');
+    const range = document.querySelector('.mask-dialog [data-mp="seek"]');
+    const toggle = document.querySelector('.mask-dialog [data-mp="toggle"]');
+    const r = toggle?.getBoundingClientRect();
+    if (range && !range.disabled) {
+      range.value = '200';
+      range.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    return {
+      seekDisabled: range?.disabled ?? null,
+      toggle: { exists: !!toggle, left: Math.round(r?.left + r.width / 2), top: Math.round(r?.top + r.height / 2) },
+      video: { paused: video?.paused ?? null, currentTime: video?.currentTime ?? 0 },
+    };
+  `);
+  await sleep(180);
+  const maskPlaybackStart = await query(`
+    const video = document.querySelector('.mask-dialog video');
+    return { paused: video?.paused ?? null, currentTime: video?.currentTime ?? 0 };
+  `);
+  if (maskPlaybackControls?.toggle.exists) {
+    await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: maskPlaybackControls.toggle.left, y: maskPlaybackControls.toggle.top, button: 'left', clickCount: 1 });
+    await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: maskPlaybackControls.toggle.left, y: maskPlaybackControls.toggle.top, button: 'left', clickCount: 1 });
+  }
+  let maskPlaying = null;
+  for (let i = 0; i < 20; i++) {
+    await sleep(40);
+    maskPlaying = await query(`
+      const video = document.querySelector('.mask-dialog video');
+      return { paused: video?.paused ?? null, currentTime: video?.currentTime ?? 0 };
+    `);
+    if (maskPlaying?.paused === false && maskPlaying.currentTime >= 0.35 && maskPlaying.currentTime <= 0.55) break;
+  }
+  const maskPlayingLater = maskPlaying;
+  T('I′-6d 弹窗播放且 currentTime 前进',
+    maskPlaying?.paused === false && maskPlayingLater?.paused === false
+      && maskPlayingLater.currentTime > maskPlaybackStart.currentTime,
+    JSON.stringify({ seek: maskPlaybackControls, start: maskPlaybackStart, playing: maskPlayingLater }));
+  if (maskPlaybackControls?.toggle.exists) {
+    await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: maskPlaybackControls.toggle.left, y: maskPlaybackControls.toggle.top, button: 'left', clickCount: 1 });
+    await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: maskPlaybackControls.toggle.left, y: maskPlaybackControls.toggle.top, button: 'left', clickCount: 1 });
+  }
+  await sleep(250);
+  const maskPaused = await query(`return document.querySelector('.mask-dialog video')?.paused`);
+  T('I′-6e 弹窗再点 toggle 暂停', maskPaused === true, String(maskPaused));
   await shot('I-prime-mask-dictation');
-  await query(`document.querySelector('[data-mask="cancel"]')?.click()`);
-  await sleep(500);
+  const maskCancel = await query(`
+    const btn = document.querySelector('.mask-dialog [data-mask="cancel"]');
+    const r = btn?.getBoundingClientRect();
+    return { exists: !!btn, left: Math.round(r?.left + r.width / 2), top: Math.round(r?.top + r.height / 2) };
+  `);
+  const i6ClosedAt = Date.now();
+  if (maskCancel?.exists) {
+    await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: maskCancel.left, y: maskCancel.top, button: 'left', clickCount: 1 });
+    await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: maskCancel.left, y: maskCancel.top, button: 'left', clickCount: 1 });
+  }
+  const dictationAfterPlayback = await query(`
+    const video = document.querySelector('.video-zone video');
+    const mediaError = document.querySelector('.media-error');
+    return {
+      paused: video?.paused ?? null,
+      currentTime: video?.currentTime ?? 0,
+      mediaErrorText: mediaError?.textContent ?? '',
+    };
+  `);
+  const i6ClosedAfterMs = Date.now() - i6ClosedAt;
+  const i6Diagnostics = {
+    before: dictationBeforePlayback,
+    playbackStart: maskPlaybackStart,
+    playingBeforePause: maskPlayingLater,
+    pausedInDialog: maskPaused,
+    closed: { ...dictationAfterPlayback, closedAfterMs: i6ClosedAfterMs },
+    segment: { id: i6Segment?.id, startMs: i6Segment?.startMs, endMs: i6Segment?.endMs },
+  };
+  console.log(`I′-6f diagnostics: ${JSON.stringify(i6Diagnostics)}`);
+  T('I′-6f 取消后听写页播放状态恢复',
+    dictationAfterPlayback?.paused === false
+      && (await query(`return document.querySelector('.video-zone video')?.currentSrc`)) === dictationBeforePlayback.currentSrc
+      && dictationAfterPlayback.currentTime >= dictationBeforePlayback.currentTime,
+    JSON.stringify(i6Diagnostics));
   await nav('#/home', 1200);
   const cardMask = await queryAsync(`
     const btn = document.querySelector('article.course[data-media-id="e2e-media-active"] [data-act="mask"]');
@@ -1114,6 +1423,21 @@ try {
     return { ready: !!editor, saveDisabled: save?.disabled, vw: video?.videoWidth ?? 0 };
   `);
   T('I′-2 素材卡入口打开同一弹窗且编辑器就绪', cardMask?.dialog === true && editorReady?.ready === true && editorReady.saveDisabled === false && editorReady.vw > 0, JSON.stringify({ cardMask, editorReady }));
+  const maskSeekState = await query(`
+    const video = document.querySelector('.mask-dialog video');
+    const seek = document.querySelector('.mask-dialog [data-mp="seek"]');
+    return {
+      duration: video?.duration ?? null,
+      currentTime: video?.currentTime ?? 0,
+      seekDisabled: seek?.disabled ?? null,
+    };
+  `);
+  const finiteDuration = Number.isFinite(maskSeekState?.duration) && maskSeekState.duration > 0;
+  T('I′-7 课程卡入口定位素材中点或禁用拖动',
+    finiteDuration
+      ? Math.abs(maskSeekState.currentTime - maskSeekState.duration / 2) <= 0.1
+      : maskSeekState.seekDisabled === true,
+    JSON.stringify(maskSeekState));
   if (editorReady?.ready && editorReady.saveDisabled === false) {
     const stageRect = await rect('.mask-dialog .mask-editor');
     const cx = Math.round(stageRect.left + stageRect.width / 2);
@@ -1133,67 +1457,170 @@ try {
     T('I′-5 清除后不再遮挡', ((await readRows('media')).find(r => r.id === 'e2e-media-active')?.maskRect ?? null) === null && await query(`return document.querySelector('.mask-region')?.style?.display`) === 'none');
   }
 
+  if (process.env.E2E_STOP_GROUP === currentGroup) {
+    const partialPassed = results.filter(r => r.ok).length;
+    const partialFailed = results.filter(r => !r.ok);
+    const partialGroups = [...groupCounts.entries()].map(([group, count]) => `${group}:${count}`).join(' ');
+    console.log(`\nE2E partial stop after ${currentGroup}`);
+    console.log(`Ran ${results.length} cases · ${partialPassed} passed · ${partialFailed.length} failed · groups ${partialGroups} · ${((Date.now() - startedAtMs) / 1000).toFixed(1)}s`);
+    if (partialFailed.length) {
+      console.log('\nPartial failed cases:');
+      partialFailed.forEach(r => console.log(`❌ [${r.group}] ${r.name}\n   detail: ${r.detail}`));
+    }
+    throw new Error('E2E_STOP_GROUP');
+  }
+
   // ---------- E 复盘 ----------
   section('E 复盘');
   await reloadNav('#/review/e2e-media-active', 1800);
   const review0 = await query(`
     return {
-      first: document.querySelector('.t-first')?.style?.width,
-      rewritten: document.querySelector('.t-rewritten')?.style?.width,
+      pass: document.querySelector('.t-pass')?.style?.width,
       failed: document.querySelector('.t-failed')?.style?.width,
       tiers: [...document.querySelectorAll('.tier')].map(x => x.textContent.replace(/\\s+/g, ' ').trim()),
+      detail: document.querySelector('.distribution-detail')?.textContent?.replace(/\\s+/g, ' ').trim(),
+      title: document.querySelector('.score-head h2')?.textContent,
       wordRows: [...document.querySelectorAll('.word-row')].map(a => ({ word: a.querySelector('.word')?.textContent, href: a.getAttribute('href'), segId: a.dataset.segId })),
       retryRows: [...document.querySelectorAll('.retry-row')].map(r => ({ segId: r.querySelector('input')?.dataset.segId, checked: r.querySelector('input')?.checked })),
-      selected: document.querySelector('[data-ref="retry-selected"]')?.textContent?.replace(/\\s+/g, ' ').trim(),
+      selected: document.querySelector('[data-ref="dictate-selected"]')?.textContent?.replace(/\\s+/g, ' ').trim(),
+      dictateDisabled: document.querySelector('[data-ref="dictate-selected"]')?.disabled ?? null,
     };
   `);
-  T('E1 三档堆叠条占比正确', review0?.first === '40%' && review0?.rewritten === '20%' && review0?.failed === '40%', JSON.stringify(review0));
-  T('E2 三档计数 2/1/2', /一次过.*2/.test(review0?.tiers?.join(' ') ?? '') && /重写后过.*1/.test(review0?.tiers?.join(' ') ?? '') && /未通过.*2/.test(review0?.tiers?.join(' ') ?? ''), JSON.stringify(review0?.tiers));
-  const brownRow = review0?.wordRows?.find(r => r.word === 'brown');
-  T('E3 错词整行跳回出处句', brownRow?.href === '#/dictation/e2e-media-active/e2e-media-active%3A1' && brownRow.segId === 'e2e-media-active:1', JSON.stringify(brownRow));
-  T('E4 重练列表含三个候选且默认全选', review0?.retryRows?.length === 3 && review0.retryRows.every(r => r.checked) && review0.selected === '重练选中（3）', JSON.stringify(review0?.retryRows));
+  T('E1 两态堆叠条占比正确', review0?.pass === '60%' && review0?.failed === '40%', JSON.stringify(review0));
+  T('E2 两态计数与次级听对来源', review0?.title === '课程复盘'
+    && /听对.*3/.test(review0?.tiers?.join(' ') ?? '')
+    && /没听对.*2/.test(review0?.tiers?.join(' ') ?? '')
+    && review0?.detail === '直接听对 2 · 改后听对 1', JSON.stringify(review0));
+  const quickRow = review0?.wordRows?.find(r => r.word === 'quick');
+  T('E3 错词整行跳回出处句', quickRow?.href === '#/dictation/e2e-media-active/e2e-media-active%3A3' && quickRow.segId === 'e2e-media-active:3', JSON.stringify(quickRow));
+  T('E4 听写选中候选只含 failed 且默认全选',
+    review0?.retryRows?.length === 2
+      && review0.retryRows.map(r => r.segId).join(',') === 'e2e-media-active:2,e2e-media-active:3'
+      && review0.retryRows.every(r => r.checked)
+      && review0.selected === '听写选中（2）', JSON.stringify(review0?.retryRows));
   await shot('E-review');
-  await query(`document.querySelector('.retry-row input[data-seg-id="e2e-media-active:1"]').checked = false`);
-  await query(`document.querySelector('.retry-row input[data-seg-id="e2e-media-active:1"]').dispatchEvent(new Event('change', { bubbles: true }))`);
-  await query(`document.querySelector('.retry-row input[data-seg-id="e2e-media-active:3"]').checked = false`);
-  await query(`document.querySelector('.retry-row input[data-seg-id="e2e-media-active:3"]').dispatchEvent(new Event('change', { bubbles: true }))`);
-  await query(`
-    const input = document.querySelector('.retry-row input[data-seg-id="e2e-media-active:4"]');
-    if (input) { input.checked = false; input.dispatchEvent(new Event('change', { bubbles: true })); }
+  const attemptsBeforeSelect = (await readRows('attempts')).length;
+  const dictateClicked = await query(`
+    const button = document.querySelector('[data-act="dictate-selected"]');
+    button?.scrollIntoView({ block: 'center', inline: 'nearest' });
+    const r = button?.getBoundingClientRect();
+    return { exists: !!button, disabled: button?.disabled ?? null, text: button?.textContent.replace(/\\s+/g, ' ').trim() ?? null, left: Math.round(r?.left + r.width / 2), top: Math.round(r?.top + r.height / 2) };
   `);
-  await sleep(250);
-  const selectedOnly = await query(`return document.querySelector('[data-ref="retry-selected"]')?.textContent?.replace(/\\s+/g, ' ').trim()`);
-  T('E5 勾选列表可只保留选中句', selectedOnly === '重练选中（1）', selectedOnly);
-  await query(`document.querySelector('[data-ref="retry-selected"]')?.click()`);
+  if (dictateClicked?.exists) {
+    await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: dictateClicked.left, y: dictateClicked.top, button: 'left', clickCount: 1 });
+    await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: dictateClicked.left, y: dictateClicked.top, button: 'left', clickCount: 1 });
+  }
   await sleep(1100);
-  const seg1AfterRetry = (await readRows('segments')).find(r => r.id === 'e2e-media-active:1');
-  const seg2AfterRetry = (await readRows('segments')).find(r => r.id === 'e2e-media-active:2');
-  const attemptsSeg1 = (await readRows('attempts')).filter(r => r.segmentId === 'e2e-media-active:1');
-  const attemptsSeg2 = (await readRows('attempts')).filter(r => r.segmentId === 'e2e-media-active:2');
-  T('E6 重练只重置选中句', seg1AfterRetry?.outcome === 'rewritten-pass' && attemptsSeg1.length === 2 && seg2AfterRetry?.outcome === null && attemptsSeg2.length === 0,
-    JSON.stringify({ seg1: seg1AfterRetry?.outcome, seg1Attempts: attemptsSeg1.length, seg2: seg2AfterRetry?.outcome, seg2Attempts: attemptsSeg2.length }));
-  const continueChip = await query(`
-    const a = document.querySelector('#bar-slot a[href^="#/dictation/"]');
-    return { href: a?.getAttribute('href'), text: a?.textContent?.replace(/\\s+/g, ' ').trim() };
+  const selectHash = decodeURIComponent(await evl('location.hash'));
+  const attemptsAfterSelect = (await readRows('attempts')).length;
+  T('E5 听写选中跳转带 ids 且不写库',
+    selectHash.includes('#/dictation/e2e-media-active?ids=') && selectHash.includes('e2e-media-active:2')
+      && selectHash.includes('e2e-media-active:3') && attemptsAfterSelect === attemptsBeforeSelect,
+    JSON.stringify({ clicked: dictateClicked, hash: selectHash, attempts: [attemptsBeforeSelect, attemptsAfterSelect] }));
+  await nav('#/home', 1200);
+
+  // ---------- J 听写范围与游标 ----------
+  section('J 范围与游标');
+  await reloadNav('#/dictation/e2e-media-scope?scope=failed', 1800);
+  await focusInput();
+  await typeText('Deep bleu oceans cover earth');
+  await sleep(200);
+  await ENTER();
+  await sleep(350);
+  const j1First = await query(`
+    return {
+      segNo: document.querySelector('[data-ref="seg-no"]')?.textContent,
+      chip: document.querySelector('[data-ref="scope-chip"]')?.textContent,
+    };
   `);
-  T('E7 继续听写 · 剩 1 句', continueChip?.href === '#/dictation/e2e-media-active' && /继续听写 · 剩 1 句/.test(continueChip.text), JSON.stringify(continueChip));
-  T('E8 危险区清除按钮存在', await query(`return !!document.querySelector('[data-danger="clear-scores"]')`) === true);
-  const countsBeforeClear = await dbCounts();
-  await query(`document.querySelector('[data-danger="clear-scores"]')?.click()`);
-  await sleep(250);
-  const armed = await query(`
-    const b = document.querySelector('[data-danger="clear-scores"]');
-    return { armed: b?.classList.contains('armed') ?? false, text: b?.textContent ?? '' };
+  T('J1a failed 范围第一句 chip 1/2', j1First?.segNo === '1' && j1First.chip === '只听写没听对的 · 1/2', JSON.stringify(j1First));
+  await ENTER();
+  await sleep(900);
+  await focusInput();
+  await typeText('Student voyces echo loudly');
+  await sleep(200);
+  await ENTER();
+  await sleep(350);
+  const j1Second = await query(`
+    return {
+      segNo: document.querySelector('[data-ref="seg-no"]')?.textContent,
+      chip: document.querySelector('[data-ref="scope-chip"]')?.textContent,
+    };
   `);
-  const countsAfterFirst = await dbCounts();
-  T('E9 清成绩首次点击只变红不执行', armed.armed === true && /确认清除/.test(armed.text) && JSON.stringify(countsAfterFirst) === JSON.stringify(countsBeforeClear), JSON.stringify({ armed, before: countsBeforeClear, after: countsAfterFirst }));
-  await query(`document.querySelector('[data-danger="clear-scores"]')?.click()`);
+  T('J1b failed 范围第二句 chip 2/2', j1Second?.segNo === '2' && j1Second.chip === '只听写没听对的 · 2/2', JSON.stringify(j1Second));
+  await ENTER();
   await sleep(1200);
-  const allSegments = await readRows('segments');
-  const activeSegments = allSegments.filter(r => r.setId === 'e2e-media-active');
-  const activeAttempts = (await readRows('attempts')).filter(r => r.segmentId.startsWith('e2e-media-active:'));
-  T('E10 二次点击清除全部成绩', activeSegments.length === 5 && activeSegments.every(r => r.outcome === null) && activeAttempts.length === 0, JSON.stringify({ outcomes: activeSegments.map(r => r.outcome), attempts: activeAttempts.length }));
-  await shot('E-review-after-clear');
+  T('J1c failed 范围走完转复盘', await evl('location.hash') === '#/review/e2e-media-scope', await evl('location.hash'));
+
+  await reloadNav('#/dictation/e2e-media-scope?scope=all', 1800);
+  await focusInput();
+  await typeText('Deep bleu oceans cover earth.');
+  await sleep(200);
+  await ENTER();
+  await sleep(350);
+  await ENTER();
+  await sleep(900);
+  await focusInput();
+  await typeText('Student voyces echo loudly.');
+  await sleep(200);
+  await ENTER();
+  await sleep(350);
+  await ENTER();
+  await sleep(900);
+  const j2Third = await query(`
+    return {
+      segNo: document.querySelector('[data-ref="seg-no"]')?.textContent,
+      chip: document.querySelector('[data-ref="scope-chip"]')?.textContent,
+    };
+  `);
+  T('J2a all 范围推进到第 3 句', j2Third?.segNo === '3' && j2Third.chip === '重新听写 · 3/5', JSON.stringify(j2Third));
+  await nav('#/home', 1200);
+  const j2Resume = await query(`
+    const a = document.querySelector('.resume a');
+    return { href: a?.getAttribute('href'), text: a?.textContent.replace(/\\s+/g, ' ').trim() };
+  `);
+  T('J2b 续读带带 all 范围游标', j2Resume?.href === '#/dictation/e2e-media-scope?scope=all' && /继续 · 第 3 句/.test(j2Resume.text), JSON.stringify(j2Resume));
+  await query(`document.querySelector('.resume a')?.click()`);
+  await sleep(1200);
+  const j2Resumed = await query(`
+    return {
+      hash: decodeURIComponent(location.hash),
+      segNo: document.querySelector('[data-ref="seg-no"]')?.textContent,
+      chip: document.querySelector('[data-ref="scope-chip"]')?.textContent,
+    };
+  `);
+  T('J2c all 范围续到第 3 句', j2Resumed?.hash.includes('?scope=all') && j2Resumed.segNo === '3' && j2Resumed.chip === '重新听写 · 3/5', JSON.stringify(j2Resumed));
+
+  await reloadNav('#/dictation/e2e-media-scope/e2e-media-scope:3', 1800);
+  const j3Deep = await query(`return document.querySelector('[data-ref="seg-no"]')?.textContent`);
+  T('J3a 第 4 句深链优先', j3Deep === '4', j3Deep);
+  await sleep(350);
+  await nav('#/home', 900);
+  await nav('#/dictation/e2e-media-scope', 1200);
+  const j3Resumed = await query(`return document.querySelector('[data-ref="seg-no"]')?.textContent`);
+  T('J3b 不带 segId 从游标第 4 句续听', j3Resumed === '4', j3Resumed);
+
+  await reloadNav('#/review/e2e-media-scope', 1800);
+  const j4Rows = await query(`
+    return [...document.querySelectorAll('.retry-row input')].map(r => r.dataset.segId);
+  `);
+  const j4AttemptsBefore = (await readRows('attempts')).length;
+  await query(`document.querySelector('[data-ref="dictate-selected"]')?.click()`);
+  await sleep(1100);
+  const j4State = await query(`
+    return {
+      hash: decodeURIComponent(location.hash),
+      segNo: document.querySelector('[data-ref="seg-no"]')?.textContent,
+      chip: document.querySelector('[data-ref="scope-chip"]')?.textContent,
+    };
+  `);
+  const j4AttemptsAfter = (await readRows('attempts')).length;
+  T('J4 听写选中候选按句序进入且 IDB 不变',
+    j4Rows?.join(',') === 'e2e-media-scope:0,e2e-media-scope:1'
+      && j4State.hash.includes('?ids=e2e-media-scope:0,e2e-media-scope:1')
+      && j4State.segNo === '1' && j4State.chip === '听写选中 · 1/2'
+      && j4AttemptsAfter === j4AttemptsBefore,
+    JSON.stringify({ rows: j4Rows, state: j4State, attempts: [j4AttemptsBefore, j4AttemptsAfter] }));
 
   // ---------- G 设置 ----------
   section('G 设置');
@@ -1280,7 +1707,7 @@ try {
       mergeDisabled: !!r.querySelector('button[aria-label="第一句不能并句"]:disabled'),
     }));
   `);
-  const fPill = await query(`return document.querySelector('.check-pill')?.textContent?.replace(/\\s+/g, ' ').trim()`);
+  const fPill = await query(`return document.querySelector('.check-pill')?.textContent?.replace(/\s+/g, ' ').trim()`);
   T('F1 行数/seg-id/默认当前行/已核 1 / N',
     fRows?.length === 3 && fRows.every(r => r.id) && fRows[0]?.current === true && fPill === '已核 1 / 3',
     JSON.stringify({ rows: fRows, pill: fPill }));
@@ -1316,34 +1743,42 @@ try {
     };
   `);
   T('F4 视频停靠且无浮窗', fDock?.dock === true && fDock?.zone === true && fDock?.floating === false, JSON.stringify(fDock));
+
   await query(`document.querySelector('.paper-row[data-seg-id="e2e-media-pending:0"] [data-act="edit"]')?.click()`);
-  await sleep(300);
+  await sleep(350);
   await query(`
     const ta = document.querySelector('textarea[data-ref="text-in"]');
-    ta.value = 'Edited by E2E.';
+    ta.value = 'Saved by F5.';
     ta.dispatchEvent(new Event('input', { bubbles: true }));
-    ta.dispatchEvent(new Event('change', { bubbles: true }));
   `);
   await sleep(420);
-  const fEdited = await query(`
+  const fEditDraft = await query(`
     return {
       row: [...document.querySelectorAll('.paper-row')].find(r => r.dataset.segId === 'e2e-media-pending:0')?.querySelector('.tx')?.textContent,
       toast: !!document.querySelector('.undo-toast'),
+      panel: !!document.querySelector('.edit-panel'),
     };
   `);
-  await query(`document.querySelector('.undo-toast .undo-toast-btn')?.click()`);
-  await sleep(420);
-  const fRestored = await query(`
+  const fDraftIdb = (await readRows('segments')).find(r => r.id === 'e2e-media-pending:0')?.text;
+  await query(`document.querySelector('.edit-panel [data-act="save"]')?.click()`);
+  await sleep(700);
+  const fSaved = await query(`
     return {
       row: [...document.querySelectorAll('.paper-row')].find(r => r.dataset.segId === 'e2e-media-pending:0')?.querySelector('.tx')?.textContent,
-      idb: null,
+      panel: !!document.querySelector('.edit-panel'),
+      toast: !!document.querySelector('.undo-toast'),
     };
   `);
-  const fRestoredIdb = (await readRows('segments')).find(r => r.id === 'e2e-media-pending:0')?.text;
-  T('F5 文本自动保存 + toast 撤销回库',
-    fEdited?.row?.includes('Edited by E2E.') === true && fEdited?.toast === true
-      && fRestored?.row?.includes('Open the door.') === true && fRestoredIdb === 'Open the door.',
-    JSON.stringify({ edited: fEdited, restored: { ...fRestored, idb: fRestoredIdb } }));
+  const fSavedIdb = (await readRows('segments')).find(r => r.id === 'e2e-media-pending:0')?.text;
+  T('F5 文本只在保存后落库，全程无撤销条',
+    fEditDraft?.row?.includes('Open the door.') === true && fEditDraft?.panel === true && fEditDraft.toast === false
+      && fDraftIdb === 'Open the door.'
+      && fSaved?.row?.includes('Saved by F5.') === true && fSaved.panel === false && fSaved.toast === false
+      && fSavedIdb === 'Saved by F5.',
+    JSON.stringify({ draft: { dom: fEditDraft, idb: fDraftIdb }, saved: { dom: fSaved, idb: fSavedIdb } }));
+
+  await query(`document.querySelector('.paper-row[data-seg-id="e2e-media-pending:0"] [data-act="edit"]')?.click()`);
+  await sleep(350);
   await query(`
     const ta = document.querySelector('textarea[data-ref="text-in"]');
     ta.focus();
@@ -1351,37 +1786,34 @@ try {
     ta.dispatchEvent(new Event('input', { bubbles: true }));
   `);
   await ENTER();
-  await sleep(450);
+  await sleep(700);
   const fNext = await query(`
     return {
       current: document.querySelector('.paper-row[data-current="true"]')?.dataset.segId,
-      pill: document.querySelector('.check-pill')?.textContent?.replace(/\\s+/g, ' ').trim(),
+      pill: document.querySelector('.check-pill')?.textContent?.replace(/\s+/g, ' ').trim(),
+      toast: !!document.querySelector('.undo-toast'),
     };
   `);
   const fNextIdb = (await readRows('segments')).find(r => r.id === 'e2e-media-pending:0')?.text;
   T('F6 Enter = 保存并下一句',
-    fNext?.current === 'e2e-media-pending:1' && fNext?.pill === '已核 2 / 3' && fNextIdb === 'Enter saved this text.',
+    fNext?.current === 'e2e-media-pending:1' && fNext?.pill === '已核 2 / 3'
+      && fNext.toast === false && fNextIdb === 'Enter saved this text.',
     JSON.stringify({ dom: fNext, idb: fNextIdb }));
   await query(`document.querySelector('.edit-panel [data-act="nav-prev"]')?.click()`);
-  await sleep(400);
+  await sleep(500);
   const fPrev = await query(`
     return {
       current: document.querySelector('.paper-row[data-current="true"]')?.dataset.segId,
-      pill: document.querySelector('.check-pill')?.textContent?.replace(/\\s+/g, ' ').trim(),
+      pill: document.querySelector('.check-pill')?.textContent?.replace(/\s+/g, ' ').trim(),
     };
   `);
   T('F7 nav-prev 回上一句',
     fPrev?.current === 'e2e-media-pending:0' && fPrev?.pill === '已核 1 / 3', JSON.stringify(fPrev));
-  const beforeSplit = await query(`
-    return {
-      rows: document.querySelectorAll('.paper-row').length,
-      input: document.querySelector('input[data-ref="split-time"]')?.value,
-      preview: document.querySelector('.split-preview')?.textContent ?? '',
-    };
-  `);
+
+  const beforeSplitRows = await query(`return document.querySelectorAll('.paper-row').length`);
   await query(`document.querySelector('.paper-row[data-seg-id="e2e-media-pending:0"] [data-act="split"]')?.click()`);
-  await sleep(350);
-  const afterOpen = await query(`
+  await sleep(450);
+  const afterOpenSplit = await query(`
     return {
       panel: !!document.querySelector('[data-ref="split-panel"]'),
       rows: document.querySelectorAll('.paper-row').length,
@@ -1390,8 +1822,8 @@ try {
     };
   `);
   await query(`document.querySelector('[data-act="split-step"][data-dir="1"]')?.click()`);
-  await sleep(250);
-  const afterStep = await query(`
+  await sleep(300);
+  const afterStepSplit = await query(`
     return {
       panel: !!document.querySelector('[data-ref="split-panel"]'),
       rows: document.querySelectorAll('.paper-row').length,
@@ -1400,35 +1832,279 @@ try {
     };
   `);
   await query(`document.querySelector('[data-act="split-confirm"]')?.click()`);
-  await sleep(600);
-  const afterSplitRows = await query(`return document.querySelectorAll('.paper-row').length`);
+  await sleep(800);
+  const splitDomRows = await query(`return document.querySelectorAll('.paper-row').length`);
   const splitToast = await query(`return !!document.querySelector('.undo-toast')`);
-  await query(`[...document.querySelectorAll('.undo-toast')].at(-1)?.querySelector('.undo-toast-btn')?.click()`);
-  await sleep(650);
-  const restoredSplitRows = await query(`return document.querySelectorAll('.paper-row').length`);
-  T('F8 拆分步进预览、落库 + 撤销还原行数',
-    beforeSplit?.rows === 3 && afterOpen?.panel === true && afterOpen?.rows === 3
-      && afterStep?.panel === true && afterStep?.rows === 3
-      && Number(afterStep?.input) === Number(afterOpen?.input) + 100
-      && afterStep?.preview !== afterOpen?.preview
-      && afterSplitRows === 4 && splitToast === true && restoredSplitRows === 3,
-    JSON.stringify({ before: beforeSplit, open: afterOpen, after: afterStep, splitRows: afterSplitRows, restored: restoredSplitRows }));
+  const splitIdbRows = (await readRows('segments')).filter(r => r.setId === 'e2e-media-pending').length;
+  T('F8 拆分即时落库且无撤销条',
+    beforeSplitRows === 3 && afterOpenSplit?.panel === true && afterOpenSplit.rows === 3
+      && afterStepSplit?.panel === true && afterStepSplit.rows === 3
+      && /^\d:\d\d(\.\d)?$/.test(afterOpenSplit.input ?? '') && afterStepSplit.input !== afterOpenSplit.input
+      && afterStepSplit.preview !== afterOpenSplit.preview
+      && splitDomRows === 4 && splitToast === false && splitIdbRows === 4,
+    JSON.stringify({ before: beforeSplitRows, open: afterOpenSplit, step: afterStepSplit, domRows: splitDomRows, idbRows: splitIdbRows, toast: splitToast }));
+
   const fBoundaryBefore = (await readRows('segments')).find(r => r.id === 'e2e-media-pending:0');
   await query(`
     [...document.querySelectorAll('[data-act="step"]')]
       .find(b => b.dataset.field === 'start' && b.dataset.dir === '1')?.click();
   `);
-  await sleep(420);
-  const fBoundaryAfter = (await readRows('segments')).find(r => r.id === 'e2e-media-pending:0');
-  await query(`
-    [...document.querySelectorAll('[data-act="step"]')]
-      .find(b => b.dataset.field === 'start' && b.dataset.dir === '-1')?.click();
+  await sleep(450);
+  const fBoundaryDom = await query(`
+    return {
+      input: document.querySelector('.edit-panel .time-input[data-field="start"]')?.value,
+      time: document.querySelector('.paper-row[data-current="true"] .time')?.textContent,
+    };
   `);
-  await sleep(420);
-  T('F9 边界 step 更新 startMs ±100ms',
-    fBoundaryAfter?.startMs === fBoundaryBefore.startMs + 100
-      && fBoundaryAfter?.endMs === fBoundaryBefore.endMs,
-    JSON.stringify({ before: fBoundaryBefore, after: fBoundaryAfter }));
+  const fBoundaryDraft = (await readRows('segments')).find(r => r.id === 'e2e-media-pending:0');
+  T('F9a ±100ms 只改草稿和时间显示',
+    /^\d:\d\d\.\d$/.test(fBoundaryDom?.input ?? '')
+      && fBoundaryDom?.time?.includes('0:00.1 – 0:00.6') === true
+      && fBoundaryDraft.startMs === fBoundaryBefore.startMs && fBoundaryDraft.endMs === fBoundaryBefore.endMs,
+    JSON.stringify({ dom: fBoundaryDom, idb: fBoundaryDraft, before: fBoundaryBefore }));
+  await query(`document.querySelector('.edit-panel [data-act="save"]')?.click()`);
+  await sleep(700);
+  const fBoundarySaved = (await readRows('segments')).find(r => r.id === 'e2e-media-pending:0');
+  T('F9b 保存后 startMs = 原值 +100ms',
+    fBoundarySaved?.startMs === fBoundaryBefore.startMs + 100
+      && fBoundarySaved?.endMs === fBoundaryBefore.endMs,
+    JSON.stringify({ before: fBoundaryBefore, saved: fBoundarySaved }));
+
+  await query(`document.querySelector('.paper-row[data-seg-id="e2e-media-pending:0"] [data-act="edit"]')?.click()`);
+  await sleep(350);
+  await query(`
+    const ta = document.querySelector('textarea[data-ref="text-in"]');
+    ta.value = 'Cancel discards this.';
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+  `);
+  await sleep(300);
+  await query(`document.querySelector('.edit-panel [data-act="cancel"]')?.click()`);
+  await sleep(450);
+  const fEditCancel = await query(`
+    return {
+      row: [...document.querySelectorAll('.paper-row')].find(r => r.dataset.segId === 'e2e-media-pending:0')?.querySelector('.tx')?.textContent,
+      panel: !!document.querySelector('.edit-panel'),
+    };
+  `);
+  const fCancelIdb = (await readRows('segments')).find(r => r.id === 'e2e-media-pending:0')?.text;
+  T('F11 取消丢弃草稿',
+    fEditCancel?.panel === false && fEditCancel?.row?.includes('Enter saved') === true
+      && fCancelIdb === 'Enter saved',
+    JSON.stringify({ dom: fEditCancel, idb: fCancelIdb }));
+
+  const fTimeBefore = (await readRows('segments')).find(r => r.id === 'e2e-media-long:1');
+  await reloadNav('#/sentences/e2e-media-long', 1800);
+  await realClick('.paper-row[data-seg-id="e2e-media-long:1"] [data-act="edit"]');
+  await sleep(400);
+  await realClick('.edit-panel .time-input[data-field="start"]');
+  await sleep(150);
+  await query(`
+    const input = document.querySelector('.edit-panel .time-input[data-field="start"]');
+    input.setSelectionRange(0, input.value.length);
+  `);
+  await typeText('0:01.7');
+  await sleep(300);
+  const fTimeDraft = await query(`
+    return {
+      panel: !!document.querySelector('.edit-panel'),
+      input: document.querySelector('.edit-panel .time-input[data-field="start"]')?.value,
+      focused: document.activeElement === document.querySelector('.edit-panel .time-input[data-field="start"]'),
+      time: document.querySelector('.paper-row[data-current="true"] .time')?.textContent,
+      dirtyBar: !!document.querySelector('.dirty-bar'),
+    };
+  `);
+  await realClick('.edit-panel [data-act="save"]');
+  await sleep(700);
+  const fTimeSavedDom = await query(`
+    return {
+      panel: !!document.querySelector('.edit-panel'),
+      dirtyBar: !!document.querySelector('.dirty-bar'),
+      time: document.querySelector('.paper-row[data-current="true"] .time')?.textContent,
+    };
+  `);
+  const fTimeSaved = (await readRows('segments')).find(r => r.id === 'e2e-media-long:1');
+  T('F12a 输入时间后单击保存一次即落库并收面板',
+    fTimeDraft?.panel === true && fTimeDraft.input === '0:01.7' && fTimeDraft.focused === true
+      && fTimeDraft.time?.includes('0:01.7 – 0:02.0') === true && fTimeDraft.dirtyBar === false
+      && fTimeSavedDom?.panel === false && fTimeSavedDom.dirtyBar === false
+      && fTimeSavedDom.time?.includes('0:01.7 – 0:02.0') === true
+      && fTimeSaved?.startMs === 1700 && fTimeSaved?.endMs === 2000,
+    JSON.stringify({ draft: fTimeDraft, savedDom: fTimeSavedDom, before: fTimeBefore, savedIdb: fTimeSaved }));
+
+  const fEscStayBefore = (await readRows('segments')).find(r => r.id === 'e2e-media-long:0')?.text;
+  await nav('#/home', 900);
+  await nav('#/sentences/e2e-media-long', 1600);
+  await realClick('.paper-row[data-seg-id="e2e-media-long:0"] [data-act="edit"]');
+  await sleep(400);
+  await query(`
+    const ta = document.querySelector('textarea[data-ref="text-in"]');
+    ta.focus();
+    ta.setSelectionRange(0, ta.value.length);
+  `);
+  await typeText('Dirty Esc stays.');
+  await sleep(250);
+  const fEscStayBeforeBack = await query(`
+    return {
+      hash: location.hash,
+      panel: !!document.querySelector('.edit-panel'),
+      text: document.querySelector('textarea[data-ref="text-in"]')?.value,
+      dirtyBar: !!document.querySelector('.dirty-bar'),
+    };
+  `);
+  await realClick('#bar-lead [data-act="back"]');
+  await sleep(500);
+  const fEscStayGuard = await query(`
+    return {
+      hash: location.hash,
+      panel: !!document.querySelector('.edit-panel'),
+      text: document.querySelector('textarea[data-ref="text-in"]')?.value,
+      dirtyBar: !!document.querySelector('.dirty-bar'),
+    };
+  `);
+  await ESC();
+  await sleep(500);
+  const fEscStayAfter = await query(`
+    return {
+      hash: location.hash,
+      panel: !!document.querySelector('.edit-panel'),
+      text: document.querySelector('textarea[data-ref="text-in"]')?.value,
+      dirtyBar: !!document.querySelector('.dirty-bar'),
+      sentencePage: !!document.querySelector('.sentence-page'),
+    };
+  `);
+  const fEscStayAfterIdb = (await readRows('segments')).find(r => r.id === 'e2e-media-long:0')?.text;
+  T('F12b 确认条可见时 Esc 留下',
+    fEscStayBeforeBack?.panel === true && fEscStayBeforeBack.dirtyBar === false
+      && fEscStayBeforeBack.text === 'Dirty Esc stays.'
+      && fEscStayGuard?.dirtyBar === true && fEscStayGuard.panel === true
+      && fEscStayAfter?.hash === fEscStayBeforeBack.hash
+      && fEscStayAfter.dirtyBar === false && fEscStayAfter.panel === true
+      && fEscStayAfter.sentencePage === true && fEscStayAfter.text === 'Dirty Esc stays.'
+      && fEscStayAfterIdb === fEscStayBefore,
+    JSON.stringify({
+      before: fEscStayBeforeBack, guard: fEscStayGuard, after: fEscStayAfter,
+      idb: { before: fEscStayBefore, after: fEscStayAfterIdb },
+    }));
+
+  const fEscDiscardBeforeIdb = (await readRows('segments')).find(r => r.id === 'e2e-media-long:0')?.text;
+  // F12c 直接续 F12b 的末态（Esc 留下：确认条已消失、面板仍开、textarea 仍是草稿）。
+  // 不重载、不再点「编辑」：重载会触发 pagehide 把草稿存进 sessionStorage，恢复后再点「编辑」
+  // 会走 guardDirty 弹出确认条，此时 Esc 按规范 = 「留下」，就不是本用例要验的「无确认条」场景了。
+  const fEscDiscardPre = await query(`
+    return {
+      hash: location.hash,
+      panel: !!document.querySelector('.edit-panel'),
+      dirtyBar: !!document.querySelector('.dirty-bar'),
+      text: document.querySelector('textarea[data-ref="text-in"]')?.value,
+    };
+  `);
+  const fEscDiscardRowOriginal = await query(`
+    return [...document.querySelectorAll('.paper-row')]
+      .find(r => r.dataset.segId === 'e2e-media-long:0')?.querySelector('.tx')?.textContent ?? '';
+  `);
+  await query(`
+    const ta = document.querySelector('textarea[data-ref="text-in"]');
+    ta.focus();
+    ta.setSelectionRange(0, ta.value.length);
+  `);
+  await typeText('Esc discards this.');
+  await sleep(250);
+  const fEscDiscardBefore = await query(`
+    return {
+      hash: location.hash,
+      panel: !!document.querySelector('.edit-panel'),
+      text: document.querySelector('textarea[data-ref="text-in"]')?.value,
+      dirtyBar: !!document.querySelector('.dirty-bar'),
+    };
+  `);
+  await ESC();
+  await sleep(500);
+  const fEscDiscardAfter = await query(`
+    return {
+      panel: !!document.querySelector('.edit-panel'),
+      dirtyBar: !!document.querySelector('.dirty-bar'),
+      row: [...document.querySelectorAll('.paper-row')]
+        .find(r => r.dataset.segId === 'e2e-media-long:0')?.querySelector('.tx')?.textContent,
+      hash: location.hash,
+    };
+  `);
+  const fEscDiscardAfterIdb = (await readRows('segments')).find(r => r.id === 'e2e-media-long:0')?.text;
+  T('F12c 无确认条时 Esc 丢弃并关闭（续 F12b 末态）',
+    fEscDiscardPre?.panel === true && fEscDiscardPre.dirtyBar === false
+      && fEscDiscardPre.hash === fEscStayAfter.hash && fEscDiscardPre.text === 'Dirty Esc stays.'
+      && fEscDiscardBefore?.panel === true && fEscDiscardBefore.text === 'Esc discards this.'
+      && fEscDiscardBefore.dirtyBar === false
+      && fEscDiscardAfter?.panel === false && fEscDiscardAfter.dirtyBar === false
+      && fEscDiscardAfter.row === fEscDiscardRowOriginal
+      && fEscDiscardAfter.hash === fEscDiscardBefore.hash
+      && fEscDiscardAfterIdb === fEscDiscardBeforeIdb && fEscDiscardAfterIdb === fEscStayBefore,
+    JSON.stringify({
+      pre: fEscDiscardPre, rowOriginal: fEscDiscardRowOriginal,
+      before: fEscDiscardBefore, after: fEscDiscardAfter,
+      idb: { before: fEscDiscardBeforeIdb, after: fEscDiscardAfterIdb },
+    }));
+
+  await nav('#/home', 900);
+  await nav('#/sentences/e2e-media-pending', 1600);
+  await query(`document.querySelector('.paper-row[data-seg-id="e2e-media-pending:0"] [data-act="edit"]')?.click()`);
+  await sleep(350);
+  await query(`
+    const ta = document.querySelector('textarea[data-ref="text-in"]');
+    ta.value = 'Dirty before route leave.';
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+  `);
+  await sleep(250);
+  await query(`document.querySelector('#bar-lead [data-act="back"]')?.click()`);
+  await sleep(500);
+  const fLeaveGuard = await query(`
+    return {
+      dirtyBar: !!document.querySelector('.dirty-bar'),
+      sentencePage: !!document.querySelector('.sentence-page'),
+    };
+  `);
+  T('F12 dirty + 顶栏离开出现站内确认条', fLeaveGuard?.dirtyBar === true, JSON.stringify(fLeaveGuard));
+  await query(`document.querySelector('.dirty-bar [data-act="leave-discard"]')?.click()`);
+  await sleep(800);
+  const fDiscardLeft = await query(`
+    return {
+      dirtyBar: !!document.querySelector('.dirty-bar'),
+      sentencePage: !!document.querySelector('.sentence-page'),
+      hash: location.hash,
+    };
+  `);
+  T('F12d 放弃修改后离开', fDiscardLeft?.dirtyBar === false && fDiscardLeft.sentencePage === false, JSON.stringify(fDiscardLeft));
+  await reloadNav('#/sentences/e2e-media-pending', 1800);
+
+  await query(`document.querySelector('.paper-row[data-seg-id="e2e-media-pending:0"] [data-act="edit"]')?.click()`);
+  await sleep(350);
+  await query(`
+    const ta = document.querySelector('textarea[data-ref="text-in"]');
+    ta.value = 'Dirty saved to next row.';
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+  `);
+  await sleep(250);
+  await query(`document.querySelector('.paper-row[data-seg-id="e2e-media-pending:1"] [data-act="edit"]')?.click()`);
+  await sleep(500);
+  const fSwitchGuard = await query(`
+    return {
+      dirtyBar: !!document.querySelector('.dirty-bar'),
+      current: document.querySelector('.paper-row[data-current="true"]')?.dataset.segId,
+    };
+  `);
+  await query(`document.querySelector('.dirty-bar [data-act="leave-save"]')?.click()`);
+  await sleep(900);
+  const fSwitchSaved = await query(`
+    return {
+      dirtyBar: !!document.querySelector('.dirty-bar'),
+      current: document.querySelector('.paper-row[data-current="true"]')?.dataset.segId,
+    };
+  `);
+  const fSwitchIdb = (await readRows('segments')).find(r => r.id === 'e2e-media-pending:0')?.text;
+  T('F13 dirty 切行可保存并继续',
+    fSwitchGuard?.dirtyBar === true && fSwitchSaved?.dirtyBar === false
+      && fSwitchSaved?.current === 'e2e-media-pending:1' && fSwitchIdb === 'Dirty saved to next row.',
+    JSON.stringify({ guard: fSwitchGuard, saved: fSwitchSaved, idb: fSwitchIdb }));
+
   await query(`document.querySelector('[data-act="confirm"]')?.click()`);
   await sleep(900);
   const fConfirmed = (await readRows('sets')).find(r => r.id === 'e2e-media-pending');
@@ -1475,6 +2151,16 @@ try {
     JSON.stringify(fPrimeIdle));
   await shot('F-prime-import-idle');
   await setBrowserFile('[data-ref="file-in"]', 'e2e-import-main.webm');
+  const fProbeHint = await waitFor(
+    () => query(`
+      return {
+        hint: !!document.querySelector('.probe-hint'),
+        card: document.querySelector('[data-ref="card"]')?.dataset.state ?? null,
+      };
+    `),
+    value => value?.hint === true, 1200,
+  );
+  T('F′-2a 选素材先出现播放探测提示', fProbeHint?.hint === true, JSON.stringify(fProbeHint));
   const fPhases = [];
   for (let i = 0; i < 4; i++) {
     fPhases.push(await query(`
@@ -1502,14 +2188,20 @@ try {
     JSON.stringify({ phases: fPhases, done: fPrimeDone }));
   await shot('F-prime-import-done');
   const fPrimeDoneLayout = await query(`
+    const video = document.querySelector('[data-ref="player"] video');
     const de = document.documentElement;
     return {
       dropZone: !!document.querySelector('.drop-zone'),
       videoZone: !!document.querySelector('[data-ref="player"] .video-zone'),
+      currentSrc: video?.currentSrc ?? '',
+      videoWidth: video?.videoWidth ?? 0,
       sw: de.scrollWidth,
       iw: window.innerWidth,
     };
   `);
+  T('F′-2b 预览已加载源且有画面',
+    fPrimeDoneLayout?.currentSrc !== '' && fPrimeDoneLayout?.videoWidth > 0,
+    JSON.stringify(fPrimeDoneLayout));
   const mainMedia = (await readRows('media')).find(m => m.fileName === 'e2e-import-main.webm');
   const fPrimeDoneDom = await query(`
     return {
@@ -1690,6 +2382,54 @@ try {
       && fOfflineRestored?.state === 'parsing' && fOfflineRestored?.reconnect === false,
     JSON.stringify({ offline: fOffline, restored: fOfflineRestored }));
 
+  cliStub.pingMode = 'ok';
+  delete cliStub.jobMode;
+  cliStub.parseResponses = [];
+  cliStub.jobResponse = { phase: 'done', pct: 100 };
+  cliStub.jobResponses = [
+    { phase: 'queued', pct: 0 },
+    { phase: 'transcribe', pct: 40 },
+    { phase: 'build', pct: 70 },
+    { phase: 'done', pct: 100 },
+  ];
+  const brokenParseCallsBefore = cliParseCalls;
+  const brokenMediaBefore = (await readRows('media')).length;
+  await setBrowserFile('[data-ref="file-in"]', 'e2e-broken.mp4', 'broken');
+  await waitFor(() => importCardState(), value => value === 'unplayable', 5000);
+  const fBroken = await query(`
+    return {
+      state: document.querySelector('[data-ref="card"]')?.dataset.state,
+      media: document.querySelector('[data-ref="player"] .video-zone')?.dataset.media ?? null,
+      stageVisible: getComputedStyle(document.querySelector('[data-ref="player"] .video-stage') ?? document.body).display !== 'none',
+      controls: !!document.querySelector('[data-ref="player"] .player-controls'),
+      file: document.querySelector('[data-ref="file-in"]')?.files?.length ?? -1,
+      parseCalls: ${cliParseCalls - brokenParseCallsBefore},
+      mediaRows: ${(await readRows('media')).length},
+    };
+  `);
+  T('F′-15a 不可播放文件拦截且不建草稿 / 不调解析',
+    fBroken?.state === 'unplayable' && fBroken.media === 'none' && fBroken.stageVisible === false
+      && fBroken.controls === false
+      && fBroken.parseCalls === 0 && fBroken.mediaRows === brokenMediaBefore,
+    JSON.stringify({ dom: fBroken, mediaBefore: brokenMediaBefore, parseBefore: brokenParseCallsBefore }));
+  await query(`document.querySelector('[data-act="parse-anyway"]')?.click()`);
+  await waitFor(() => importCardState(), value => value === 'done', 6500);
+  const fBrokenParsed = await query(`
+    return {
+      state: document.querySelector('[data-ref="card"]')?.dataset.state,
+      title: document.querySelector('.work-head h2')?.textContent ?? '',
+      parseCalls: ${cliParseCalls - brokenParseCallsBefore},
+      mediaRows: ${(await readRows('media')).length},
+      summary: document.querySelector('.summary')?.textContent ?? '',
+    };
+  `);
+  T('F′-15b 仍然解析后可完成',
+    fBrokenParsed?.state === 'done' && fBrokenParsed.parseCalls === 1
+      && fBrokenParsed.mediaRows === brokenMediaBefore + 1
+      && fBrokenParsed.title.includes('解析完成') === true
+      && fBrokenParsed.summary.includes('句单来源') === true,
+    JSON.stringify(fBrokenParsed));
+
   cliStub.jobMode = 'missing';
   cliStub.jobResponse = null;
   cliStub.jobResponses = [];
@@ -1762,10 +2502,12 @@ try {
   }
   if (networkErrors.length) console.log(`Network/console noise (not asserted): ${networkErrors.slice(0, 5).join(' | ')}`);
 } catch (err) {
-  console.error('\nFATAL E2E ERROR');
-  console.error(err?.stack ?? err);
-  if (jsExceptions.length) console.error('JS exceptions:', jsExceptions.join(' | '));
-  process.exitCode = 1;
+  if (err?.message !== 'E2E_STOP_GROUP') {
+    console.error('\nFATAL E2E ERROR');
+    console.error(err?.stack ?? err);
+    if (jsExceptions.length) console.error('JS exceptions:', jsExceptions.join(' | '));
+    process.exitCode = 1;
+  }
 } finally {
   try { ws.close(); } catch { /* already closed */ }
   proc.kill('SIGTERM');

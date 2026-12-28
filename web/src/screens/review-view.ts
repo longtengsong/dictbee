@@ -61,7 +61,7 @@ export function emptyHtml(message: string, sub = ''): string {
         <h2>${esc(message)}</h2>
         ${sub ? `<p>${esc(sub)}</p>` : ''}
         <div class="review-empty-actions">
-          <a class="btn btn-primary" href="#/home"><svg aria-hidden="true"><use href="/icons.svg#i-back"/></svg>回素材库</a>
+          <a class="btn btn-primary" href="#/home"><svg aria-hidden="true"><use href="/icons.svg#i-back"/></svg>回课程库</a>
         </div>
       </section>
     </div>`
@@ -83,11 +83,11 @@ export function barHtml(model: ReviewModel, options: ReviewTemplateOptions = {})
     }
     <span class="bar-grow"></span>
     <div class="bar-actions">
-      <button type="button" class="chip" data-act="export-json"><svg aria-hidden="true"><use href="/icons.svg#i-download"/></svg>导出成绩 JSON</button>
+      <button type="button" class="chip" data-act="export-json"><svg aria-hidden="true"><use href="/icons.svg#i-download"/></svg>导出听写记录 JSON</button>
       ${
         model.remaining > 0
           ? `<a class="btn btn-primary${options.busy ? ' is-busy' : ''}" href="${continueHref}"><svg aria-hidden="true"><use href="/icons.svg#i-arrow-r"/></svg>继续听写 · 剩 ${model.remaining} 句</a>`
-          : '<span class="chip chip-good"><svg aria-hidden="true"><use href="/icons.svg#i-check"/></svg>全部句已判分</span>'
+          : '<span class="chip chip-good"><svg aria-hidden="true"><use href="/icons.svg#i-check"/></svg>全部句已听写</span>'
       }
     </div>`
 }
@@ -108,7 +108,7 @@ function wordRowHtml(model: ReviewModel, word: WordBookEntry): string {
 }
 
 function retryRowHtml(item: RetryItem, checked: boolean): string {
-  const outcomeText = item.outcome === 'failed' ? '未通过' : '重写后过'
+  const outcomeText = '没听对'
   const wrongText = item.wrongCount > 0 ? ` · 错 ${item.wrongCount} 词` : ''
   return `
     <label class="paper-row retry-row${checked ? ' on' : ''}">
@@ -120,7 +120,7 @@ function retryRowHtml(item: RetryItem, checked: boolean): string {
 
 function hardestHtml(model: ReviewModel): string {
   if (model.hardest.length === 0) {
-    return '<p class="empty-note">还没有练习记录。完成听写后，这里会列出最费力的句子。</p>'
+    return '<p class="empty-note">还没有听写记录。完成听写后，这里会列出最费力的句子。</p>'
   }
   return model.hardest
     .map((item) => {
@@ -168,49 +168,44 @@ export function screenHtml(
   const selectedCount = model.retryIds.filter((id) => selected.has(id)).length
   const allSelected = model.retryIds.length > 0 && selectedCount === model.retryIds.length
   const lastActiveAt = model.segments.reduce((latest, seg) => Math.max(latest, seg.lastActiveAt), 0)
-  const firstRate = pct(model.outcomes.firstPass, model.judged)
+  const passedCount = model.outcomes.firstPass + model.outcomes.rewrittenPass
+  const passRate = pct(passedCount, model.judged)
   const widths = [
-    pct(model.outcomes.firstPass, model.judged),
-    pct(model.outcomes.rewrittenPass, model.judged),
+    passRate,
     pct(model.outcomes.failed, model.judged),
   ]
-  const stackLabel = `成绩分布：一次过 ${model.outcomes.firstPass}，重写后过 ${model.outcomes.rewrittenPass}，未通过 ${model.outcomes.failed}`
+  const stackLabel = `听写分布：听对 ${passedCount}，没听对 ${model.outcomes.failed}`
 
   return `
     <main class="review-page review-cols">
-      <section class="sheet score-card" aria-label="成绩分布">
+      <section class="sheet score-card" aria-label="听写分布">
         <div class="score-head">
           <div>
-            <h2>本课复盘</h2>
+            <h2>课程复盘</h2>
             <p class="sub">
-              最近练习 ${lastActiveAt > 0 ? fmtRelative(lastActiveAt) : '—'} · 总用时 ${fmtDuration(model.totalMs)} ·
-              ${model.judged} / ${model.total} 句已判分${model.remaining > 0 ? ` · 剩 ${model.remaining} 句` : ''}
+              最近听写 ${lastActiveAt > 0 ? fmtRelative(lastActiveAt) : '—'} · 总用时 ${fmtDuration(model.totalMs)} ·
+              ${model.judged} / ${model.total} 句已听写${model.remaining > 0 ? ` · 剩 ${model.remaining} 句` : ''}
             </p>
           </div>
-          <div class="rate">一次过率<b>${firstRate}</b></div>
+          <div class="rate">听对率<b>${passRate}</b></div>
         </div>
         ${
           model.judged > 0
             ? `<div class="stack" role="img" aria-label="${esc(stackLabel)}">
-                <i class="t-first" style="width:${widths[0]}"></i>
-                <i class="t-rewritten" style="width:${widths[1]}"></i>
-                <i class="t-failed" style="width:${widths[2]}"></i>
+                <i class="t-pass" style="width:${widths[0]}"></i>
+                <i class="t-failed" style="width:${widths[1]}"></i>
               </div>`
-            : '<p class="empty-note">还没有判分成绩。先继续听写，复盘会随判分结果更新。</p>'
+            : '<p class="empty-note">还没有听写记录。先继续听写，复盘会随听写结果更新。</p>'
         }
         ${
           model.judged > 0
             ? `<div class="tier-row">
-                <div class="tier"><span class="name"><i class="dot-first"></i>一次过</span><span class="count"><b>${model.outcomes.firstPass}</b><small>${firstRate}</small></span></div>
-                <div class="tier"><span class="name"><i class="dot-rewritten"></i>重写后过</span><span class="count"><b>${model.outcomes.rewrittenPass}</b><small>${pct(model.outcomes.rewrittenPass, model.judged)}</small></span></div>
-                <div class="tier"><span class="name"><i class="dot-failed"></i>未通过</span><span class="count"><b>${model.outcomes.failed}</b><small>${pct(model.outcomes.failed, model.judged)}</small></span></div>
+                <div class="tier"><span class="name"><i class="dot-pass"></i>听对</span><span class="count"><b>${passedCount}</b><small>${passRate}</small></span></div>
+                <div class="tier"><span class="name"><i class="dot-failed"></i>没听对</span><span class="count"><b>${model.outcomes.failed}</b><small>${pct(model.outcomes.failed, model.judged)}</small></span></div>
               </div>`
             : ''
         }
-        <p class="definition">
-          口径：一次过 = 本轮 outcome 为 first-pass；重写后过 = rewritten-pass；未通过 = failed。
-          未判分句不计入；占比按已判分句数计算。
-        </p>
+        <p class="distribution-detail">直接听对 ${model.outcomes.firstPass} · 改后听对 ${model.outcomes.rewrittenPass}</p>
       </section>
 
       <section class="board">
@@ -223,7 +218,7 @@ export function screenHtml(
             ${
               model.words.length > 0
                 ? model.words.map((word) => wordRowHtml(model, word)).join('')
-                : '<p class="empty-note">还没有错词记录。完成听写后，判定失败的词会整行跳回出处句。</p>'
+                : '<p class="empty-note">还没有记录。完成听写后，没听对的词会整行跳回出处句。</p>'
             }
           </div>
           <div class="card-foot">
@@ -231,9 +226,9 @@ export function screenHtml(
           </div>
         </section>
 
-        <section class="sheet card" aria-label="错句重练、数据与危险区">
+        <section class="sheet card" aria-label="没听对句子、数据与危险区">
           <div class="card-head">
-            <h3>错句重练</h3>
+            <h3>没听对的句子</h3>
             <label class="select-all">
               <input type="checkbox" data-ref="select-all"${allSelected ? ' checked' : ''}>
               <span>全选</span>
@@ -243,12 +238,12 @@ export function screenHtml(
             ${
               model.retryItems.length > 0
                 ? model.retryItems.map((item) => retryRowHtml(item, selected.has(item.segId))).join('')
-                : '<p class="empty-note">没有待重练错句。一次过的句子不会进入列表。</p>'
+                : '<p class="empty-note">没有没听对的句子。</p>'
             }
           </div>
           <div class="card-foot">
-            <button class="btn btn-primary" type="button" data-act="retry-selected" data-ref="retry-selected"${selectedCount === 0 || options.busy ? ' disabled' : ''}>
-              <svg aria-hidden="true"><use href="/icons.svg#i-replay"/></svg>重练选中（${selectedCount}）
+            <button class="btn btn-primary" type="button" data-act="dictate-selected" data-ref="dictate-selected"${selectedCount === 0 || options.busy ? ' disabled' : ''}>
+              <svg aria-hidden="true"><use href="/icons.svg#i-replay"/></svg>听写选中（${selectedCount}）
             </button>
           </div>
 
@@ -260,20 +255,19 @@ export function screenHtml(
             </div>
             <div class="data-rows">${storageRowsHtml(storage)}</div>
             <div class="data-metrics">
-              <div class="metric"><span>练习次数</span><b>${model.attemptsTotal}</b></div>
+              <div class="metric"><span>听写次数</span><b>${model.attemptsTotal}</b></div>
               <div class="metric"><span>总用时</span><b>${fmtDuration(model.totalMs)}</b></div>
             </div>
             <div class="hardest">${hardestHtml(model)}</div>
             <div class="card-foot">
               <button class="btn btn-ghost" type="button" data-act="export-csv"><svg aria-hidden="true"><use href="/icons.svg#i-download"/></svg>导出错词 CSV</button>
-              <button class="btn btn-ghost" type="button" data-act="export-json"><svg aria-hidden="true"><use href="/icons.svg#i-download"/></svg>导出成绩 JSON</button>
+              <button class="btn btn-ghost" type="button" data-act="export-json"><svg aria-hidden="true"><use href="/icons.svg#i-download"/></svg>导出听写记录 JSON</button>
             </div>
 
             <div class="danger-zone" aria-label="独立危险区">
               <div class="danger-title"><svg aria-hidden="true"><use href="/icons.svg#i-trash"/></svg>独立危险区</div>
-              <p class="danger-copy">清除成绩只重置本课句终态与练习历史；删除课程会连同视频与句单一并删除。此操作不进入撤销条。</p>
+              <p class="danger-copy">删除课程会连同视频、句单与听写记录一并删除。此操作不进入撤销条。</p>
               <div class="danger-actions">
-                <button class="btn btn-ghost confirm-btn" type="button" data-danger="clear-scores">清除全部成绩</button>
                 <button class="btn btn-ghost confirm-btn" type="button" data-danger="delete-course">删除课程</button>
               </div>
             </div>

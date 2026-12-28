@@ -55,13 +55,20 @@
 .step-link { width: 28px; height: 1px; flex: none; background: var(--hairline); }
 
 .media-zone {
-  min-height: 260px;
   display: flex;
   align-items: center;
   justify-content: center;
 }
 
 .media-zone .video-zone { width: 100%; }
+
+.probe-hint {
+  margin: 0;
+  padding: var(--sp-6) 0;
+  color: var(--muted);
+  font-size: var(--fs-12);
+  text-align: center;
+}
 
 .drop-zone {
   width: min(100%, 880px);
@@ -290,17 +297,20 @@
 
 @media (min-width: 1180px) {
   .import-sheet { grid-template-columns: minmax(0, 1fr) 280px; }
-  .media-zone { min-height: 300px; }
+  .media-zone:has(.drop-zone),
+  .media-zone:has(.video-zone[data-media="video"]) { min-height: 300px; }
 }
 
 @media (min-width: 1440px) {
   .import-page { max-width: 1440px; gap: var(--sp-5); }
   .import-sheet { grid-template-columns: minmax(0, 1fr) 320px; }
-  .media-zone { min-height: 340px; }
+  .media-zone:has(.drop-zone),
+  .media-zone:has(.video-zone[data-media="video"]) { min-height: 340px; }
 }
 
 @media (min-width: 1920px) {
   .import-page { max-width: 1600px; }
   .import-sheet { grid-template-columns: minmax(0, 1fr) 360px; }
-  .media-zone { min-height: 380px; }
+  .media-zone:has(.drop-zone),
+  .media-zone:has(.video-zone[data-media="video"]) { min-height: 380px; }
 }

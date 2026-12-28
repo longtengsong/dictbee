@@ -18,23 +18,24 @@ node e2e/acceptance.mjs
 4. 断言 DOM、`location`、IndexedDB 行和媒体遮挡区。
 5. 输出截图到 `e2e/shots/`（gitignore）。
 
-完整验收以运行 summary 为准；回归命令见项目 `AGENTS.md`。退出码非 0 表示存在失败用例。
+完整验收以运行 summary 为准；本表对应最近一次全量 `Ran 162 cases`。回归命令见项目 `AGENTS.md`。退出码非 0 表示存在失败用例。
 
 ## 覆盖范围
 
 | 组 | 用例数 | 测什么 |
 |---|---:|---|
-| A 启动路由 | 9 | `#view`、title、路由模式与标题、未知路由回 home、旧判定页深链兜底 |
-| B 种子 + 素材库 | 16 | IDB v2 store / outcome 行形状；waiting / pending / active / done；`/api/jobs` Fetch 桩 parsing / failed；文件名卡、续读带、遮挡入口、删除 5 秒撤销 |
-| A07 三档无页面滚动 | 9 | 1180×820 / 1440×900 / 1920×1080 下 home 与长句听写页均无页面级横纵滚动；句单页 / 导入 idle 三档无横向滚动，1180 确认栏纵向堆叠 |
+| A 启动路由 | 9 | `#view`、课程库 title、路由模式与标题、未知路由回 home、旧检查页深链兜底 |
+| B 种子 + 课程库 | 17 | IDB v2 store / outcome 行形状；waiting / pending / active / done 卡与入口；`/api/jobs` Fetch 桩 parsing / failed；续读带、遮挡入口、删除 5 秒撤销 |
+| A07 三档无页面滚动 | 12 | 1180×820 / 1440×900 / 1920×1080 下 home 与长句听写页均无页面级横纵滚动；fakeVideo 收起为 `data-media="none"`；句单页 / 导入 idle 三档无横向滚动，1180 确认栏纵向堆叠 |
 | C0 槽位零重排 | 25 | `max(n×0.82em, 1.1em)+8px` 槽宽公式与 1.1em 地板、逐字左缘恒定、`.tw` 裁切与滚尾、宽字母短词、交词前后布局静止、检查态不改宽、14 词长句三档不裁切且至少两行 |
-| C1 整句键盘 | 10 | 无拇指区、键位提示条、回车判分、检查态退格、已填槽回改、隐藏 `input.value` 同步、点画面不夺焦、检查态空格下一句 |
-| D 内联判定 | 10 | 失败/通过横幅与计数、5 秒撤销、撤销恢复、判分不落库、下一句落库与进度同步 |
-| I′ 遮挡区 | 5 | 听写控制条 / 素材卡两个入口打开同一弹窗；保存落库、听写页遮挡层出现、清除后不遮挡 |
-| E 复盘 | 10 | 三档堆叠与占比、错词整行跳回、勾选重练只重置选中句、继续听写剩 n、危险区二次确认 |
+| C1 整句键盘 | 15 | 无拇指区、键位提示条、回车检查、检查态退格、已填 / 跳过槽 Tab①② 视觉顺序聚焦与回改、隐藏 `input.value` 同步、点画面不夺焦、检查态空格下一句 |
+| D 内联检查 | 10 | 失败/通过横幅与计数、5 秒撤销、撤销恢复、检查不落库、下一句落库与进度同步 |
+| I′ 遮挡区 | 11 | 听写控制条 / 素材卡两个入口打开同一弹窗；弹窗内播放 / 暂停 / 进度、取消恢复播放态；保存落库、听写页遮挡层出现、清除后不遮挡 |
+| E 复盘 | 5 | 两态分布、听对率与直接 / 改后听对次级行、错词整行跳回、failed 候选「听写选中」深链且不写库 |
+| J 范围与游标 | 9 | `scope=failed` 只走 failed、`scope=all` 重新听写、中断游标与续读带、深链优先、游标回到中断句、复盘选中 ids 深链 |
 | G 设置 | 9 | role=dialog、焦点陷阱、Esc、播放三组档位、打开即高亮、四规则开关、严格模式禁用、改动即存、无听写模式项 |
-| F 句单核对 | 10 | 目录行与默认进度、行工具、循环/上下文开关、停靠视频、文本自动保存撤销、Enter 下一句、上一句、拆分步进/落库/撤销、边界步进、确认跳听写 |
-| F′ 导入 | 14 | idle 入口、选文件自动解析三步、done 双出口、取消停轮询、草稿态、失败重试复用文件、cli-off 恢复、手动 JSON、直接听写、解析中掉线恢复、连续 404 真实文案、无 JS 异常、done / cli-off 无占位残留 |
+| F 句单核对 | 18 | 目录行与默认进度、行工具、循环/上下文开关、停靠视频、显式保存与取消丢弃、时间框真实鼠标单击保存、Esc 在确认条 / 无确认条下的留下 / 丢弃、Enter 保存并下一句、上一句、拆分即时落库、±100ms 草稿、dirty 离开 / 切行确认、确认跳听写 |
+| F′ 导入 | 18 | idle 入口、播放探测、选文件自动解析三步、done 双出口、取消停轮询、草稿态、失败重试复用文件、cli-off 恢复、手动 JSON、直接听写、解析中掉线恢复、broken 文件拦截与仍然解析、连续 404 真实文案、无 JS 异常、无占位残留 |
 | I Console | 2 | sentences 路由加载；全程无 JS 异常 |
 | H 持久化 | 2 | 刷新后素材卡仍在；segments / attempts / settings 行数不变 |
 
@@ -43,8 +44,9 @@ node e2e/acceptance.mjs
 ## 关键设计决策
 
 - **种子写 IndexedDB v2，不走 UI**：media / sets / segments / attempts / settings 直接事务写入，
-  `segments.outcome` 是三档唯一事实源；不写任何 v1 `status`。种子含 audio + video，video 用
-  headless-shell 内 Canvas + MediaRecorder 生成的小 webm，保证遮挡编辑器能拿到 `videoWidth`。
+  `segments.outcome` 是两态 / 未听写唯一事实源；不写任何 v1 `status`。种子含 audio + video、
+  failed / rewritten-pass / null 组合与独立 `scope` 课程。video 用 headless-shell 内 Canvas +
+  MediaRecorder 生成的小 webm，保证遮挡编辑器能拿到 `videoWidth`；另构造不可解码的 broken mp4。
 - **同 URL 换 hash 必须先 about:blank 再进**：Vite 应用只换 hash 不会整页重载，旧屏模块态和
   输入缓冲会残留；`reloadNav()` 统一中转。
 - **单一整句模式**：不再写 `defaultMode`，也不切模式；听写页只有新 `SlotInput` 会话。
@@ -59,12 +61,14 @@ node e2e/acceptance.mjs
   v2 File），赋给 `input.files` 后派发真实 change。这样不依赖系统文件权限，也不引入 npm 依赖。
 - **键盘走真实 CDP Input 通道**：不是直接给 DOM 赋值；断言隐藏 `.slot-input-field` 的 value 时，
   槽内存的是归一化 token（例如 `time`），撤销恢复可能保留原始缓冲（例如 `The cat`）。
+- **播放探测 / broken 文件**：导入页先渲染 `.probe-hint`，再用离屏 `<video>` 验证首帧；
+  broken 文件走 `unplayable` 态，断言不建 media 草稿、不调 `/api/parse`，「仍然解析」后才建草稿。
 - **截图禁动画**：截图前注入
   `*{animation:none!important;transition:none!important}`，避免倒计时 / 过渡造成不确定。
 
 ## 截图
 
 每次完整跑输出到 `e2e/shots/`：`H-home.png`、`C0-slots.png`、`C1-typing.png`、
-`C1-checking.png`、`E-review.png`、`E-review-after-clear.png`、`G-settings.png`、
+`C1-checking.png`、`E-review.png`、`G-settings.png`、
 `I-prime-mask-dictation.png`、`F-sentences.png`、`F-prime-import-idle.png`、
 `F-prime-import-parsing.png`、`F-prime-import-done.png`、`F-prime-import-cli-off.png`。

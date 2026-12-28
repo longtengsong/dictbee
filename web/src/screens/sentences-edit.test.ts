@@ -1,15 +1,10 @@
-/**
- * 句单核对页 controller 回归（IMP-007/008/010/011）：自动保存 + 撤销、Enter 顺序前进、
- * 即时动作先 flush、边界单步与撤销、拆/并双向撤销、确认出口、路由离开 flush、视频区挂载清理。
- * node 环境：最小 DOM 桩 + 整模块 mock 仓储 / 出口 / Audition；不装 DOM 依赖。
- */
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 import type { Course, SegmentRow } from './sentences-edit.view'
 
-const { auditionPlayer, auditionInstances, repoMocks, ioMocks, toastMocks, zoneMocks, barMocks } = vi.hoisted(() => {
+const { auditionInstances, repoMocks, ioMocks, routerMocks, zoneMocks, barMocks, playerMock } = vi.hoisted(() => {
   const player = { __segmentPlayer: true }
   return {
-    auditionPlayer: player,
+    playerMock: player,
     auditionInstances: [] as Array<{ play: Mock; stop: Mock; setLoopOn: Mock; refreshSurface: Mock }>,
     repoMocks: {
       RepoError: class extends Error {
@@ -22,20 +17,23 @@ const { auditionPlayer, auditionInstances, repoMocks, ioMocks, toastMocks, zoneM
       mergeSegments: vi.fn(),
       setSetting: vi.fn(),
       splitSegment: vi.fn(),
-      updateSegmentBoundary: vi.fn(),
-      updateSegmentText: vi.fn(),
+      updateSegment: vi.fn(),
     },
     ioMocks: { confirmAndGo: vi.fn(), exportAndDownload: vi.fn() },
-    toastMocks: { showUndoToast: vi.fn() },
+    routerMocks: {
+      cancelPendingNavigation: vi.fn(),
+      proceedPendingNavigation: vi.fn(),
+      setLeaveGuard: vi.fn(),
+    },
     zoneMocks: { mountVideoZone: vi.fn() },
     barMocks: { backHtml: vi.fn(() => 'back'), setBarActHandler: vi.fn(), setBarContent: vi.fn(), setBarLead: vi.fn() },
   }
 })
 
 vi.mock('./app-bar', () => barMocks)
-vi.mock('../components/undo-toast', () => toastMocks)
 vi.mock('../components/video-zone', () => zoneMocks)
 vi.mock('./sentences-edit.io', () => ioMocks)
+vi.mock('../router', () => routerMocks)
 vi.mock('./sentences-edit.audition', () => ({
   Audition: class {
     constructor() {
@@ -46,7 +44,7 @@ vi.mock('./sentences-edit.audition', () => ({
     stop = vi.fn()
     setLoopOn = vi.fn()
     get player() {
-      return auditionPlayer
+      return playerMock
     }
   },
 }))
@@ -60,8 +58,7 @@ vi.mock('../storage/repo', async () => {
     mergeSegments: repoMocks.mergeSegments,
     setSetting: repoMocks.setSetting,
     splitSegment: repoMocks.splitSegment,
-    updateSegmentBoundary: repoMocks.updateSegmentBoundary,
-    updateSegmentText: repoMocks.updateSegmentText,
+    updateSegment: repoMocks.updateSegment,
   }
 })
 
@@ -113,14 +110,27 @@ const seg = (index: number, text = `Sentence ${index + 1} words.`): SegmentRow =
   lastActiveAt: 0,
 })
 
-function courseOf(): Course {
-  return { media, set, segments: [seg(0, 'She has a dog.'), seg(1, 'Next sentence.'), seg(2, 'Last sentence.')] }
+function courseOf(rows: SegmentRow[] = [seg(0, 'She has a dog.'), seg(1, 'Next sentence.'), seg(2, 'Last sentence.')]): Course {
+  return { media, set, segments: rows }
 }
 
 function stubRoot() {
-  const edit = { dataset: {}, innerHTML: '' }
+  const editView = { html: '', sets: 0 }
+  const edit = {
+    dataset: {},
+    get innerHTML() {
+      return editView.html
+    },
+    set innerHTML(value: string) {
+      editView.html = value
+      editView.sets += 1
+    },
+  }
   const dock = { dataset: {}, innerHTML: '', classList: { toggle: vi.fn() } }
   const listBody = { dataset: {}, innerHTML: '', scrollTop: 0 }
+  const rowEdit = { focus: vi.fn() }
+  const rowTime = { textContent: '0:00.0 – 0:04.0' }
+  const editActions = {}
   const root = {
     isConnected: true,
     innerHTML: '',
@@ -128,6 +138,12 @@ function stubRoot() {
     edit,
     dock,
     listBody,
+    rowEdit,
+    rowTime,
+    editActions,
+    get editSets() {
+      return editView.sets
+    },
     onclick: null as null | ((event: any) => void),
     onchange: null as null | ((event: any) => void),
     oninput: null as null | ((event: any) => void),
@@ -136,8 +152,11 @@ function stubRoot() {
       if (selector === '[data-ref="edit"]') return edit
       if (selector === '[data-ref="video-dock"]') return dock
       if (selector === '.list-body') return listBody
-      const id = /\[data-seg-id="([^"]+)"\]/.exec(selector)?.[1]
-      return id ? { scrollIntoView: vi.fn() } : null
+      if (selector === '.paper-row[data-current="true"] .time') return rowTime
+      if (selector === '.edit-actions') return editActions
+      if (selector.includes('[data-seg-id=') && selector.includes('[data-act="edit"]')) return rowEdit
+      if (selector.includes('[data-seg-id=')) return { scrollIntoView: vi.fn() }
+      return null
     },
     querySelectorAll(): unknown[] {
       return []
@@ -153,6 +172,10 @@ function stubRoot() {
     edit: typeof edit
     dock: typeof dock
     listBody: typeof listBody
+    rowEdit: typeof rowEdit
+    rowTime: typeof rowTime
+    editActions: typeof editActions
+    editSets: number
     onclick: ((event: any) => void) | null
     onchange: ((event: any) => void) | null
     oninput: ((event: any) => void) | null
@@ -163,30 +186,39 @@ function stubRoot() {
 }
 
 function textTarget(value: string) {
-  const target = new (globalThis.HTMLTextAreaElement as unknown as new() => {
-    dataset: Record<string, string>
-    value: string
-    matches: (selector: string) => boolean
-  })()
+  const Ctor = globalThis.HTMLTextAreaElement as unknown as new () => any
+  const target = new Ctor()
   target.dataset.ref = 'text-in'
   target.value = value
-  target.matches = (selector: string) => selector.includes('textarea[data-ref="text-in"]')
+  target.matches = () => true
   return target
 }
 
-function timeTarget(value: string, field: 'start' | 'end' = 'start') {
-  return {
-    dataset: { field },
-    value,
-    matches: (selector: string) => selector.includes('input.time-input'),
-  }
+function timeTarget(field: 'start' | 'end', value: string) {
+  const Ctor = globalThis.HTMLInputElement as unknown as new () => any
+  const target = new Ctor()
+  target.dataset.field = field
+  target.value = value
+  target.matches = (selector: string) => selector.includes('input.time-input:not(.split-time-input)')
+  return target
 }
 
 function splitTimeTarget(value: string) {
+  const Ctor = globalThis.HTMLInputElement as unknown as new () => any
+  const target = new Ctor()
+  target.dataset.ref = 'split-time'
+  target.value = value
+  target.matches = (selector: string) => selector.includes('input[data-ref="split-time"]')
+  return target
+}
+
+function savedRow(id: string, patch: { text?: string; startMs?: number; endMs?: number }) {
+  const row = courseOf().segments.find((item) => item.id === id)!
   return {
-    dataset: {},
-    value,
-    matches: (selector: string) => selector.includes('input[data-ref="split-time"]'),
+    ...row,
+    ...patch,
+    textSource: 'user' as const,
+    boundaryAdjusted: patch.startMs !== undefined || patch.endMs !== undefined,
   }
 }
 
@@ -195,11 +227,18 @@ async function loadScreen() {
   return sentencesEditScreen
 }
 
-async function mount(root = stubRoot(), openPanel = true) {
+async function mount(root = stubRoot(), openPanel = true, rows?: SegmentRow[], mediaKind: 'video' | 'audio' = 'video') {
   const screen = await loadScreen()
-  const course = courseOf()
+  const course = courseOf(rows)
+  course.media.kind = mediaKind
+  ;(repoMocks.getSettings as Mock).mockReset()
+  ;(repoMocks.getCourse as Mock).mockReset()
+  ;(repoMocks.updateSegment as Mock).mockReset()
   ;(repoMocks.getSettings as Mock).mockResolvedValue({ rate: 1, loopTimes: 3, loopGapMs: 600 })
   ;(repoMocks.getCourse as Mock).mockResolvedValue(course)
+  ;(repoMocks.updateSegment as Mock).mockImplementation(async (id: string, patch: { text?: string }) =>
+    savedRow(id, patch),
+  )
   screen(root, { setId })
   await vi.advanceTimersByTimeAsync(0)
   if (openPanel) {
@@ -211,13 +250,17 @@ async function mount(root = stubRoot(), openPanel = true) {
 
 const htmlOf = (root: ReturnType<typeof stubRoot>) => (root as unknown as { edit: { innerHTML: string } }).edit.innerHTML
 
-const lastToast = () => (toastMocks.showUndoToast as Mock).mock.calls.at(-1)?.[0] as { message: string; onUndo?: () => Promise<void> }
-
 beforeEach(() => {
   vi.useFakeTimers()
   vi.resetModules()
   vi.clearAllMocks()
-  zoneMocks.mountVideoZone.mockImplementation(() => ({ destroy: vi.fn(), video: { className: '' } }))
+  zoneMocks.mountVideoZone.mockImplementation(() => ({ destroy: vi.fn(), video: { className: '', dataset: { media: 'video' } } }))
+  const storage = new Map<string, string>()
+  vi.stubGlobal('sessionStorage', {
+    getItem: vi.fn((key: string) => storage.get(key) ?? null),
+    setItem: vi.fn((key: string, value: string) => void storage.set(key, value)),
+    removeItem: vi.fn((key: string) => void storage.delete(key)),
+  })
   vi.stubGlobal('CSS', { escape: (value: string) => value })
   vi.stubGlobal('window', {
     setTimeout: globalThis.setTimeout,
@@ -227,12 +270,8 @@ beforeEach(() => {
   })
   vi.stubGlobal('document', { activeElement: null } as unknown as Document)
   vi.stubGlobal('HTMLElement', class StubElement { isConnected = true })
-  vi.stubGlobal('HTMLInputElement', class StubInput { isConnected = true })
-  vi.stubGlobal('HTMLTextAreaElement', class StubText {
-    dataset = {}
-    value = ''
-    matches = () => false
-  })
+  vi.stubGlobal('HTMLInputElement', class StubInput { isConnected = true; dataset = {}; value = ''; matches = () => false })
+  vi.stubGlobal('HTMLTextAreaElement', class StubText { isConnected = true; dataset = {}; value = '' })
 })
 
 afterEach(() => {
@@ -240,412 +279,311 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-describe('句单核对 controller · 文本自动保存（IMP-008）', () => {
-  it('进入页默认选中第一句，pill 按 1 / N 起步', async () => {
+describe('句单核对 controller · 显式保存（IMP-008）', () => {
+  it('进入页默认选中第一句，pill 按 1 / N 起步，不自动打开面板', async () => {
     const { root } = await mount(stubRoot(), false)
     expect(htmlOf(root)).toContain('data-seg-id="set-1:0" data-current="true"')
     expect(htmlOf(root)).toContain('已核 1 / 3')
     expect(htmlOf(root)).not.toContain('data-ref="text-in"')
   })
 
-  it('blur/change 先写库，再弹「已保存」；撤销写回旧文本', async () => {
+  it('文本和时间输入只改草稿，点保存才 updateSegment 一次并收面板、焦点回该行', async () => {
     const { root, course } = await mount()
-    ;(repoMocks.updateSegmentText as Mock).mockImplementation(async (id: string, text: string) => {
-      const row = course.segments.find((item) => item.id === id)!
-      return { ...row, text, textSource: 'user' as const }
+    ;(repoMocks.updateSegment as Mock).mockImplementation(async (id: string, patch: any) => {
+      Object.assign(course.segments[0], savedRow(id, patch))
+      return savedRow(id, patch)
     })
-    const target = textTarget('She has a cat.')
-    root.oninput?.({ target: target as unknown as Event })
-    root.onchange?.({ target: target as unknown as Event })
+    const text = textTarget('She has a cat.')
+    root.oninput?.({ target: text })
+    const time = timeTarget('start', '0:00.9')
+    const before = htmlOf(root)
+    root.oninput?.({ target: time })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(repoMocks.updateSegment).not.toHaveBeenCalled()
+    expect(htmlOf(root)).toBe(before) // 时间 input 只定点派生，不重建 .edit / .edit-actions
+    root.fireClick({ act: 'save' })
     await vi.advanceTimersByTimeAsync(0)
     await vi.advanceTimersByTimeAsync(0)
-    expect(repoMocks.updateSegmentText).toHaveBeenCalledWith('set-1:0', 'She has a cat.')
-    expect(toastMocks.showUndoToast).toHaveBeenCalledWith(expect.objectContaining({ message: '已保存', undoLabel: '撤销' }))
-    await lastToast().onUndo?.()
-    await vi.advanceTimersByTimeAsync(0)
-    await vi.advanceTimersByTimeAsync(0)
-    expect(repoMocks.updateSegmentText).toHaveBeenLastCalledWith('set-1:0', 'She has a dog.')
+    expect(repoMocks.updateSegment).toHaveBeenCalledTimes(1)
+    expect(repoMocks.updateSegment).toHaveBeenCalledWith('set-1:0', {
+      text: 'She has a cat.',
+      startMs: 900,
+      endMs: 4000,
+    })
+    expect(htmlOf(root)).not.toContain('data-ref="text-in"')
+    const rowEdit = (root as unknown as { rowEdit: { focus: Mock } }).rowEdit
+    expect(rowEdit.focus).toHaveBeenCalled()
   })
 
-  it('Enter 保存并前进到下一句；Shift+Enter 只换行不保存', async () => {
-    const { root, course } = await mount()
-    ;(repoMocks.updateSegmentText as Mock).mockImplementation(async (id: string, text: string) => {
-      const row = course.segments.find((item) => item.id === id)!
-      return { ...row, text, textSource: 'user' as const }
-    })
-    const target = textTarget('She has a cat.')
-    root.oninput?.({ target: target as unknown as Event })
-    root.onkeydown?.({ target: target as unknown as Event, key: 'Enter', shiftKey: false, preventDefault: vi.fn() })
+  it('时间 input 非法时保留原文草稿并显示格式错误，不写库', async () => {
+    const { root } = await mount()
+    root.oninput?.({ target: timeTarget('start', '1:2.5') })
+    expect(htmlOf(root)).toContain('data-ref="text-in"')
+    root.fireClick({ act: 'save' })
     await vi.advanceTimersByTimeAsync(0)
-    await vi.advanceTimersByTimeAsync(0)
-    await vi.advanceTimersByTimeAsync(0)
-    expect(repoMocks.updateSegmentText).toHaveBeenCalledWith('set-1:0', 'She has a cat.')
-    expect(htmlOf(root)).toContain('data-seg-id="set-1:1" data-current="true"')
-    expect(htmlOf(root)).toContain('已核 2 / 3')
-
-    const shift = textTarget('She has a cat.')
-    root.oninput?.({ target: shift as unknown as Event })
-    root.onkeydown?.({ target: shift as unknown as Event, key: 'Enter', shiftKey: true, preventDefault: vi.fn() })
-    await vi.advanceTimersByTimeAsync(0)
-    expect(htmlOf(root)).toContain('data-seg-id="set-1:1" data-current="true"')
+    expect(repoMocks.updateSegment).not.toHaveBeenCalled()
+    expect(htmlOf(root)).toContain('data-ref="text-in"')
+    expect(htmlOf(root)).toContain('data-act="save"')
   })
 
-  it('Enter 且 isComposing=true 时不前进、不落库、不重渲染', async () => {
-    const { root, course } = await mount()
-    const target = textTarget('She has a cat.')
-    root.oninput?.({ target: target as unknown as Event })
-    root.onkeydown?.({
-      target: target as unknown as Event,
-      key: 'Enter',
-      shiftKey: false,
-      isComposing: true,
-      keyCode: 229,
-      preventDefault: vi.fn(),
-    })
+  it('时间 input 即时更新当前行内时间，且 .edit-actions 节点同一', async () => {
+    const { root } = await mount()
+    const beforeHtml = htmlOf(root)
+    const beforeSets = root.editSets
+    const beforeActions = root.editActions
+    root.oninput?.({ target: timeTarget('start', '0:01.7') })
+    expect(htmlOf(root)).toBe(beforeHtml)
+    expect(root.editSets).toBe(beforeSets)
+    expect(root.rowTime.textContent).toBe('0:01.7 – 0:04.0')
+    expect(root.editActions).toBe(beforeActions)
+  })
+
+  it('取消 / Esc 回滚草稿，不写库', async () => {
+    const { root } = await mount()
+    root.oninput?.({ target: textTarget('Unsaved text.') })
+    root.fireClick({ act: 'cancel' })
     await vi.advanceTimersByTimeAsync(0)
-    expect(repoMocks.updateSegmentText).not.toHaveBeenCalled()
-    expect(course.segments[0]!.text).toBe('She has a dog.')
+    expect(repoMocks.updateSegment).not.toHaveBeenCalled()
+    expect(htmlOf(root)).not.toContain('data-ref="text-in"')
+    root.fireClick({ act: 'edit', segId: 'set-1:0' })
+    await vi.advanceTimersByTimeAsync(0)
+    const text = textTarget('Esc text.')
+    root.oninput?.({ target: text })
+    root.onkeydown?.({ target: text, key: 'Escape', preventDefault: vi.fn() })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(repoMocks.updateSegment).not.toHaveBeenCalled()
+    expect(htmlOf(root)).not.toContain('data-ref="text-in"')
+  })
+
+  it('确认条可见时 Esc 留下：route pending 取消且草稿保留', async () => {
+    const { root } = await mount()
+    const guard = (routerMocks.setLeaveGuard as Mock).mock.calls.at(-1)?.[0] as () => boolean
+    root.oninput?.({ target: textTarget('Esc keeps draft.') })
+    expect(guard()).toBe(false)
+    expect(htmlOf(root)).toContain('class="dirty-bar" role="alert"')
+    root.onkeydown?.({ key: 'Escape', preventDefault: vi.fn() })
+    expect(routerMocks.cancelPendingNavigation).toHaveBeenCalledTimes(1)
+    expect(routerMocks.proceedPendingNavigation).not.toHaveBeenCalled()
+    expect(repoMocks.updateSegment).not.toHaveBeenCalled()
+    expect(htmlOf(root)).not.toContain('class="dirty-bar" role="alert"')
+    expect(htmlOf(root)).toContain('data-ref="text-in"')
+    expect(htmlOf(root)).toContain('Esc keeps draft.')
+  })
+
+  it('确认条可见时 Esc 留下：被暂留动作取消且面板保留', async () => {
+    const { root } = await mount()
+    root.oninput?.({ target: textTarget('Action Esc keeps draft.') })
+    root.fireClick({ act: 'export' })
+    expect(htmlOf(root)).toContain('class="dirty-bar" role="alert"')
+    root.onkeydown?.({ key: 'Escape', preventDefault: vi.fn() })
+    expect(routerMocks.cancelPendingNavigation).not.toHaveBeenCalled()
+    expect(routerMocks.proceedPendingNavigation).not.toHaveBeenCalled()
+    expect(repoMocks.updateSegment).not.toHaveBeenCalled()
+    expect(htmlOf(root)).not.toContain('class="dirty-bar" role="alert"')
+    expect(htmlOf(root)).toContain('data-ref="text-in"')
+    expect(htmlOf(root)).toContain('Action Esc keeps draft.')
+  })
+
+  it('保存失败显示面板内 alert，面板保留且不切行', async () => {
+    const { root } = await mount()
+    ;(repoMocks.updateSegment as Mock).mockRejectedValueOnce(new repoMocks.RepoError(['句文本不能为空']))
+    root.oninput?.({ target: textTarget('Save will fail.') })
+    root.fireClick({ act: 'save' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(htmlOf(root)).toContain('class="edit-error" role="alert"')
+    expect(htmlOf(root)).toContain('句文本不能为空')
+    expect(htmlOf(root)).toContain('data-ref="text-in"')
     expect(htmlOf(root)).toContain('data-seg-id="set-1:0" data-current="true"')
   })
 
-  it('在途文本写完成后再触发 flush，会补写期间的新草稿', async () => {
-    const { root, course } = await mount()
-    let releaseFirst!: () => void
-    const firstGate = new Promise<void>((resolve) => {
-      releaseFirst = resolve
-    })
-    let call = 0
-    ;(repoMocks.updateSegmentText as Mock).mockImplementation(async (id: string, text: string) => {
-      call += 1
-      if (call === 1) await firstGate
-      const row = course.segments.find((item) => item.id === id)!
-      row.text = text
-      return { ...row, text, textSource: 'user' as const }
-    })
-    root.oninput?.({ target: textTarget('First pending text.') as unknown as Event })
-    root.onchange?.({ target: textTarget('First pending text.') as unknown as Event })
+  it('textarea Enter 保存并下一句；无改动不写库；Shift+Enter 只换行；isComposing 守卫', async () => {
+    const { root } = await mount()
+    const composing = textTarget('She has a cat.')
+    root.oninput?.({ target: composing })
+    root.onkeydown?.({ target: composing, key: 'Enter', shiftKey: false, isComposing: true, keyCode: 229, preventDefault: vi.fn() })
     await vi.advanceTimersByTimeAsync(0)
-    expect(repoMocks.updateSegmentText).toHaveBeenCalledTimes(1)
-    root.oninput?.({ target: textTarget('Second pending text.') as unknown as Event })
-    root.onchange?.({ target: textTarget('Second pending text.') as unknown as Event })
-    releaseFirst()
+    expect(repoMocks.updateSegment).not.toHaveBeenCalled()
+    root.onkeydown?.({ target: textTarget('She has a cat.'), key: 'Enter', shiftKey: true, preventDefault: vi.fn() })
     await vi.advanceTimersByTimeAsync(0)
-    await vi.advanceTimersByTimeAsync(0)
-    await vi.advanceTimersByTimeAsync(0)
-    expect(repoMocks.updateSegmentText).toHaveBeenCalledTimes(2)
-    expect(repoMocks.updateSegmentText).toHaveBeenLastCalledWith('set-1:0', 'Second pending text.')
-    expect(course.segments[0]!.text).toBe('Second pending text.')
-  })
-
-  it('nav-prev / nav-next 先 flush 当前草稿，再切换目标行', async () => {
-    const { root, course } = await mount()
-    root.fireClick({ act: 'edit', segId: 'set-1:1' })
-    await vi.advanceTimersByTimeAsync(0)
-    ;(repoMocks.updateSegmentText as Mock).mockImplementation(async (id: string, text: string) => {
-      const row = course.segments.find((item) => item.id === id)!
-      return { ...row, text, textSource: 'user' as const }
-    })
-    const target = textTarget('Next sentence rewritten.')
-    root.oninput?.({ target: target as unknown as Event })
-    root.fireClick({ act: 'nav-prev' })
-    await vi.advanceTimersByTimeAsync(0)
-    await vi.advanceTimersByTimeAsync(0)
-    await vi.advanceTimersByTimeAsync(0)
-    expect(repoMocks.updateSegmentText).toHaveBeenCalledWith('set-1:1', 'Next sentence rewritten.')
-    expect(htmlOf(root)).toContain('data-seg-id="set-1:0" data-current="true"')
-    expect(htmlOf(root)).toContain('已核 1 / 3')
-
-    root.fireClick({ act: 'nav-next' })
-    await vi.advanceTimersByTimeAsync(0)
-    await vi.advanceTimersByTimeAsync(0)
+    expect(repoMocks.updateSegment).not.toHaveBeenCalled()
+    root.onkeydown?.({ target: textTarget('She has a cat.'), key: 'Enter', shiftKey: false, preventDefault: vi.fn() })
+    await vi.advanceTimersByTimeAsync(10)
+    expect(repoMocks.updateSegment).toHaveBeenCalledWith('set-1:0', { text: 'She has a cat.' })
     expect(htmlOf(root)).toContain('data-seg-id="set-1:1" data-current="true"')
     expect(htmlOf(root)).toContain('已核 2 / 3')
-  })
 
-  it('路由离开 flush 未落库草稿', async () => {
-    const { root, course } = await mount()
-    ;(repoMocks.updateSegmentText as Mock).mockImplementation(async (id: string, text: string) => {
-      const row = course.segments.find((item) => item.id === id)!
-      return { ...row, text, textSource: 'user' as const }
-    })
-    const target = textTarget('She has a cat.')
-    root.oninput?.({ target: target as unknown as Event })
-    const listener = (window.addEventListener as Mock).mock.calls.find(([type]) => type === 'hashchange')?.[1] as () => void
-    listener()
-    await vi.advanceTimersByTimeAsync(0)
-    await vi.advanceTimersByTimeAsync(0)
-    expect(repoMocks.updateSegmentText).toHaveBeenCalledWith('set-1:0', 'She has a cat.')
-  })
-
-  it('路由离开时，非空草稿写失败会提示未保存', async () => {
-    const { root } = await mount()
-    ;(repoMocks.updateSegmentText as Mock).mockRejectedValue(new repoMocks.RepoError(['句文本不能为空']))
-    const target = textTarget('')
-    root.oninput?.({ target: target as unknown as Event })
-    const listener = (window.addEventListener as Mock).mock.calls.find(([type]) => type === 'hashchange')?.[1] as () => void
-    listener()
-    await vi.advanceTimersByTimeAsync(0)
-    await vi.advanceTimersByTimeAsync(0)
-    expect(repoMocks.updateSegmentText).toHaveBeenCalledWith('set-1:0', '')
-    expect(toastMocks.showUndoToast).toHaveBeenCalledWith({ message: '有一句未保存：' })
-  })
-
-  it('hashchange 离开句单页会停止试听并销毁视频区', async () => {
-    await mount()
-    const zone = (zoneMocks.mountVideoZone as Mock).mock.results.at(-1)!.value as { destroy: Mock }
-    const audition = auditionInstances.at(-1)!
-    const stopsBefore = audition.stop.mock.calls.length
-    const listener = (window.addEventListener as Mock).mock.calls.find(([type]) => type === 'hashchange')?.[1] as
-      | ((event: Event) => void)
-      | undefined
-    listener?.({ type: 'hashchange', newURL: 'http://localhost/#/home' } as unknown as Event)
-    await vi.advanceTimersByTimeAsync(0)
-    expect(audition.stop.mock.calls.length).toBe(stopsBefore + 1)
-    expect(zone.destroy).toHaveBeenCalledTimes(1)
-  })
-})
-
-describe('句单核对 controller · 边界编辑', () => {
-  it('±100ms 即时落库；越界写被真实仓储口径拒绝并提示', async () => {
-    const { root, course } = await mount()
-    ;(repoMocks.updateSegmentBoundary as Mock).mockImplementation(async (id: string, patch: { startMs: number; endMs: number }) => {
-      if (patch.startMs < 0 || patch.startMs >= patch.endMs) {
-        throw new repoMocks.RepoError([`startMs(${patch.startMs}) 不能为负数`])
-      }
-      const row = course.segments.find((item) => item.id === id)!
-      return { ...row, ...patch, boundaryAdjusted: true }
-    })
-    root.fireClick({ act: 'step', field: 'start', dir: '-1' })
-    await vi.advanceTimersByTimeAsync(0)
-    await vi.advanceTimersByTimeAsync(0)
-    expect(repoMocks.updateSegmentBoundary).toHaveBeenCalledWith('set-1:0', { startMs: -100, endMs: 4_000 })
-    expect(htmlOf(root)).toContain('startMs(-100) 不能为负数')
-    expect(toastMocks.showUndoToast).not.toHaveBeenCalled()
-  })
-
-  it('清空时间输入被拒绝，不把空串当作 0 落库', async () => {
-    const { root } = await mount()
-    root.onchange?.({ target: timeTarget('') as unknown as Event })
-    await vi.advanceTimersByTimeAsync(0)
-    expect(repoMocks.updateSegmentBoundary).not.toHaveBeenCalled()
-    expect(htmlOf(root)).toContain('请输入时间')
-  })
-
-  it('非整数 / 负数时间输入被拒绝，不落库', async () => {
-    const { root } = await mount()
-    root.onchange?.({ target: timeTarget('1.5') as unknown as Event })
-    await vi.advanceTimersByTimeAsync(0)
-    expect(repoMocks.updateSegmentBoundary).not.toHaveBeenCalled()
-    expect(htmlOf(root)).toContain('时间必须是 ≥0 的整数毫秒（收到「1.5」）')
-    root.onchange?.({ target: timeTarget('-100') as unknown as Event })
-    await vi.advanceTimersByTimeAsync(0)
-    expect(repoMocks.updateSegmentBoundary).not.toHaveBeenCalled()
-    expect(htmlOf(root)).toContain('时间必须是 ≥0 的整数毫秒（收到「-100」）')
-  })
-
-  it('合法整毫秒时间输入按输入字段落库', async () => {
-    const { root, course } = await mount()
-    ;(repoMocks.updateSegmentBoundary as Mock).mockImplementation(async (id: string, patch: { startMs: number; endMs: number }) => {
-      const row = course.segments.find((item) => item.id === id)!
-      return { ...row, ...patch, boundaryAdjusted: true }
-    })
-    root.onchange?.({ target: timeTarget('500', 'start') as unknown as Event })
-    await vi.advanceTimersByTimeAsync(0)
-    expect(repoMocks.updateSegmentBoundary).toHaveBeenLastCalledWith('set-1:0', { startMs: 500, endMs: 4_000 })
-    root.onchange?.({ target: timeTarget('4500', 'end') as unknown as Event })
-    await vi.advanceTimersByTimeAsync(0)
-    expect(repoMocks.updateSegmentBoundary).toHaveBeenLastCalledWith('set-1:0', { startMs: 500, endMs: 4_500 })
-  })
-
-  it('末句 Enter 先 flush，再提示已是最后一句', async () => {
-    const { root, course } = await mount()
-    root.fireClick({ act: 'edit', segId: 'set-1:2' })
-    await vi.advanceTimersByTimeAsync(0)
-    ;(repoMocks.updateSegmentText as Mock).mockImplementation(async (id: string, text: string) => {
-      const row = course.segments.find((item) => item.id === id)!
-      row.text = text
-      return { ...row, text, textSource: 'user' as const }
-    })
-    const target = textTarget('Last sentence rewritten.')
-    root.oninput?.({ target: target as unknown as Event })
-    root.onkeydown?.({ target: target as unknown as Event, key: 'Enter', shiftKey: false, preventDefault: vi.fn() })
-    await vi.advanceTimersByTimeAsync(0)
-    await vi.advanceTimersByTimeAsync(0)
-    await vi.advanceTimersByTimeAsync(0)
-    expect(repoMocks.updateSegmentText).toHaveBeenCalledWith('set-1:2', 'Last sentence rewritten.')
+    root.onkeydown?.({ target: textTarget('Next sentence.'), key: 'Enter', shiftKey: false, preventDefault: vi.fn() })
+    await vi.advanceTimersByTimeAsync(10)
+    expect(repoMocks.updateSegment).toHaveBeenCalledTimes(1)
     expect(htmlOf(root)).toContain('data-seg-id="set-1:2" data-current="true"')
-    expect(htmlOf(root)).toContain('已是最后一句')
-  })
-
-  it('paper-row 不是可交互容器，Enter 不触发顺序前进', async () => {
-    const { root } = await mount(stubRoot(), false)
-    root.onkeydown?.({
-      target: {
-        matches: (selector: string) => selector.includes('.paper-row[data-seg-id]'),
-        closest: () => null,
-      },
-      key: 'Enter',
-      preventDefault: vi.fn(),
-    })
-    await vi.advanceTimersByTimeAsync(0)
-    expect(htmlOf(root)).toContain('data-seg-id="set-1:0" data-current="true"')
   })
 })
 
-describe('句单核对 controller · 拆分与并句（IMP-011）', () => {
-  it('撤销拆分先 flush 当前文本草稿，再执行并句', async () => {
-    const { root, course } = await mount()
-    ;(repoMocks.updateSegmentText as Mock).mockImplementation(async (id: string, text: string) => {
-      const row = course.segments.find((item) => item.id === id)!
-      row.text = text
-      return { ...row, text, textSource: 'user' as const }
-    })
-    ;(repoMocks.splitSegment as Mock).mockResolvedValue([
-      { ...seg(0, 'She has'), startMs: 0, endMs: 1900 },
-      { ...seg(1, 'a dog.'), startMs: 1900, endMs: 4000 },
-    ])
-    root.fireClick({ act: 'split', segId: 'set-1:0' })
-    await vi.advanceTimersByTimeAsync(0)
-    root.fireClick({ act: 'split-confirm' })
-    await vi.advanceTimersByTimeAsync(0)
-    await vi.advanceTimersByTimeAsync(0)
-    const splitToast = lastToast()
-    root.oninput?.({ target: textTarget('She has a cat.') as unknown as Event })
-    ;(repoMocks.mergeSegments as Mock).mockResolvedValue({ ...seg(0, 'She has a cat.'), startMs: 0, endMs: 4_000 })
-    await splitToast.onUndo?.()
-    await vi.advanceTimersByTimeAsync(0)
-    await vi.advanceTimersByTimeAsync(0)
-    expect(repoMocks.updateSegmentText).toHaveBeenCalledWith('set-1:0', 'She has a cat.')
-    expect(repoMocks.mergeSegments).toHaveBeenCalledWith('set-1:0', 'set-1:1')
-    const mergeOrder = (repoMocks.mergeSegments as Mock).mock.invocationCallOrder.at(-1)!
-    const writeOrder = (repoMocks.updateSegmentText as Mock).mock.invocationCallOrder.at(-1)!
-    expect(writeOrder).toBeLessThan(mergeOrder)
+describe('句单核对 controller · 未保存修改确认（IMP-012）', () => {
+  it('dirty 时切换行 / 时间轴 / 拆分 / 导出 / 确认显示确认条', async () => {
+    const { root } = await mount()
+    root.oninput?.({ target: textTarget('Dirty text.') })
+    const acts = ['tl', 'split', 'export', 'confirm']
+    for (const act of acts) {
+      const action = await mount()
+      const { root: actionRoot } = action
+      actionRoot.oninput?.({ target: textTarget(`Dirty for ${act}.`) })
+      if (act === 'tl') actionRoot.fireClick({ act, idx: '1' })
+      else if (act === 'split') actionRoot.fireClick({ act, segId: 'set-1:1' })
+      else actionRoot.fireClick({ act })
+      expect(htmlOf(actionRoot)).toContain('class="dirty-bar" role="alert"')
+      expect(htmlOf(actionRoot)).toContain('有未保存的修改')
+      expect(htmlOf(actionRoot)).toContain('data-act="leave-save"')
+      expect(htmlOf(actionRoot)).toContain('data-act="leave-discard"')
+      expect(htmlOf(actionRoot)).toContain('data-act="leave-stay"')
+    }
+    expect(repoMocks.updateSegment).not.toHaveBeenCalled()
   })
 
-  it('拆分 ±100ms 只改预览不落库；confirm 才拆分，撤销并回原句', async () => {
+  it('路由离开经 setLeaveGuard：dirty 返回 false 并渲染确认条；leave-save 成功后继续导航', async () => {
+    const { root } = await mount()
+    const guard = (routerMocks.setLeaveGuard as Mock).mock.calls.at(-1)?.[0] as () => boolean
+    root.oninput?.({ target: textTarget('Route dirty.') })
+    expect(guard()).toBe(false)
+    expect(htmlOf(root)).toContain('class="dirty-bar" role="alert"')
+    root.fireClick({ act: 'leave-save' })
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(repoMocks.updateSegment).toHaveBeenCalledWith('set-1:0', { text: 'Route dirty.' })
+    expect(routerMocks.proceedPendingNavigation).toHaveBeenCalledTimes(1)
+  })
+
+  it('路由 leave-stay 调 cancelPendingNavigation 一次', async () => {
+    const { root } = await mount()
+    const guard = (routerMocks.setLeaveGuard as Mock).mock.calls.at(-1)?.[0] as () => boolean
+    root.oninput?.({ target: textTarget('Stay dirty.') })
+    expect(guard()).toBe(false)
+    root.fireClick({ act: 'leave-stay' })
+    expect(routerMocks.cancelPendingNavigation).toHaveBeenCalledTimes(1)
+    expect(routerMocks.proceedPendingNavigation).not.toHaveBeenCalled()
+    expect(htmlOf(root)).not.toContain('class="dirty-bar"')
+  })
+
+  it('路由放弃修改调 proceedPendingNavigation 一次，不取消导航、不写库', async () => {
+    const { root } = await mount()
+    const guard = (routerMocks.setLeaveGuard as Mock).mock.calls.at(-1)?.[0] as () => boolean
+    root.oninput?.({ target: textTarget('Discard dirty.') })
+    expect(guard()).toBe(false)
+    root.fireClick({ act: 'leave-discard' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(routerMocks.proceedPendingNavigation).toHaveBeenCalledTimes(1)
+    expect(routerMocks.cancelPendingNavigation).not.toHaveBeenCalled()
+    expect(repoMocks.updateSegment).not.toHaveBeenCalled()
+  })
+
+  it('pagehide dirty 存 sessionStorage，重入恢复草稿并提示', async () => {
+    const first = await mount()
+    first.root.oninput?.({ target: textTarget('Reload draft.') })
+    const listener = (window.addEventListener as Mock).mock.calls.find(([type]) => type === 'pagehide')?.[1] as () => void
+    listener()
+    expect(sessionStorage.setItem).toHaveBeenCalledWith(
+      'dictbee.sentenceDraft.set-1',
+      expect.stringContaining('"text":"Reload draft."'),
+    )
+
+    const second = stubRoot()
+    const screen = await loadScreen()
+    ;(repoMocks.getSettings as Mock).mockResolvedValue({ rate: 1, loopTimes: 3, loopGapMs: 600 })
+    ;(repoMocks.getCourse as Mock).mockResolvedValue(courseOf())
+    screen(second, { setId })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(htmlOf(second)).toContain('data-seg-id="set-1:0" data-current="true"')
+    expect(htmlOf(second)).toContain('已恢复上次未保存的修改')
+    expect(htmlOf(second)).toContain('data-ref="text-in"')
+  })
+})
+
+describe('句单核对 controller · 拆分 / 并句 / 生命周期', () => {
+  it('拆分确认即时落库，没有撤销倒计时', async () => {
+    const first = seg(0, 'First half.')
+    const second = seg(1, 'Second half.')
     const { root } = await mount()
     root.fireClick({ act: 'split', segId: 'set-1:0' })
     await vi.advanceTimersByTimeAsync(0)
-    await vi.advanceTimersByTimeAsync(0)
-    expect(htmlOf(root)).toContain('data-ref="split-panel"')
-    ;(repoMocks.updateSegmentBoundary as Mock).mockClear()
-    root.fireClick({ act: 'split-step', dir: '-1' })
-    await vi.advanceTimersByTimeAsync(0)
-    expect(repoMocks.updateSegmentBoundary).not.toHaveBeenCalled()
-    expect(htmlOf(root)).toContain('value="1900"')
-    ;(repoMocks.splitSegment as Mock).mockResolvedValue([
-      { ...seg(0, 'She has'), startMs: 0, endMs: 1900 },
-      { ...seg(1, 'a dog.'), startMs: 1900, endMs: 4000 },
-    ])
+    const before = htmlOf(root)
+    root.oninput?.({ target: splitTimeTarget('0:02.5') })
+    expect(htmlOf(root)).toBe(before) // 拆分 input 不重建 .split-actions
+    ;(repoMocks.splitSegment as Mock).mockResolvedValue([first, second])
     root.fireClick({ act: 'split-confirm' })
     await vi.advanceTimersByTimeAsync(0)
     await vi.advanceTimersByTimeAsync(0)
-    expect(repoMocks.splitSegment).toHaveBeenCalledWith('set-1:0', 2, 1900)
-    expect(toastMocks.showUndoToast).toHaveBeenCalledWith(expect.objectContaining({ message: '已拆分为两句' }))
-    ;(repoMocks.mergeSegments as Mock).mockResolvedValue({ ...seg(0, 'She has a dog.'), startMs: 0, endMs: 4_000 })
-    await lastToast().onUndo?.()
-    await vi.advanceTimersByTimeAsync(0)
-    await vi.advanceTimersByTimeAsync(0)
-    expect(repoMocks.mergeSegments).toHaveBeenCalledWith('set-1:0', 'set-1:1')
+    expect(repoMocks.splitSegment).toHaveBeenCalledWith('set-1:0', 2, 2500)
+    expect(htmlOf(root)).not.toContain('panel-undo')
+    expect(htmlOf(root)).not.toContain('undo-toast')
   })
 
-  it('非法拆分点输入被拒绝，不触发拆分', async () => {
+  it('±100ms 起点变负提示起点不能小于 0', async () => {
+    const rows = [seg(0, 'Tiny start.')]
+    rows[0].startMs = 50
+    const { root } = await mount(undefined, true, rows)
+    root.fireClick({ act: 'step', field: 'start', dir: '-1' })
+    expect(htmlOf(root)).toContain('起点不能小于 0')
+    expect(repoMocks.updateSegment).not.toHaveBeenCalled()
+  })
+
+  it('收起编辑经确认条放弃修改后不再重新展开', async () => {
     const { root } = await mount()
-    root.fireClick({ act: 'split', segId: 'set-1:0' })
+    root.oninput?.({ target: textTarget('Collapse after discard.') })
+    root.fireClick({ act: 'edit', segId: 'set-1:0' })
+    expect(htmlOf(root)).toContain('class="dirty-bar" role="alert"')
+    root.fireClick({ act: 'leave-discard' })
     await vi.advanceTimersByTimeAsync(0)
-    await vi.advanceTimersByTimeAsync(0)
-    root.onchange?.({ target: splitTimeTarget('1.5') as unknown as Event })
-    await vi.advanceTimersByTimeAsync(0)
-    expect(repoMocks.splitSegment).not.toHaveBeenCalled()
-    expect(htmlOf(root)).toContain('拆分点必须是 ≥0 的整数毫秒（收到「1.5」）')
-    expect(htmlOf(root)).toContain('value="2000"')
+    expect(htmlOf(root)).not.toContain('data-ref="text-in"')
+    expect(htmlOf(root)).toContain('data-seg-id="set-1:0" data-current="true"')
   })
 
-  it('±100ms 调整后前 / 后半试听共用同一预览边界（含钳界）', async () => {
-    const { root, course } = await mount()
-    root.fireClick({ act: 'split', segId: 'set-1:0' })
-    await vi.advanceTimersByTimeAsync(0)
-    await vi.advanceTimersByTimeAsync(0)
-    const audition = auditionInstances.at(-1)!
-
-    root.fireClick({ act: 'split-audition', half: 'a' })
-    expect(audition.play).toHaveBeenLastCalledWith(course.media.blob, 0, 2_000)
-    root.fireClick({ act: 'split-audition', half: 'b' })
-    expect(audition.play).toHaveBeenLastCalledWith(course.media.blob, 2_000, 4_000)
-
-    root.fireClick({ act: 'split-step', dir: '-1' })
-    await vi.advanceTimersByTimeAsync(0)
-    root.fireClick({ act: 'split-audition', half: 'a' })
-    expect(audition.play).toHaveBeenLastCalledWith(course.media.blob, 0, 1_900)
-    root.fireClick({ act: 'split-audition', half: 'b' })
-    expect(audition.play).toHaveBeenLastCalledWith(course.media.blob, 1_900, 4_000)
-
-    root.onchange?.({ target: splitTimeTarget('50') as unknown as Event })
-    await vi.advanceTimersByTimeAsync(0)
-    root.fireClick({ act: 'split-audition', half: 'a' })
-    expect(audition.play).toHaveBeenLastCalledWith(course.media.blob, 0, 100)
-    root.fireClick({ act: 'split-audition', half: 'b' })
-    expect(audition.play).toHaveBeenLastCalledWith(course.media.blob, 100, 4_000)
-  })
-
-  it('并句立即落库；撤销重新拆回两句', async () => {
-    const { root, course } = await mount()
-    ;(repoMocks.mergeSegments as Mock).mockResolvedValue({
-      ...seg(0, 'She has a dog. Next sentence.'),
-      startMs: 0,
-      endMs: 9_000,
-    })
+  it('并句确认即时落库，没有撤销倒计时', async () => {
+    const merged = seg(0, 'She has a dog. Next sentence.')
+    const { root } = await mount()
+    ;(repoMocks.mergeSegments as Mock).mockResolvedValue(merged)
     root.fireClick({ act: 'merge', segId: 'set-1:1' })
     await vi.advanceTimersByTimeAsync(0)
     await vi.advanceTimersByTimeAsync(0)
     expect(repoMocks.mergeSegments).toHaveBeenCalledWith('set-1:0', 'set-1:1')
-    expect(toastMocks.showUndoToast).toHaveBeenCalledWith(expect.objectContaining({ message: '已并入上一句' }))
-    const beforeA = course.segments[0]
-    const beforeB = course.segments[1]
-    ;(repoMocks.splitSegment as Mock).mockResolvedValue([beforeA, beforeB])
-    ;(repoMocks.updateSegmentText as Mock).mockImplementation(async (id: string, text: string) => {
-      const row = course.segments.find((item) => item.id === id)!
-      return { ...row, text, textSource: 'user' as const }
-    })
-    await lastToast().onUndo?.()
-    await vi.advanceTimersByTimeAsync(0)
-    await vi.advanceTimersByTimeAsync(0)
-    expect(repoMocks.splitSegment).toHaveBeenCalledWith('set-1:0', 4, beforeB.startMs)
-  })
-})
-
-describe('句单核对 controller · 出口与生命周期', () => {
-  it('确认句单先 flush 文本，再走 confirmAndGo', async () => {
-    const { root, course } = await mount()
-    ;(repoMocks.updateSegmentText as Mock).mockImplementation(async (id: string, text: string) => {
-      const row = course.segments.find((item) => item.id === id)!
-      return { ...row, text, textSource: 'user' as const }
-    })
-    const target = textTarget('She has a cat.')
-    root.oninput?.({ target: target as unknown as Event })
-    root.fireClick({ act: 'confirm' })
-    await vi.advanceTimersByTimeAsync(0)
-    await vi.advanceTimersByTimeAsync(0)
-    await vi.advanceTimersByTimeAsync(0)
-    expect(repoMocks.updateSegmentText).toHaveBeenCalledWith('set-1:0', 'She has a cat.')
-    expect(ioMocks.confirmAndGo).toHaveBeenCalledWith('set-1')
+    expect(htmlOf(root)).not.toContain('panel-undo')
+    expect(htmlOf(root)).not.toContain('undo-toast')
   })
 
-  it('停靠视频区复用 Audition.player 和设置；重入销毁旧 zone', async () => {
+  it('无画面停靠区交给 data-media / CSS 塌缩，不再 toggle .audio', async () => {
+    const { root } = await mount(stubRoot(), false, undefined, 'audio')
+    expect(zoneMocks.mountVideoZone).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ mediaKind: 'audio' }),
+    )
+    const dock = (root as unknown as { dock: { classList: { toggle: Mock } } }).dock
+    expect(dock.classList.toggle).not.toHaveBeenCalled()
+    expect(root.innerHTML).not.toContain('class="audio')
+    expect(root.innerHTML).toContain('data-ref="video-dock"')
+    expect(root.innerHTML).toContain('aria-label="课程播放区"')
+  })
+
+  it('路由 / 页面离开回调注册，旧屏重入不复用旧状态', async () => {
+    const first = await mount()
+    first.root.oninput?.({ target: textTarget('First screen draft.') })
+    expect(window.addEventListener).toHaveBeenCalledWith('pagehide', expect.any(Function), expect.anything())
+    expect(routerMocks.setLeaveGuard).toHaveBeenCalledWith(expect.any(Function))
+
+    const second = await mount(stubRoot(), false)
+    expect(htmlOf(second.root)).not.toContain('First screen draft.')
+    expect(htmlOf(second.root)).not.toContain('data-ref="text-in"')
+  })
+
+  it('路由离开守卫停试听并销毁视频区', async () => {
     await mount()
-    expect(zoneMocks.mountVideoZone).toHaveBeenCalledTimes(1)
-    expect(zoneMocks.mountVideoZone).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
-      player: auditionPlayer,
-      settings: { playbackRate: 1, loopTimes: 3, loopGapMs: 600 },
-      mediaKind: 'video',
-    }))
-    const firstZone = (zoneMocks.mountVideoZone as Mock).mock.results.at(-1)!.value as { destroy: Mock }
-    await mount(stubRoot(), false)
-    expect(firstZone.destroy).toHaveBeenCalledTimes(1)
-    expect(zoneMocks.mountVideoZone).toHaveBeenCalledTimes(2)
+    const guard = (routerMocks.setLeaveGuard as Mock).mock.calls.at(-1)?.[0] as (() => boolean) | undefined
+    const zone = (zoneMocks.mountVideoZone as Mock).mock.results.at(-1)!.value as { destroy: Mock }
+    expect(guard?.()).toBe(true)
+    expect(auditionInstances.at(-1)!.stop).toHaveBeenCalled()
+    expect(zone.destroy).toHaveBeenCalled()
+    expect(routerMocks.setLeaveGuard).toHaveBeenLastCalledWith(null)
   })
 
-  it('视频控制写设置失败会显示错误', async () => {
+  it('视频控制写设置失败显示错误', async () => {
     const { root } = await mount()
     ;(repoMocks.setSetting as Mock).mockRejectedValue(new Error('保存设置失败'))
     const onControl = (zoneMocks.mountVideoZone as Mock).mock.calls.at(-1)?.[1]?.onControl as
@@ -655,14 +593,5 @@ describe('句单核对 controller · 出口与生命周期', () => {
     await vi.advanceTimersByTimeAsync(0)
     await vi.advanceTimersByTimeAsync(0)
     expect(htmlOf(root)).toContain('保存设置失败')
-  })
-
-  it('路由/页面离开回调已注册，旧屏重入不再复用旧状态', async () => {
-    const { root } = await mount()
-    expect(window.addEventListener).toHaveBeenCalledWith('hashchange', expect.any(Function))
-    expect(window.addEventListener).toHaveBeenCalledWith('pagehide', expect.any(Function))
-    expect(htmlOf(root)).toContain('句单 · 3 句')
-    await mount(stubRoot(), false)
-    expect(htmlOf(root)).toContain('句单 · 3 句')
   })
 })

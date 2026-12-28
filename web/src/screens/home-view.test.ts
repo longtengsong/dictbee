@@ -24,24 +24,41 @@ function card(state: CardModel['state'], overrides: Partial<CardModel> = {}): Ca
     doneCount: 0,
     total: 4,
     nextIndex: 0,
-    firstPass: 0,
+    failedCount: 0,
+    resumeIndex: 1,
+    resumeHref: '#/dictation/m1',
     lastActiveAt: 0,
     job: null,
     failure: null,
     failureDetail: null,
     ...overrides,
-  } as CardModel
+  }
 }
 
 const view = (cards: readonly CardModel[], over: Partial<HomeState> = {}): string =>
-  template({ cards: [...cards], filter: 'all', cliUp: true, loadError: null, storage: { ok: true, persisted: null, usage: '存储可用' }, ...over })
+  template({
+    cards: [...cards],
+    filter: 'all',
+    cliUp: true,
+    loadError: null,
+    storage: { ok: true, persisted: null, usage: '存储可用' },
+    ...over,
+  })
 
 const setFor = (id: string) => ({
   id,
   mediaId: id,
   format: 'dictbee.sentences',
   version: 2,
-  generator: { tool: 'cli', toolVersion: '1', engine: 'x', model: 'small', language: 'en', device: 'cpu', computeType: 'int8' },
+  generator: {
+    tool: 'cli',
+    toolVersion: '1',
+    engine: 'x',
+    model: 'small',
+    language: 'en',
+    device: 'cpu',
+    computeType: 'int8',
+  },
   options: { pauseSplitMs: 900, padStartMs: 100, maxWords: 30, maxSec: 20, minWords: 3, dropLowConf: true },
   sentenceCount: 4,
   confirmed: true,
@@ -64,14 +81,106 @@ describe('home 模板六态书架', () => {
     expect(html).toContain('已完成')
   })
 
-  it('续读带选择最近活跃课程并显示第 n 句', () => {
-    const a = card('active', { set: { id: 'a' } as never, nextIndex: 2, total: 5, lastActiveAt: 100, doneCount: 2 })
-    const b = card('active', { set: { id: 'b' } as never, nextIndex: 1, total: 5, lastActiveAt: 300, doneCount: 1 })
+  it('课程库标题、课程数与素材文案使用新术语（HOME-003）', () => {
+    const html = view([card('pending', { set: setFor('set') as never })])
+    expect(html).toContain('<h1>课程库</h1>')
+    expect(html).toContain('1 门课程')
+    expect(html).toContain('解析完成')
+    expect(html).toContain('句子预览')
+    expect(html).toContain('选素材新建课程')
+    expect(html).not.toContain('素材库')
+    expect(html).not.toContain('一次过')
+  })
+
+  it('续读带使用 resumeIndex / resumeHref，只选择最近活跃课程', () => {
+    const a = card('active', {
+      set: setFor('a') as never,
+      resumeIndex: 2,
+      resumeHref: '#/dictation/a?scope=failed',
+      total: 5,
+      lastActiveAt: 100,
+      doneCount: 2,
+    })
+    const b = card('active', {
+      set: setFor('b') as never,
+      resumeIndex: 3,
+      resumeHref: '#/dictation/b',
+      total: 5,
+      lastActiveAt: 300,
+      doneCount: 1,
+    })
     const html = view([a, b])
     expect(html).toContain('class="resume"')
-    expect(html).toContain('第 2 句 / 共 5 句')
+    expect(html).toContain('第 3 句 / 共 5 句')
     expect(html).toContain('href="#/dictation/b"')
-    expect(html).not.toContain('第 3 句 / 共 5 句')
+    expect(html).toContain('继续 · 第 3 句')
+    expect(html).not.toContain('第 2 句 / 共 5 句')
+  })
+
+  it('已完成卡主操作查看复盘，次级重新听写；active/final 操作行三 href 齐全（HOME-003/009）', () => {
+    const done = card('done', {
+      set: setFor('done') as never,
+      resumeHref: '#/dictation/done?scope=all',
+      failedCount: 1,
+    })
+    const html = view([done])
+    expect(html).toContain('href="#/review/done"')
+    expect(html).toContain('href="#/dictation/done?scope=all"')
+    expect(html).toContain('查看复盘')
+    expect(html).toContain('重新听写')
+    expect(html).toContain('href="#/dictation/done?scope=failed"')
+    expect(html).toContain('只听写没听对的')
+    expect(html).toContain('href="#/sentences/done"')
+    expect(html).toContain('修改句单')
+  })
+
+  it('done 卡重新听写固定 scope=all；续读带仍用 resumeHref（HOME-003/009）', () => {
+    const done = card('done', {
+      set: setFor('done') as never,
+      resumeHref: '#/dictation/done?scope=failed',
+      failedCount: 1,
+    })
+    const active = card('active', {
+      set: setFor('done') as never,
+      resumeIndex: 2,
+      resumeHref: '#/dictation/done?scope=failed',
+      total: 4,
+      doneCount: 1,
+      lastActiveAt: 10,
+    })
+    const html = view([done, active])
+    expect(html).toContain('href="#/dictation/done?scope=all"')
+    expect(html).toContain('重新听写')
+    expect(html).toContain('href="#/dictation/done?scope=failed"')
+    expect(html).toContain('继续 · 第 2 句')
+  })
+
+  it('failedCount=0 不渲染只听写没听对的（HOME-009）', () => {
+    const html = view([card('active', { set: setFor('set') as never, failedCount: 0 })])
+    expect(html).not.toContain('只听写没听对的')
+    expect(html).toContain('修改句单')
+  })
+
+  it('pending 核对/听写；active 续读；parsing 取消；failed 重试', () => {
+    const built = (state: CardModel['state'], id: string, over: Partial<CardModel> = {}) =>
+      card(state, {
+        media: { ...card('active').media, id } as never,
+        set: setFor(id) as never,
+        ...over,
+      })
+    const html = view([
+      built('pending', 'pending'),
+      built('active', 'active', { resumeIndex: 3, resumeHref: '#/dictation/active' }),
+      built('parsing', 'parsing', { job: { jobId: 'j1', fileName: 'unit4-modal.mp4', phase: 'transcribe', pct: 42 } }),
+      built('failed', 'failed'),
+    ])
+    expect(html).toContain('href="#/sentences/pending"')
+    expect(html).toContain('href="#/dictation/pending"')
+    expect(html).toContain('核对句单')
+    expect(html).toContain('href="#/dictation/active"')
+    expect(html).toContain('继续 · 第 3 句')
+    expect(html).toContain('data-act="cancel" data-media-id="parsing" data-job-id="j1"')
+    expect(html).toContain('data-act="retry" data-media-id="failed"')
   })
 
   it('遮挡入口暴露已设状态；工具行包含导出/遮挡/删除', () => {
@@ -81,7 +190,7 @@ describe('home 模板六态书架', () => {
     expect(unset).not.toContain('data-act="export"')
     const setCard = card('active', {
       media: { ...card('active').media, maskRect: { x: 0, y: 0, w: 0.2, h: 0.2 } } as never,
-      set: { id: 'set' } as never,
+      set: setFor('set') as never,
     })
     const setHtml = view([setCard])
     expect(setHtml).toContain('data-mask="true"')
@@ -113,24 +222,6 @@ describe('home 模板六态书架', () => {
     expect(html).toContain('class="new-card" href="#/import"')
   })
 
-  it('六态操作行：pending 核对/听写，done 复盘，active 续读，parsing 取消，failed 重试', () => {
-    const built = (state: CardModel['state'], id: string, over: Partial<CardModel> = {}) =>
-      card(state, { media: { ...card('active').media, id } as never, set: setFor(id) as never, ...over })
-    const html = view([
-      built('pending', 'pending'),
-      built('done', 'done'),
-      built('active', 'active', { nextIndex: 2 }),
-      built('parsing', 'parsing', { job: { jobId: 'j1', fileName: 'unit4-modal.mp4', phase: 'transcribe', pct: 42 } }),
-      built('failed', 'failed'),
-    ])
-    expect(html).toContain('href="#/sentences/pending"')
-    expect(html).toContain('href="#/dictation/pending"')
-    expect(html).toContain('href="#/review/done"')
-    expect(html).toContain('继续 · 第 3 句')
-    expect(html).toContain('data-act="cancel" data-media-id="parsing" data-job-id="j1"')
-    expect(html).toContain('data-act="retry" data-media-id="failed"')
-  })
-
   it('解析/失败/等待态无导出；进度按 state 渲染', () => {
     const html = view([
       card('parsing', { job: { jobId: 'j1', fileName: 'unit4-modal.mp4', phase: 'transcribe', pct: 37.4 } }),
@@ -144,7 +235,10 @@ describe('home 模板六态书架', () => {
   })
 
   it('无 active 课程不渲染续读带；课程标题去扩展名', () => {
-    const html = view([card('pending', { set: setFor('set') as never }), card('done', { set: setFor('set2') as never })])
+    const html = view([
+      card('pending', { set: setFor('set') as never }),
+      card('done', { set: setFor('set2') as never }),
+    ])
     expect(html).not.toContain('class="resume"')
     expect(html).toContain('<h2 title="unit4-modal">unit4-modal</h2>')
   })
@@ -154,7 +248,7 @@ describe('home 模板六态书架', () => {
     expect(html).toContain('还没有课程')
     expect(html).toContain('href="#/import"')
     expect(html).toContain('cd cli && ./serve.sh')
-    expect(html).toContain('0 门课 · 0 门进行中')
+    expect(html).toContain('0 门课程 · 0 门进行中')
   })
 
   it('空素材库只保留一个实底主按钮', () => {
@@ -174,9 +268,9 @@ describe('home 模板六态书架', () => {
   })
 
   it('加载失败渲染错误态与重试入口，而非空态', () => {
-    const html = view([], { loadError: '读取素材库失败：IDB closed' })
+    const html = view([], { loadError: '读取课程库失败：IDB closed' })
     expect(html).toContain('class="load-error" role="alert"')
-    expect(html).toContain('读取素材库失败：IDB closed')
+    expect(html).toContain('读取课程库失败：IDB closed')
     expect(html).toContain('data-act="retry-load"')
     expect(html).not.toContain('还没有课程')
   })

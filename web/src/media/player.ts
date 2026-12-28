@@ -39,6 +39,9 @@ export function normalizeRange(startMs: number, endMs: number, durMs = 0): { sta
 /** 播放器阶段：idle=停/未起播，gap=句尾气口计时中，playing=播放中 */
 export type PlayerPhase = 'idle' | 'gap' | 'playing'
 
+/** play() 因源类问题（解码/不支持/中断）被拒时，对用户展示的统一文案。 */
+export const UNSUPPORTED_SOURCE_ERROR_MESSAGE = '素材无法播放，请重新导入。'
+
 /**
  * 外部 pause 事件是否要同步成「已暂停」态：
  * 只有「本想播、非循环推进中、非气口、媒体确实停了」才是真暂停；
@@ -210,6 +213,11 @@ export class SegmentPlayer {
     return this.phase === 'playing' && this.wantPlay
   }
 
+  /** 当前是否有「想继续播」的意图；循环气口期也为 true，供弹窗关闭后接续循环。 */
+  get wantsPlay(): boolean {
+    return this.wantPlay
+  }
+
   get loopLeft(): number {
     return this.loop ? Math.max(0, this.loop.times - this.done) : 0
   }
@@ -263,7 +271,7 @@ export class SegmentPlayer {
     await this.beginPlay()
   }
 
-  /** 起播：play() 成功才进 playing；失败（无手势/媒体不可用）统一收口到 failPlay */
+  /** 起播：play() 成功才进 playing；失败按拒绝原因统一收口到 failPlay */
   private beginPlay(): Promise<void> {
     return this.playNow().then(() => {
       if (!this.wantPlay) return
@@ -271,7 +279,7 @@ export class SegmentPlayer {
       this.emit('state', { playing: true })
       this.startTicker()
       this.check()
-    }).catch(() => this.failPlay())
+    }).catch((err) => this.failPlay(err))
   }
 
   /** 同步调 v.play()（不跨 await，保住用户手势）；同步抛错也转 Promise reject */
@@ -281,12 +289,30 @@ export class SegmentPlayer {
     try { return v.play() } catch (err) { return Promise.reject(err) }
   }
 
-  /** play() 被拒：回到空闲并明确报错（不再留下 wantPlay=true 的假播放态） */
-  private failPlay(): void {
+  /** play() 被拒：按错误类型分流出人话文案，并回到空闲（不留 wantPlay=true 假播放态） */
+  private failPlay(err: unknown): void {
+    // Chrome 会在 pause() / 换 src 中断未完成的 play() 时拒绝 AbortError；
+    // 这是播放编排的正常打断，不是素材不可播。wantPlay=false 表示确实由 pause/halt 打断，
+    // 复位是幂等的；wantPlay=true 表示已有更新的播放意图，交给新的 play promise。
+    if ((err as { name?: string } | null | undefined)?.name === 'AbortError') {
+      if (!this.wantPlay) this.pause()
+      return
+    }
+    // 不可解码素材常表现为 MediaError 先置位、play() 再以自动播放拒绝；
+    // 此时 MediaError 是真实原因，不能被 NotAllowedError 的通用文案覆盖。
+    if (this.video?.error) return this.finishFailedPlay(UNSUPPORTED_SOURCE_ERROR_MESSAGE)
+    const name = (err as { name?: string } | null | undefined)?.name
+    const message = name === 'NotAllowedError'
+      ? '浏览器拦住了自动播放，请点「播放」开始。'
+      : UNSUPPORTED_SOURCE_ERROR_MESSAGE
+    this.finishFailedPlay(message)
+  }
+
+  private finishFailedPlay(message: string): void {
     this.wantPlay = false
     this.phase = 'idle'
     this.stopTicker()
-    this.emit('error', { message: 'play() 被拒绝（缺少用户手势或媒体不可用）' })
+    this.emit('error', { message })
     this.emit('state', { playing: false })
   }
 
