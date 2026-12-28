@@ -15,6 +15,11 @@ export function buildSlots(answerText: string, rules?: Partial<NormRules>): Slot
   }))
 }
 
+/** 归一化后至少有 1 个可听写 token 才进入听写计划。 */
+export function isDictatable(answerText: string, rules?: Partial<NormRules>): boolean {
+  return buildSlots(answerText, rules).length > 0
+}
+
 /**
  * 新整句判定（D.1）：每槽 tokenize(normalize(texts[i]))。
  * 0 token → missed；多 token → 首 token 判该槽、其余累入 extraCount；

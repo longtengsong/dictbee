@@ -54,16 +54,31 @@ export function scopeKey(scope: DictationScope): string {
   return scope.kind
 }
 
+/** 续听入口：游标范围 all / failed / ids 带回范围参数；其余走默认（remaining）。 */
+export function resumeHref(
+  setId: string,
+  cursor: { segId: string; scopeKey: string } | null | undefined,
+): string {
+  const scopeKey = cursor?.scopeKey
+  if (scopeKey === 'all' || scopeKey === 'failed') {
+    return `#/dictation/${setId}?scope=${scopeKey}`
+  }
+  if (scopeKey?.startsWith('ids:')) {
+    const ids = scopeKey.slice('ids:'.length).split(',').filter((id) => id !== '')
+    return `#/dictation/${setId}?ids=${ids.map((id) => encodeURIComponent(id)).join(',')}`
+  }
+  return `#/dictation/${setId}`
+}
+
 /** 范围过滤谓词；`ids` 只保留显式指定的句子，未知 id 自动忽略。 */
-function matchesScope(
-  id: string,
-  outcome: Outcome | null,
+export function inScope(
+  seg: { id: string; outcome: Outcome | null },
   scope: DictationScope,
-  wantedIds: ReadonlySet<string> | null,
 ): boolean {
-  if (scope.kind === 'remaining') return outcome === null
-  if (scope.kind === 'failed') return outcome === 'failed'
-  return wantedIds === null || wantedIds.has(id)
+  if (scope.kind === 'remaining') return seg.outcome === null
+  if (scope.kind === 'failed') return seg.outcome === 'failed'
+  if (scope.kind === 'ids') return scope.ids.includes(seg.id)
+  return true
 }
 
 /**
@@ -81,10 +96,9 @@ export function resolveDictationPlan(
   o: { deepLinkSegId?: string | null; cursor?: { segId: string; scopeKey: string } | null },
 ): DictationPlan | null {
   const segmentsById = new Map(segments.map((segment) => [segment.id, segment]))
-  const wantedIds = scope.kind === 'ids' ? new Set(scope.ids) : null
   const ids: string[] = [...segments]
     .sort((a, b) => a.index - b.index)
-    .filter((segment) => matchesScope(segment.id, segment.outcome, scope, wantedIds))
+    .filter((segment) => inScope(segment, scope))
     .map((segment) => segment.id)
 
   let startIndex = 0

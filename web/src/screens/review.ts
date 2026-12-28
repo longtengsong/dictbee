@@ -156,6 +156,7 @@ async function loadReview(token: number): Promise<void> {
       attempts,
       // 与听写判分同源（dictation.ts:96/177/328）：严格模式下复盘重建槽位必须用同一规则
       rules: resolveRules(settings.normRules, settings.strictNorm),
+      cursor: course.set?.cursor,
     })
     state.selectedIds = new Set(state.model.retryIds)
     state.busy = false
@@ -262,7 +263,7 @@ async function exportJson(): Promise<void> {
   const model = state.model
   if (!model) return
   try {
-    const payload = await exportReviewJson(model.setId, new Date())
+    const payload = await exportReviewJson(model.setId, new Date(), model.rules)
     download(
       `dictbee-review-${model.title}.json`,
       'application/json;charset=utf-8',

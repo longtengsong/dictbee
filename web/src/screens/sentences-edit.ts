@@ -348,6 +348,16 @@ function focusCurrentRow(): void {
     ?.focus({ preventScroll: true })
 }
 
+/** 保存成功后聚焦行容器，让回车继续走列表层「下一句」，不触发行内编辑按钮。 */
+function focusCurrentRowContainer(): void {
+  const row = host?.querySelector<HTMLElement>('.paper-row[data-current]')
+  if (row) {
+    row.focus({ preventScroll: true })
+    return
+  }
+  focusCurrentRow()
+}
+
 /** 保存成功后收起面板；若保存正服务于确认条，就继续那条被暂留的路由 / 动作。 */
 function finishLeaveAfterSave(): void {
   const leave = state.leave
@@ -362,7 +372,7 @@ function finishLeaveAfterSave(): void {
     return
   }
   render()
-  focusCurrentRow()
+  focusCurrentRowContainer()
 }
 
 async function saveCurrentDraft(): Promise<boolean> {
@@ -681,6 +691,11 @@ function guardDirty(run: () => void): void {
   render()
 }
 
+/** KEY-005：「下一句」按钮与列表层回车共用同一脏草稿保护。 */
+function goNextGuarded(): void {
+  guardDirty(() => void moveRelative(1))
+}
+
 function discardDraft(): void {
   if (state.saving) return
   const seg = selectedSeg()
@@ -812,7 +827,7 @@ function onClick(ev: MouseEvent): void {
     case 'nav-prev':
       return guardDirty(() => void moveRelative(-1))
     case 'nav-next':
-      return guardDirty(() => void moveRelative(1))
+      return goNextGuarded()
     case 'save':
       return void saveCurrentDraft()
     case 'cancel':
@@ -893,6 +908,30 @@ function onKeyDown(ev: KeyboardEvent): void {
     if (state.leave) stayOnScreen()
     else if (state.confirmDelete) cancelDeleteConfirm()
     else discardDraft()
+    return
+  }
+  if (
+    ev.key === 'Enter' &&
+    !ev.shiftKey &&
+    !ev.ctrlKey &&
+    !ev.altKey &&
+    !ev.metaKey &&
+    !ev.isComposing &&
+    ev.keyCode !== 229 &&
+    !state.leave &&
+    !state.confirmDelete &&
+    !state.splitId
+  ) {
+    // KEY-005：列表层回车等价「下一句」；表单 / 按钮 / 链接保持原生行为。
+    const editable = target?.closest<HTMLElement>(
+      'a, input, textarea, select, button, [contenteditable="true"]',
+    )
+    const current = selectedSeg()
+    const next = current ? neighborRows(state.course?.segments ?? [], current.id).next : null
+    if (!editable && next) {
+      ev.preventDefault()
+      goNextGuarded()
+    }
     return
   }
   if (ev.key !== 'Enter' && ev.key !== ' ') return
@@ -1013,6 +1052,8 @@ export const sentencesEditScreen: View = (root: HTMLElement, params: { setId?: s
     if (!host?.isConnected) return
     if (settingsResult.status === 'fulfilled') {
       appSettings = settingsResult.value
+      state.normRules = appSettings.normRules
+      state.strictNorm = appSettings.strictNorm
     } else {
       showError(settingsResult.reason)
     }

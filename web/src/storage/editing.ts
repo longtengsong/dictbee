@@ -8,6 +8,7 @@
 import { buildSlots } from '../core/judge'
 import { validateSentenceJson } from '../core/sentences'
 import type { SentenceJson } from '../core/sentences'
+import type { NormRules } from '../core/types'
 import { STORE, allRows, getRow, putRow, withTransaction } from './db'
 import type { AttemptRow, MediaRow, SegmentRow, SetRow } from './db'
 import {
@@ -385,11 +386,18 @@ export interface CourseReviewExport {
   hardest: { segmentNo: number; attempts: number; seconds: number }[]
 }
 
+let warnedMissingRules = false
+
 /** 复盘导出 v2：两态来自 segments.outcome；错词只取每句最近一次 attempt，最难题来自全部 attempts。 */
 export async function exportReviewJson(
   setId: string,
   exportedAt: Date = new Date(),
+  rules?: NormRules,
 ): Promise<CourseReviewExport> {
+  if (rules === undefined && !warnedMissingRules) {
+    warnedMissingRules = true
+    console.warn('[dictbee] exportReviewJson 未传归一化规则，按默认口径导出')
+  }
   const set = await getSetRow(setId)
   if (!set) throw new RepoError([`找不到课程 ${setId}，无法导出听写记录`])
   const media = await getMediaRow(set.mediaId)
@@ -415,7 +423,7 @@ export async function exportReviewJson(
   for (const seg of segments) {
     const latest = latestAttempts.get(seg.id)
     if (!latest) continue
-    const slots = buildSlots(seg.text)
+    const slots = buildSlots(seg.text, rules)
     for (const w of latest.wordAttempts) {
       const slot = slots[w.slotIndex]
       if (!slot || w.final === 'correct') continue

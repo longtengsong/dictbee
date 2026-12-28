@@ -10,8 +10,8 @@ import { SlotInput } from '../components/slot-input'
 import { openMaskDialog } from '../components/mask-dialog'
 import { mountVideoZone, type VideoZoneHandle } from '../components/video-zone'
 import { SegmentPlayer } from '../media/player'
-import { buildSlots } from '../core/judge'
-import { resolveDictationPlan, scopeFromParams, scopeKey } from '../core/dictation-plan'
+import { buildSlots, isDictatable } from '../core/judge'
+import { inScope, resolveDictationPlan, scopeFromParams, scopeKey } from '../core/dictation-plan'
 import type { DictationPlan } from '../core/dictation-plan'
 import { resolveRules } from '../core/normalize'
 import {
@@ -25,7 +25,13 @@ import {
 } from '../storage/repo'
 import type { Course, SettingsRecord } from '../storage/repo'
 import { LOOP_GAP_MS, LOOP_TIMES, SETTINGS_EVENT } from '../core/settings'
-import type { MaskRect, SentenceJudge } from '../core/types'
+import {
+  cancelPendingNavigation,
+  proceedPendingNavigation,
+  setLeaveGuard,
+  type LeaveGuard,
+} from '../router'
+import type { MaskRect, Outcome, SentenceJudge } from '../core/types'
 import { backHtml, setBarActHandler, setBarContent, setBarLead } from './app-bar'
 import {
   barHtml,
@@ -63,12 +69,21 @@ const player = new SegmentPlayer()
 let dead = false
 let mountId = 0
 let undoTimer = 0
+/** DIC-025：守卫保存进行中；hashchange 不得提前 cleanup。 */
+let leaveSaveInFlight = false
+/** DIC-025：本次守卫保存对应的导航是否仍挂起。 */
+let leavePending = false
 
 const $ref = <T extends HTMLElement>(name: string): T =>
   (host?.querySelector<HTMLElement>(`[data-ref="${name}"]`) ?? null) as T
 
-const total = (): number => s.course?.segments.length ?? 0
-const doneCount = (): number => s.course?.segments.filter((seg) => seg.outcome !== null).length ?? 0
+const dictatableSegments = (): Course['segments'] => {
+  if (!s.course || !s.settings) return []
+  const rules = resolveRules(s.settings.normRules, s.settings.strictNorm)
+  return s.course.segments.filter((seg) => isDictatable(seg.text, rules))
+}
+const total = (): number => dictatableSegments().length
+const doneCount = (): number => dictatableSegments().filter((seg) => seg.outcome !== null).length
 
 function setBar(): void {
   if (!s.course || !s.seg || !s.settings) return
@@ -89,7 +104,9 @@ function setBar(): void {
 function setRunningHead(): void {
   if (!s.course || !s.seg || !s.settings || !host?.isConnected) return
   const segNo = $ref<HTMLElement>('seg-no')
-  if (segNo) segNo.textContent = String(s.seg.index + 1)
+  // 听写口径：第 n 句按可听写句序；句单核对仍用原始序号。
+  const dictatableIndex = dictatableSegments().findIndex((row) => row.id === s.seg?.id)
+  if (segNo) segNo.textContent = String(dictatableIndex + 1)
   const totalEl = $ref<HTMLElement>('seg-total')
   if (totalEl) totalEl.textContent = String(total())
   const center = $ref<HTMLElement>('rh-center')
@@ -210,7 +227,9 @@ function loadSeg(seg: Course['segments'][number]): void {
   videoZone.applyMask(s.course.media.maskRect ?? null)
   setPhase('typing')
   setRunningHead()
-  void setCursor(s.course.set.id, seg.id, scopeKey(s.plan.scope)).catch(console.error)
+  if (inScope(seg, s.plan.scope)) {
+    void setCursor(s.course.set.id, seg.id, scopeKey(s.plan.scope)).catch(console.error)
+  }
   void player.play()
 }
 
@@ -236,33 +255,108 @@ async function saveNext(): Promise<void> {
       elapsedMs: Date.now() - s.startedAt,
     })
     if (dead || !host?.isConnected) return
-    const segRow = course.segments.find((row) => row.id === seg.id)
-    if (segRow) segRow.outcome = outcome
-    setBar()
-    setRunningHead()
-    const next = s.pos + 1 < plan.ids.length
-      ? course.segments.find((row) => row.id === plan.ids[s.pos + 1]) ?? null
-      : null
-    if (next) {
-      s.pos += 1
-      s.submitting = false
-      loadSeg(next)
-    } else {
-      try {
-        await clearCursor(course.set.id)
-      } catch (error) {
-        console.error(error)
-      }
-      if (dead || !host?.isConnected) return
-      s.submitting = false
-      location.hash = `#/review/${course.set.id}`
-    }
+    await advanceAfterSaved(outcome)
   } catch (error) {
     s.submitting = false
     if (dead || !host?.isConnected) return
     const detail = error instanceof Error ? error.message : String(error)
     showSubmitError(`本句听写记录保存失败：${detail}。可点「重试保存」再试；反复失败请刷新页面后重进本句。`)
   }
+}
+
+/** 持久化成功后的共同出口：更新本地行、推进计划；末句清游标并跳复盘。 */
+async function advanceAfterSaved(outcome: Outcome): Promise<void> {
+  const course = s.course
+  const seg = s.seg
+  const plan = s.plan
+  if (!course?.set || !seg || !plan) return
+  const segRow = course.segments.find((row) => row.id === seg.id)
+  if (segRow) segRow.outcome = outcome
+  setBar()
+  setRunningHead()
+  const next = s.pos + 1 < plan.ids.length
+    ? course.segments.find((row) => row.id === plan.ids[s.pos + 1]) ?? null
+    : null
+  if (next) {
+    s.pos += 1
+    s.submitting = false
+    loadSeg(next)
+  } else {
+    try {
+      await clearCursor(course.set.id)
+    } catch (error) {
+      console.error(error)
+    }
+    if (dead || !host?.isConnected) return
+    // DIC-025：末句已保存并即将换路由；保持 submitting=true，避免离开守卫在
+    // hashchange 触发时对同一检查态二次 saveAttempt。下一次挂载会重置状态。
+    location.hash = `#/review/${course.set.id}`
+  }
+}
+
+/**
+ * DIC-025：检查态离开先落库。守卫同步返回 false 暂留导航；保存完成后按挂起状态
+ * 继续导航或在本页推进。打字 / 回改态不落库。
+ */
+function createLeaveGuard(): LeaveGuard {
+  const guard: LeaveGuard = (): boolean => {
+    if (dead || !host?.isConnected || !input || !s.seg || !s.course?.set) return true
+    if (leaveSaveInFlight) {
+      // 保存期间目标可能再次变化；只要守卫又被触发，就仍视为有待处理导航。
+      leavePending = true
+      return false
+    }
+    if (s.submitting) return true
+    const st = input.session.state
+    if (st.phase !== 'checking' || !st.lastJudge) return true
+    const judge = st.lastJudge
+    const seg = s.seg
+    s.submitting = true
+    leaveSaveInFlight = true
+    leavePending = true
+    hideSubmitError()
+    player.pause()
+    void (async () => {
+      try {
+        const outcome = input!.session.nextOutcome()
+        await saveAttempt({
+          segmentId: seg.id,
+          outcome,
+          wordAttempts: judge.wordAttempts,
+          extraCount: judge.extraCount,
+          elapsedMs: Date.now() - s.startedAt,
+        })
+        s.submitting = false
+        leaveSaveInFlight = false
+        if (!leavePending) {
+          // 用户已回本页取消导航：复用 saveNext 推进，避免停留在已落库检查态。
+          await advanceAfterSaved(outcome)
+          return
+        }
+        if (dead || !input || !host?.isConnected) return
+        const segRow = s.course?.segments.find((row) => row.id === seg.id)
+        if (segRow) segRow.outcome = outcome
+        setBar()
+        // proceedPendingNavigation 直接 apply，不再派发 hashchange；必须先 teardown。
+        cleanup()
+        proceedPendingNavigation()
+      } catch (error) {
+        const pending = leavePending
+        s.submitting = false
+        leaveSaveInFlight = false
+        leavePending = false
+        if (dead || !host?.isConnected) return
+        const detail = error instanceof Error ? error.message : String(error)
+        showSubmitError(`本句听写记录保存失败：${detail}。可点「重试保存」再试；反复失败请刷新页面后重进本句。`)
+        if (pending) cancelPendingNavigation()
+      }
+    })()
+    return false
+  }
+  guard.onCancel = () => {
+    leavePending = false
+  }
+  return guard
 }
 
 function onClick(ev: MouseEvent): void {
@@ -321,6 +415,9 @@ function cleanup(): void {
   videoZone = null
   player.destroy()
   setBarActHandler(null)
+  setLeaveGuard(null)
+  leaveSaveInFlight = false
+  leavePending = false
 }
 
 export const dictationView: View = (root, params) => {
@@ -336,10 +433,16 @@ export const dictationView: View = (root, params) => {
   s.settings = null
   s.startedAt = 0
   s.submitting = false
+  leaveSaveInFlight = false
+  leavePending = false
+  const mountHash = location.hash || '#/home'
+  setLeaveGuard(createLeaveGuard())
   addEventListener('hashchange', () => {
     if (mountId !== my) return
+    if (location.hash === mountHash) return
+    if (leaveSaveInFlight) return
     cleanup()
-  }, { once: true, signal })
+  }, { signal })
 
   void (async () => {
     host = root
@@ -351,8 +454,10 @@ export const dictationView: View = (root, params) => {
       return
     }
     s.course = course
+    const rules = resolveRules(s.settings.normRules, s.settings.strictNorm)
     const scope = scopeFromParams({ scope: params.scope, ids: params.ids })
-    const plan = resolveDictationPlan(course.segments, scope, {
+    const dictatable = course.segments.filter((seg) => isDictatable(seg.text, rules))
+    const plan = resolveDictationPlan(dictatable, scope, {
       deepLinkSegId: params.segId ?? null,
       cursor: course.set.cursor ?? null,
     })
@@ -372,11 +477,11 @@ export const dictationView: View = (root, params) => {
 
     root.innerHTML = template({
       title: course.media.fileName.replace(/\.[^.]+$/, '') || course.media.fileName,
-      segIndex: seg.index,
+      segIndex: dictatable.findIndex((row) => row.id === seg.id),
       partIndex: seg.partIndex,
       partCount: seg.partCount,
-      total: course.segments.length,
-      words: buildSlots(seg.text, resolveRules(s.settings.normRules, s.settings.strictNorm)).length,
+      total: dictatable.length,
+      words: buildSlots(seg.text, rules).length,
       durationSec: (seg.endMs - seg.startMs) / 1000,
       loopTimes: s.settings.loopTimes,
       loopGapMs: s.settings.loopGapMs,

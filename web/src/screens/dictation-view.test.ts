@@ -62,6 +62,8 @@ describe('dictation 模板', () => {
 
   it('barHtml 进度、待核对 badge 与复盘链接；空态可嵌 HTML', () => {
     const bar = barHtml({ title: 'Unit 4', setId: 'set-1', total: 4, done: 1, badgeHidden: false })
+    expect(bar).toContain('<span>已听</span>')
+    expect(bar).not.toContain('<span>句</span>')
     expect(bar).toContain('data-ref="bar-done">1</b>')
     expect(bar).toContain('aria-valuemax="4" aria-valuenow="1"')
     expect(bar).toContain('data-ref="badge" href="#/sentences/set-1"')

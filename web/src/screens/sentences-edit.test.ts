@@ -131,6 +131,7 @@ function stubRoot() {
   const dock = { dataset: {}, innerHTML: '', classList: { toggle: vi.fn() } }
   const listBody = { dataset: {}, innerHTML: '', scrollTop: 0 }
   const rowEdit = { focus: vi.fn() }
+  const currentRow = { focus: vi.fn(), dataset: { segId: 'set-1:0' } }
   const rowTime = { textContent: '0:00.0 – 0:04.0' }
   const editActions = {}
   const root = {
@@ -141,6 +142,7 @@ function stubRoot() {
     dock,
     listBody,
     rowEdit,
+    currentRow,
     rowTime,
     editActions,
     get editSets() {
@@ -155,6 +157,7 @@ function stubRoot() {
       if (selector === '[data-ref="video-dock"]') return dock
       if (selector === '.list-body') return listBody
       if (selector === '.paper-row[data-current="true"] .time') return rowTime
+      if (selector === '.paper-row[data-current]') return currentRow
       if (selector === '.edit-actions') return editActions
       if (selector.includes('[data-seg-id=') && selector.includes('[data-act="edit"]')) return rowEdit
       if (selector.includes('[data-seg-id=')) return { scrollIntoView: vi.fn() }
@@ -175,6 +178,7 @@ function stubRoot() {
     dock: typeof dock
     listBody: typeof listBody
     rowEdit: typeof rowEdit
+    currentRow: typeof currentRow
     rowTime: typeof rowTime
     editActions: typeof editActions
     editSets: number
@@ -313,8 +317,8 @@ describe('句单核对 controller · 显式保存（IMP-008）', () => {
       endMs: 4000,
     })
     expect(htmlOf(root)).not.toContain('data-ref="text-in"')
-    const rowEdit = (root as unknown as { rowEdit: { focus: Mock } }).rowEdit
-    expect(rowEdit.focus).toHaveBeenCalled()
+    const currentRow = (root as unknown as { currentRow: { focus: Mock } }).currentRow
+    expect(currentRow.focus).toHaveBeenCalled()
   })
 
   it('时间 input 非法时保留原文草稿并显示格式错误，不写库', async () => {
@@ -418,6 +422,77 @@ describe('句单核对 controller · 显式保存（IMP-008）', () => {
     await vi.advanceTimersByTimeAsync(10)
     expect(repoMocks.updateSegment).toHaveBeenCalledTimes(1)
     expect(htmlOf(root)).toContain('data-seg-id="set-1:2" data-current="true"')
+  })
+
+  it('保存成功面板收起后焦点落在当前句行容器（IMP-007）', async () => {
+    const { root } = await mount()
+    root.oninput?.({ target: textTarget('She has a cat.') })
+    root.fireClick({ act: 'save' })
+    await vi.advanceTimersByTimeAsync(10)
+    expect(repoMocks.updateSegment).toHaveBeenCalledWith('set-1:0', { text: 'She has a cat.' })
+    expect(htmlOf(root)).not.toContain('data-ref="text-in"')
+    expect(htmlOf(root)).toContain('data-seg-id="set-1:0" data-current="true"')
+    expect(root.currentRow.focus).toHaveBeenCalledWith({ preventScroll: true })
+    expect(root.rowEdit.focus).not.toHaveBeenCalled()
+  })
+
+  it('列表层 Enter 等价下一句；末句不动作', async () => {
+    const { root } = await mount()
+    const preventDefault = vi.fn()
+    root.onkeydown?.({ target: undefined, key: 'Enter', preventDefault })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(htmlOf(root)).toContain('data-seg-id="set-1:1" data-current="true"')
+    expect(preventDefault).toHaveBeenCalled()
+
+    root.onkeydown?.({ target: undefined, key: 'Enter', preventDefault: vi.fn() })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(htmlOf(root)).toContain('data-seg-id="set-1:2" data-current="true"')
+
+    root.onkeydown?.({ target: undefined, key: 'Enter', preventDefault: vi.fn() })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(htmlOf(root)).toContain('data-seg-id="set-1:2" data-current="true"')
+  })
+
+  it('焦点在按钮或列表层回车不抢原生动作；有确认条时不跳句', async () => {
+    const { root } = await mount()
+    const preventDefault = vi.fn()
+    root.onkeydown?.({
+      target: { matches: () => false, closest: () => ({ dataset: { act: 'edit' }, tagName: 'BUTTON' }) },
+      key: 'Enter',
+      preventDefault,
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(preventDefault).not.toHaveBeenCalled()
+    expect(htmlOf(root)).toContain('data-seg-id="set-1:0" data-current="true"')
+
+    root.oninput?.({ target: textTarget('Dirty text.') })
+    root.fireClick({ act: 'nav-next' })
+    expect(htmlOf(root)).toContain('class="dirty-bar" role="alert"')
+    root.onkeydown?.({ target: undefined, key: 'Enter', preventDefault: vi.fn() })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(htmlOf(root)).toContain('data-seg-id="set-1:0" data-current="true"')
+  })
+
+  it('列表层 Enter 与 nav-next 共用脏草稿保护；干净时直接下一句', async () => {
+    const dirty = await mount()
+    dirty.root.oninput?.({ target: textTarget('Dirty before Enter.') })
+    const target = { matches: () => false, closest: () => null }
+    dirty.root.onkeydown?.({ target, key: 'Enter', preventDefault: vi.fn() })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(htmlOf(dirty.root)).toContain('class="dirty-bar" role="alert"')
+    expect(htmlOf(dirty.root)).toContain('data-act="leave-save"')
+    expect(htmlOf(dirty.root)).toContain('data-seg-id="set-1:0" data-current="true"')
+
+    const clean = await mount()
+    clean.root.onkeydown?.({ target, key: 'Enter', preventDefault: vi.fn() })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(htmlOf(clean.root)).toContain('data-seg-id="set-1:1" data-current="true"')
+  })
+
+  it('0 词句显示「无文字 · 不进入听写」标签（A2）', async () => {
+    const rows = [seg(0, 'She has a dog.'), seg(1, ' , . !')]
+    const { root } = await mount(undefined, true, rows)
+    expect(htmlOf(root)).toContain('无文字 · 不进入听写')
   })
 })
 

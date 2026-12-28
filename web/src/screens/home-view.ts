@@ -186,7 +186,7 @@ const goHtml = (c: CardModel): string => {
       <a class="btn btn-primary" href="#/review/${setId}"><svg aria-hidden="true"><use href="/icons.svg#i-chart"/></svg>查看复盘</a>
       <a class="btn btn-ghost" href="#/dictation/${setId}?scope=all">重新听写</a>`
   }
-  return `<a class="btn btn-primary" href="${c.resumeHref}"><svg aria-hidden="true"><use href="/icons.svg#i-play"/></svg>继续 · 第 ${c.resumeIndex} 句</a>`
+  return `<a class="btn btn-primary" href="${esc(c.resumeHref)}"><svg aria-hidden="true"><use href="/icons.svg#i-play"/></svg>继续 · 第 ${c.resumeIndex} 句</a>`
 }
 
 function cardHtml(c: CardModel, cliUp: HomeState['cliUp']): string {
@@ -255,8 +255,13 @@ function resumeHtml(resume: CardModel | null): string {
         <div class="progress"><i style="width:${pct}%"></i></div>
         <span>${resume.doneCount} / ${resume.total} 句</span>
       </div>
-      <a class="btn btn-primary btn-lg" href="${resume.resumeHref}">继续 · 第 ${no} 句<svg aria-hidden="true"><use href="/icons.svg#i-arrow-r"/></svg></a>
+      <a class="btn btn-primary btn-lg" href="${esc(resume.resumeHref)}">继续 · 第 ${no} 句<svg aria-hidden="true"><use href="/icons.svg#i-arrow-r"/></svg></a>
     </section>`
+}
+
+/** active 课可续读；已完成但重练到一半（仍有游标）的课也可续读。 */
+function isResumeCandidate(card: CardModel): boolean {
+  return card.state === 'active' || (card.state === 'done' && card.set?.cursor?.segId !== undefined)
 }
 
 function storageHtml(storage: HomeState['storage']): string {
@@ -318,7 +323,7 @@ export function template(s: HomeState): string {
               ? c.state === 'pending'
               : c.state === 'active' || c.state === 'parsing',
         )
-  const resume = [...s.cards].filter((c) => c.state === 'active').sort((a, b) => b.lastActiveAt - a.lastActiveAt)[0] ?? null
+  const resume = [...s.cards].filter(isResumeCandidate).sort((a, b) => b.lastActiveAt - a.lastActiveAt)[0] ?? null
   const body =
     s.loadError
       ? loadErrorHtml(s.loadError)

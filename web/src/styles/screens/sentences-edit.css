@@ -238,6 +238,7 @@
 .fixed-mark.text { color: var(--honey); border-color: color-mix(in srgb, var(--honey-2) 45%, transparent); background: var(--honey-wash); }
 .fixed-mark.boundary { color: var(--ink-2); }
 .fixed-mark.part { color: var(--muted); background: var(--sheet-2); }
+.fixed-mark.no-text { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 40%, transparent); background: color-mix(in srgb, var(--bad) 8%, transparent); }
 
 /* 常驻开关：纸面小型开关 */
 .mini-switch {

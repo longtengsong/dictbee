@@ -13,12 +13,16 @@ import {
   startParse,
 } from '../cli/client'
 import type { JobProgress, UnfinishedJob } from '../cli/client'
+import { resumeHref } from '../core/dictation-plan'
+import { isDictatable } from '../core/judge'
+import { resolveRules } from '../core/normalize'
 import { validateSentenceJson } from '../core/sentences'
 import { probeStorage } from '../storage/db'
 import {
   deleteMedia,
   exportSetJson,
   getCourse,
+  getSettings,
   importCourse,
   listMedia,
   setMediaMaskRect,
@@ -62,18 +66,18 @@ let deleteToast: ReturnType<typeof showUndoToast> | null = null
 
 // ---------- 数据装载与六态推导 ----------
 
-function toCard(course: Course): CardModel {
+function toCard(course: Course, rules: ReturnType<typeof resolveRules>): CardModel {
   const { media, set, segments } = course
-  const total = segments.length
-  const doneCount = segments.filter((s) => s.outcome !== null).length
-  const next = segments.find((s) => s.outcome === null) ?? null
-  const cursorSeg = course.set?.cursor ? segments.find((s) => s.id === course.set?.cursor?.segId) ?? null : null
-  const resumeIndex = cursorSeg ? cursorSeg.index + 1 : next ? next.index + 1 : total
-  const cursorScope = course.set?.cursor?.scopeKey
-  const resumeHref =
-    cursorScope === 'all' || cursorScope === 'failed'
-      ? `#/dictation/${course.set?.id ?? ''}?scope=${cursorScope}`
-      : `#/dictation/${course.set?.id ?? ''}`
+  const dictatableSegments = segments.filter((s) => isDictatable(s.text, rules))
+  const total = dictatableSegments.length
+  const doneCount = dictatableSegments.filter((s) => s.outcome !== null).length
+  const next = dictatableSegments.find((s) => s.outcome === null) ?? null
+  const cursorSeg = course.set?.cursor
+    ? dictatableSegments.find((s) => s.id === course.set?.cursor?.segId) ?? null
+    : null
+  const resumeSeg = cursorSeg ?? next
+  const resumeIndex = resumeSeg ? dictatableSegments.findIndex((s) => s.id === resumeSeg.id) + 1 : total
+  const resumeLink = resumeHref(course.set?.id ?? '', course.set?.cursor ?? null)
   const lastActiveAt = Math.max(
     set?.lastActiveAt ?? 0,
     segments.reduce((n, s) => Math.max(n, s.lastActiveAt), 0),
@@ -101,9 +105,9 @@ function toCard(course: Course): CardModel {
     doneCount,
     total,
     nextIndex: next ? next.index : null,
-    failedCount: segments.filter((s) => s.outcome === 'failed').length,
+    failedCount: dictatableSegments.filter((s) => s.outcome === 'failed').length,
     resumeIndex,
-    resumeHref,
+    resumeHref: resumeLink,
     lastActiveAt,
     job: null,
     failure: failed?.kind ?? null,
@@ -112,7 +116,9 @@ function toCard(course: Course): CardModel {
 }
 
 async function loadCards(): Promise<{ cards: CardModel[]; courseErrors: string[] }> {
-  const rows = (await listMedia()).filter((m) => !hiddenDeletes.has(m.id))
+  const [allRows, settings] = await Promise.all([listMedia(), getSettings()])
+  const rules = resolveRules(settings.normRules, settings.strictNorm)
+  const rows = allRows.filter((m) => !hiddenDeletes.has(m.id))
   const courses = await Promise.all(
     rows.map(async (media): Promise<Course | { error: string } | null> => {
       try {
@@ -128,7 +134,7 @@ async function loadCards(): Promise<{ cards: CardModel[]; courseErrors: string[]
   return {
     cards: courses
       .filter((course): course is Course => course !== null && !('error' in course))
-      .map(toCard)
+      .map((course) => toCard(course, rules))
       .sort((a, b) => b.lastActiveAt - a.lastActiveAt || b.media.createdAt - a.media.createdAt),
     courseErrors,
   }

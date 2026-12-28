@@ -1,8 +1,8 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { IDBFactory as FakeIDBFactory } from 'fake-indexeddb'
 import type { WordAttempt } from '../core/types'
 import type { Sentence, SentenceJson } from '../core/sentences'
-import { closeDb, getDb, STORE } from './db'
+import { closeDb, getDb, putRow, withTransaction, STORE } from './db'
 import type { AttemptRow, MediaRow, SegmentRow } from './db'
 import {
   DEFAULT_SETTINGS,
@@ -121,12 +121,118 @@ describe('课程导入 / 读回', () => {
       kind: 'audio',
       durationMs: MEDIA_MS,
     })
-    await saveMediaDraft(new File([new Uint8Array([1])], 'audio-from-mime.mp4', { type: 'audio/mpeg' }), {
+    await saveMediaDraft(new File([new Uint8Array([2])], 'audio-from-mime.mp4', { type: 'audio/mpeg' }), {
       durationMs: MEDIA_MS,
     })
     const mediaRows = await listMedia()
     expect(mediaRows.find((row) => row.fileName === 'detected.mp4')?.kind).toBe('audio')
     expect(mediaRows.find((row) => row.fileName === 'audio-from-mime.mp4')?.kind).toBe('audio')
+  })
+
+  it('saveMediaDraft 按内容指纹去重：同名同内容回旧课，同名不同内容建新课', async () => {
+    const firstId = await saveMediaDraft(new File([new Uint8Array([1])], 'same-name.mp4', { type: 'video/mp4' }), {
+      durationMs: MEDIA_MS,
+    })
+    const imported = await importCourse(firstId, makeJson())
+    expect(imported.created).toBe(true)
+
+    const sameContentId = await saveMediaDraft(new File([new Uint8Array([1])], 'same-name.mp4', { type: 'video/mp4' }), {
+      durationMs: MEDIA_MS,
+    })
+    expect(sameContentId).toBe(firstId)
+
+    const changedId = await saveMediaDraft(new File([new Uint8Array([2])], 'same-name.mp4', { type: 'video/mp4' }), {
+      durationMs: MEDIA_MS,
+    })
+    expect(changedId).not.toBe(firstId)
+    const reimport = await importCourse(changedId, makeJson())
+    expect(reimport.created).toBe(true)
+    expect(reimport.warnings).toContain('同名文件内容不同：已新建课程，原课程保留')
+    expect((await listMedia()).filter((row) => row.fileName === 'same-name.mp4')).toHaveLength(2)
+    const hashes = (await listMedia()).filter((row) => row.fileName === 'same-name.mp4').map((row) => row.fileHash)
+    expect(hashes[0]).toMatch(/^sha256:[0-9a-f]{64}$/)
+    expect(hashes[0]).not.toBe(hashes[1])
+  })
+
+  it('超过 4 MiB 的媒体走抽样指纹，同名内容去重、不同内容新建', async () => {
+    const overLimitBytes = 4 * 1024 * 1024 + 1
+    const makeBigFile = (tail: number): File => {
+      const bytes = new Uint8Array(overLimitBytes)
+      bytes[0] = 1
+      bytes[overLimitBytes - 1] = tail
+      return new File([bytes], `big-${tail}.mp4`, { type: 'video/mp4' })
+    }
+    const firstId = await saveMediaDraft(makeBigFile(7), { durationMs: MEDIA_MS })
+    const sameContentId = await saveMediaDraft(makeBigFile(7), { durationMs: MEDIA_MS })
+    const changedId = await saveMediaDraft(makeBigFile(8), { durationMs: MEDIA_MS })
+    expect(sameContentId).toBe(firstId)
+    expect(changedId).not.toBe(firstId)
+    expect((await listMedia()).find((row) => row.id === firstId)?.fileHash).toMatch(/^sha256:[0-9a-f]{64}$/)
+  })
+
+  it('非安全来源无 subtle：不写 hash，恢复后同名同内容回旧 id 并补写 hash', async () => {
+    const originalCrypto = globalThis.crypto
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const file = new File([new Uint8Array([3])], 'insecure.mp4', { type: 'video/mp4' })
+    let mediaId = ''
+    try {
+      vi.stubGlobal('crypto', { randomUUID: () => originalCrypto.randomUUID(), subtle: undefined })
+      mediaId = await saveMediaDraft(file, { durationMs: MEDIA_MS })
+      const row = (await listMedia()).find((candidate) => candidate.id === mediaId)
+      expect(row?.fileHash).toBeUndefined()
+      const sameId = await saveMediaDraft(file, { durationMs: MEDIA_MS })
+      expect(sameId).toBe(mediaId)
+      expect(warn).toHaveBeenCalledTimes(1)
+      expect(warn).toHaveBeenCalledWith('[dictbee] 非安全来源无法计算内容指纹，按文件名 + 时长去重')
+    } finally {
+      vi.unstubAllGlobals()
+      warn.mockRestore()
+    }
+    const patchedId = await saveMediaDraft(file, { durationMs: MEDIA_MS })
+    expect(patchedId).toBe(mediaId)
+    expect((await listMedia()).find((candidate) => candidate.id === mediaId)?.fileHash).toMatch(/^sha256:[0-9a-f]{64}$/)
+  })
+
+  it('旧 media 无 fileHash：同名同内容回旧 id 并补写 hash', async () => {
+    const legacy: MediaRow = {
+      id: 'legacy-close',
+      fileName: 'legacy.mp4',
+      kind: 'video',
+      mime: 'video/mp4',
+      durationMs: MEDIA_MS + 1_000,
+      sizeBytes: 1,
+      blob: new Blob([new Uint8Array([1])]),
+      fileHash: undefined,
+      createdAt: Date.now(),
+    }
+    await withTransaction([STORE.media], 'readwrite', (tx) => putRow(tx, STORE.media, legacy))
+    const mediaId = await saveMediaDraft(new File([new Uint8Array([1])], 'legacy.mp4', { type: 'video/mp4' }), {
+      durationMs: MEDIA_MS,
+    })
+    expect(mediaId).toBe('legacy-close')
+    expect((await listMedia()).find((row) => row.id === mediaId)?.fileHash).toMatch(/^sha256:[0-9a-f]{64}$/)
+  })
+
+  it('旧 media 无 fileHash：同名但时长差超过 2 秒新建 media', async () => {
+    const legacy: MediaRow = {
+      id: 'legacy-far',
+      fileName: 'legacy-far.mp4',
+      kind: 'video',
+      mime: 'video/mp4',
+      durationMs: MEDIA_MS + 10_000,
+      sizeBytes: 1,
+      blob: new Blob([new Uint8Array([1])]),
+      fileHash: undefined,
+      createdAt: Date.now(),
+    }
+    await withTransaction([STORE.media], 'readwrite', (tx) => putRow(tx, STORE.media, legacy))
+    const mediaId = await saveMediaDraft(new File([new Uint8Array([1])], 'legacy-far.mp4', { type: 'video/mp4' }), {
+      durationMs: MEDIA_MS,
+    })
+    expect(mediaId).not.toBe('legacy-far')
+    const sameName = (await listMedia()).filter((row) => row.fileName === 'legacy-far.mp4')
+    expect(sameName).toHaveLength(2)
+    expect(sameName.find((row) => row.id === mediaId)?.fileHash).toMatch(/^sha256:[0-9a-f]{64}$/)
   })
 })
 
@@ -439,6 +545,8 @@ describe('回归保护 · 听写记录与设置', () => {
     const mediaId = await saveMediaDraft(new File([new Uint8Array([1])], 'b.mp4', { type: 'video/mp4' }), { durationMs: MEDIA_MS })
     await expect(importCourse(mediaId, { ...makeJson(), sentences: [] })).rejects.toBeInstanceOf(RepoError)
     await importCourse(mediaId, makeJson())
+    // 同一毫秒内 createdAt 无法表达「最近导入」；错开时间后验证排序契约。
+    await new Promise((resolve) => setTimeout(resolve, 2))
     const second = await saveMediaDraft(new File([new Uint8Array([2])], 'a.mp4', { type: 'video/mp4' }), { durationMs: MEDIA_MS })
     await importCourse(second, makeJson())
     expect((await listMedia()).map((row: MediaRow) => row.fileName)).toEqual(['a.mp4', 'b.mp4'])

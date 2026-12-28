@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Outcome } from './types'
-import { resolveDictationPlan, scopeFromParams, scopeKey } from './dictation-plan'
+import { inScope, resolveDictationPlan, resumeHref, scopeFromParams, scopeKey } from './dictation-plan'
 
 type Segment = { id: string; index: number; outcome: Outcome | null }
 
@@ -35,6 +35,14 @@ describe('scopeFromParams / scopeKey', () => {
 })
 
 describe('resolveDictationPlan', () => {
+  it('inScope 公开范围谓词，供游标写入前复用', () => {
+    expect(inScope({ id: 's4', outcome: null }, { kind: 'remaining' })).toBe(true)
+    expect(inScope({ id: 's1', outcome: 'first-pass' }, { kind: 'remaining' })).toBe(false)
+    expect(inScope({ id: 's3', outcome: 'failed' }, { kind: 'failed' })).toBe(true)
+    expect(inScope({ id: 's4', outcome: null }, { kind: 'ids', ids: ['s1'] })).toBe(false)
+    expect(inScope({ id: 's4', outcome: null }, { kind: 'all' })).toBe(true)
+  })
+
   it('基础范围按 index 升序过滤', () => {
     expect(resolveDictationPlan(segments, { kind: 'all' }, {})).toEqual({
       scope: { kind: 'all' },
@@ -98,5 +106,23 @@ describe('resolveDictationPlan', () => {
     expect(resolveDictationPlan(segments, { kind: 'all' }, { deepLinkSegId: 'ghost', cursor })).toMatchObject({ startIndex: 2 })
     expect(resolveDictationPlan(segments.filter((s) => s.id !== 's4'), { kind: 'remaining' }, {})).toBeNull()
     expect(resolveDictationPlan([], { kind: 'all' }, {})).toBeNull()
+  })
+})
+
+describe('resumeHref', () => {
+  it('all / failed 游标带回对应 scope', () => {
+    expect(resumeHref('set-1', { segId: 'set-1:2', scopeKey: 'all' })).toBe('#/dictation/set-1?scope=all')
+    expect(resumeHref('set-1', { segId: 'set-1:2', scopeKey: 'failed' })).toBe('#/dictation/set-1?scope=failed')
+  })
+
+  it('ids 游标逐个 encodeURIComponent', () => {
+    expect(resumeHref('set-1', { segId: 'id one', scopeKey: 'ids:id one&x,c/d' }))
+      .toBe(`#/dictation/set-1?ids=${encodeURIComponent('id one&x')},${encodeURIComponent('c/d')}`)
+  })
+
+  it('remaining / 缺失游标走默认入口', () => {
+    expect(resumeHref('set-1', { segId: 'set-1:0', scopeKey: 'remaining' })).toBe('#/dictation/set-1')
+    expect(resumeHref('set-1', null)).toBe('#/dictation/set-1')
+    expect(resumeHref('set-1', undefined)).toBe('#/dictation/set-1')
   })
 })

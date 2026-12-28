@@ -41,6 +41,47 @@ const newId = (): string =>
 
 /** fileName 相同且时长差 ≤2s 视为同一 media（fileHash 缺失时的次级匹配）。 */
 const MEDIA_DUP_DURATION_MS = 2000
+const MEDIA_HASH_WHOLE_FILE_BYTES = 4 * 1024 * 1024
+const MEDIA_HASH_SAMPLE_BYTES = 1024 * 1024
+let hashUnavailableWarned = false
+
+const bytesToHex = (buffer: ArrayBuffer): string =>
+  [...new Uint8Array(buffer)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
+
+/** 大文件抽样指纹：sizeLe64 || 头 1MiB || 中间 1MiB || 尾 1MiB；小文件整文件参与摘要。 */
+async function sampleFileBytes(file: File): Promise<ArrayBuffer> {
+  const [head, middle, tail] = await Promise.all([
+    file.slice(0, MEDIA_HASH_SAMPLE_BYTES).arrayBuffer(),
+    file
+      .slice(Math.floor((file.size - MEDIA_HASH_SAMPLE_BYTES) / 2), Math.floor((file.size - MEDIA_HASH_SAMPLE_BYTES) / 2) + MEDIA_HASH_SAMPLE_BYTES)
+      .arrayBuffer(),
+    file.slice(file.size - MEDIA_HASH_SAMPLE_BYTES).arrayBuffer(),
+  ])
+  const sizePrefix = new ArrayBuffer(8)
+  new DataView(sizePrefix).setBigUint64(0, BigInt(file.size), true)
+  const bytes = new Uint8Array(sizePrefix.byteLength + head.byteLength + middle.byteLength + tail.byteLength)
+  bytes.set(new Uint8Array(sizePrefix), 0)
+  bytes.set(new Uint8Array(head), sizePrefix.byteLength)
+  bytes.set(new Uint8Array(middle), sizePrefix.byteLength + head.byteLength)
+  bytes.set(new Uint8Array(tail), sizePrefix.byteLength + head.byteLength + middle.byteLength)
+  return bytes.buffer
+}
+
+async function computeFileHash(file: File): Promise<string | undefined> {
+  const subtle = globalThis.crypto?.subtle
+  if (!subtle) {
+    if (!hashUnavailableWarned) {
+      hashUnavailableWarned = true
+      console.warn('[dictbee] 非安全来源无法计算内容指纹，按文件名 + 时长去重')
+    }
+    return undefined
+  }
+  const data = file.size <= MEDIA_HASH_WHOLE_FILE_BYTES
+    ? await file.arrayBuffer()
+    : await sampleFileBytes(file)
+  const digest = await subtle.digest('SHA-256', data)
+  return `sha256:${bytesToHex(digest)}`
+}
 
 function isSameMedia(
   row: Pick<MediaRow, 'fileName' | 'durationMs' | 'fileHash'>,
@@ -55,6 +96,7 @@ function isSameMedia(
 }
 
 export async function saveMediaDraft(file: File, meta: MediaDraftMeta = {}): Promise<string> {
+  const fileHash = meta.fileHash ?? (await computeFileHash(file))
   const row: MediaRow = {
     id: newId(),
     fileName: file.name,
@@ -63,19 +105,19 @@ export async function saveMediaDraft(file: File, meta: MediaDraftMeta = {}): Pro
     durationMs: meta.durationMs ?? 0,
     sizeBytes: file.size,
     blob: file,
-    fileHash: meta.fileHash,
+    fileHash,
     createdAt: Date.now(),
   }
   return withTransaction([STORE.media], 'readwrite', async (tx) => {
     const existing = await allRows<MediaRow>(tx, STORE.media)
-    const dup = existing.find((m) => isSameMedia(m, file.name, meta))
+    const dup = existing.find((m) => isSameMedia(m, file.name, { ...meta, fileHash }))
     if (!dup) {
       await putRow(tx, STORE.media, row)
       return row.id
     }
     const patched: MediaRow = { ...dup }
     if (patched.durationMs === 0 && (meta.durationMs ?? 0) > 0) patched.durationMs = meta.durationMs ?? 0
-    if (patched.fileHash === undefined && meta.fileHash !== undefined) patched.fileHash = meta.fileHash
+    if (patched.fileHash === undefined) patched.fileHash = fileHash
     if (patched.durationMs !== dup.durationMs || patched.fileHash !== dup.fileHash) {
       await putRow(tx, STORE.media, patched)
     }
@@ -110,6 +152,9 @@ export async function importCourse(input: File | string, json: SentenceJson): Pr
     return { mediaId, setId: result.setId, created: false, warnings: result.warnings }
   }
   const warnings = pairingWarnings(media, json)
+  // 新建的 media 可能来自刚落盘的 File 草稿（app 内入口是 mediaId 字符串）。
+  const sameName = (await listMedia()).some((row) => row.id !== media.id && row.fileName === media.fileName)
+  if (sameName) warnings.push('同名文件内容不同：已新建课程，原课程保留')
   await createSetAndSegments(media, json)
   return { mediaId, setId: media.id, created: true, warnings }
 }

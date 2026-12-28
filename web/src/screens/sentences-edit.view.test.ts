@@ -107,6 +107,25 @@ describe('句单核对页 · 目录行结构', () => {
     expect(html).toContain('aria-label="第一句不能并句"')
     expect(html).toContain('aria-label="并到上一句"')
   })
+
+  it('0 词句按归一化规则渲染「无文字 · 不进入听写」标签', () => {
+    const rows = [seg(0, 'Sentence 1 words.'), seg(1, ' , . !')]
+    const html = screenHtml(state({ course: course(rows) }))
+    expect(html).toContain('<span class="fixed-mark no-text">无文字 · 不进入听写</span>')
+
+    const punctuation = screenHtml(state({
+      course: course([seg(0, ' , . !')]),
+      normRules: { n7: false },
+      strictNorm: false,
+    }))
+    expect(punctuation).not.toContain('无文字 · 不进入听写')
+  })
+
+  it('核对面板「下一句」在末句禁用，与列表层回车不动作一致', () => {
+    expect(screenHtml(selected())).toContain('data-act="nav-next">下一句')
+    const only = screenHtml(state({ course: course(segments(1)), selectedId: 'set-1:0', panelOpen: true }))
+    expect(only).toContain('data-act="nav-next" disabled')
+  })
 })
 
 describe('句单核对页 · 显式保存面板（IMP-008）', () => {

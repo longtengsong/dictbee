@@ -332,7 +332,7 @@ const setInputFile = async (selector, file) => {
 // headless-shell 1223 的 DOM.setFileInputFiles 实测不把 files 写入 input（CDP 返回成功但
 // input.files.length 仍为 0）。这里用页面内 DataTransfer 设置 File，再派发真实 change；
 // 媒体文件用 Canvas + MediaRecorder 现场生成，导入/解析逻辑都消费真实 Blob。
-const setBrowserFile = async (selector, fileName, kind = 'media') => {
+const setBrowserFile = async (selector, fileName, kind = 'media', variant = '') => {
   setBrowserFileCalls += 1;
   await queryAsync(`
     const input = document.querySelector(${JSON.stringify(selector)});
@@ -342,12 +342,29 @@ const setBrowserFile = async (selector, fileName, kind = 'media') => {
       file = new File([JSON.stringify(${JSON.stringify(e2eJson)})], ${JSON.stringify(fileName)}, { type: 'application/json' });
     } else if (${JSON.stringify(kind)} === 'broken') {
       file = new File([new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112])], ${JSON.stringify(fileName)}, { type: 'video/mp4' });
+    } else if (${JSON.stringify(kind)} === 'wav') {
+      // 可重放的 WAV：同 variant 两轮字节完全一致，用于导入去重契约。
+      const rate = 8000;
+      const count = 800;
+      const buffer = new ArrayBuffer(44 + count * 2);
+      const view = new DataView(buffer);
+      const ascii = (offset, value) => {
+        for (let i = 0; i < value.length; i++) view.setUint8(offset + i, value.charCodeAt(i));
+      };
+      ascii(0, 'RIFF'); view.setUint32(4, 36 + count * 2, true); ascii(8, 'WAVE');
+      ascii(12, 'fmt '); view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+      view.setUint32(24, rate, true); view.setUint32(28, rate * 2, true); view.setUint32(32, 2, true); view.setUint16(34, 16, true);
+      ascii(36, 'data'); view.setUint32(40, count * 2, true);
+      const seed = [...${JSON.stringify(variant || 'E2E')}].reduce((n, ch) => n * 31 + ch.charCodeAt(0), 7);
+      const freq = 420 + (seed % 180);
+      for (let i = 0; i < count; i++) view.setInt16(44 + i * 2, Math.round(Math.sin(i / 12 + freq / 1000) * 8000), true);
+      file = new File([buffer], ${JSON.stringify(fileName)}, { type: 'audio/wav' });
     } else {
       const canvas = document.createElement('canvas');
       canvas.width = 96; canvas.height = 64;
       const ctx = canvas.getContext('2d');
       ctx.fillStyle = '#221c14'; ctx.fillRect(0, 0, canvas.width, canvas.height);
-      ctx.fillStyle = '#f2ebdc'; ctx.font = '16px sans-serif'; ctx.fillText('E2E', 30, 36);
+      ctx.fillStyle = '#f2ebdc'; ctx.font = '16px sans-serif'; ctx.fillText(${JSON.stringify(variant || 'E2E')}, 30, 36);
       const stream = canvas.captureStream(15);
       const chunks = [];
       const recorder = new MediaRecorder(stream);
@@ -366,6 +383,74 @@ const setBrowserFile = async (selector, fileName, kind = 'media') => {
     input.dispatchEvent(new Event('change', { bubbles: true }));
   `);
 };
+
+const setBrowserJsonText = async (selector, fileName, payload) => {
+  setBrowserFileCalls += 1;
+  await queryAsync(`
+    const input = document.querySelector(${JSON.stringify(selector)});
+    if (!input) throw new Error('找不到文件输入');
+    const file = new File([JSON.stringify(${JSON.stringify(payload)})], ${JSON.stringify(fileName)}, { type: 'application/json' });
+    const transfer = new DataTransfer();
+    transfer.items.add(file);
+    input.files = transfer.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  `);
+};
+
+// ---------- K5 deterministic supplemental seed ----------
+const seedK5Courses = () => evl(`(async () => {
+  const db = await new Promise((resolve, reject) => {
+    const req = indexedDB.open('dictbee', 2);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+  const read = (store, key) => new Promise((resolve, reject) => {
+    const req = db.transaction(store, 'readonly').objectStore(store).get(key);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+  const baseMedia = await read('media', 'e2e-media-pending');
+  const baseSet = await read('sets', 'e2e-media-pending');
+  if (!baseMedia || !baseSet) throw new Error('K5 seed base rows missing');
+  const now = Date.now();
+  const defs = [
+    { id: 'k5-check', fileName: 'k5-check.webm', segments: ['The first answer.'], outcomes: [null] },
+    { id: 'k5-typing', fileName: 'k5-typing.webm', segments: ['Leave while typing.'], outcomes: [null] },
+    { id: 'k5-cursor', fileName: 'k5-cursor.webm', segments: ['Cursor first.', 'Cursor second.', 'Cursor third.'], outcomes: ['first-pass', null, null], cursor: { segId: 'k5-cursor:2', scopeKey: 'remaining' } },
+    { id: 'k5-empty', fileName: 'k5-empty.webm', segments: ['♪', 'Only this counts.'], outcomes: [null, null] },
+    { id: 'k5-home-done', fileName: 'k5-home-done.webm', segments: ['Done one.', 'Done two.', 'Done three.'], outcomes: ['first-pass', 'first-pass', 'rewritten-pass'], cursor: { segId: 'k5-home-done:1', scopeKey: 'all' }, lastActiveAt: now },
+    { id: 'k5-ids', fileName: 'k5-ids.webm', segments: ['Ids one.', 'Ids two.', 'Ids three.'], outcomes: [null, null, null], cursor: { segId: 'k5-ids:1', scopeKey: 'ids:k5-ids:0,k5-ids:1' }, lastActiveAt: now - 1000 },
+    { id: 'k5-key', fileName: 'k5-key.webm', segments: ['Key one.', 'Key two.', 'Key three.'], outcomes: [null, null, null], confirmed: false },
+  ];
+  const mediaRows = defs.map(d => ({ ...baseMedia, id: d.id, fileName: d.fileName, kind: 'audio', mime: 'audio/wav', createdAt: now }));
+  const setRows = defs.map(d => ({
+    ...baseSet, id: d.id, mediaId: d.id, sentenceCount: d.segments.length,
+    confirmed: d.confirmed ?? true, createdAt: now, lastActiveAt: d.lastActiveAt ?? (now - 500),
+    cursor: d.cursor ?? undefined,
+  }));
+  const segmentRows = [];
+  for (const d of defs) {
+    d.segments.forEach((text, index) => {
+      segmentRows.push({
+        id: d.id + ':' + index, setId: d.id, mediaId: d.id, index,
+        startMs: index * 1000, endMs: (index + 1) * 1000, text,
+        textSource: 'asr', boundaryAdjusted: false, confidence: 0.93,
+        outcome: d.outcomes[index], lastActiveAt: d.lastActiveAt ?? (now - 500),
+      });
+    });
+  }
+  const tx = db.transaction(['media', 'sets', 'segments'], 'readwrite');
+  const stores = ['media', 'sets', 'segments'].map(n => tx.objectStore(n));
+  const putAll = (store, rows) => rows.map(row => new Promise((resolve, reject) => {
+    const req = store.put(row);
+    req.onsuccess = resolve;
+    req.onerror = () => reject(req.error);
+  }));
+  await Promise.all([...putAll(stores[0], mediaRows), ...putAll(stores[1], setRows), ...putAll(stores[2], segmentRows)]);
+  await new Promise((resolve, reject) => { tx.oncomplete = resolve; tx.onerror = () => reject(tx.error); tx.onabort = () => reject(tx.error); });
+  db.close();
+  return { media: mediaRows.length, sets: setRows.length, segments: segmentRows.length };
+})()`);
 
 // ---------- deterministic v2 seed ----------
 const generator = {
@@ -622,7 +707,7 @@ try {
   T('A4 未知路由回 #/home', await evl('location.hash') === '#/home', await evl('location.hash'));
   await nav('#/verdict/e2e-media-active/e2e-media-active:0', 700);
   T('A5 旧深链 #/verdict/:x/:y 回 #/home', await evl('location.hash') === '#/home', await evl('location.hash'));
-  // A6 顶栏进度（听写页「句 N / M」、句单核对页「已核 N / M」同一组件）：MVP 残留规则
+  // A6 顶栏进度（听写页「已听 N / M」、句单核对页「已核 N / M」同一组件）：MVP 残留规则
   // .bar-progress[role="progressbar"]{height:6px;overflow:hidden;…} 曾把 19–24px 的文字在 6px 盒子里水平切片。
   // 这里断：容器不裁切（overflow visible）、容器高度容得下文字、每个文字节点四边落在容器内（±1）、细规尺 2px 且填充 > 0。
   const barProgressProbe = () => query(`
@@ -677,7 +762,7 @@ try {
   const barSentences = await waitBarProgress();
   await shot('A-bar-progress-sentences');
   T('A6 顶栏进度文字完整落在容器内（听写页 + 句单核对页）',
-    barProgressOk(barDictation, /^句\s*\d+\s*\/\s*\d+$/) && barProgressOk(barSentences, /^已核\s*\d+\s*\/\s*\d+$/),
+    barProgressOk(barDictation, /^已听\s*\d+\s*\/\s*\d+$/) && barProgressOk(barSentences, /^已核\s*\d+\s*\/\s*\d+$/),
     JSON.stringify({ dictation: barDictation, sentences: barSentences }));
   await nav('#/home', 800);
 
@@ -2968,6 +3053,265 @@ try {
   T('H1 刷新后素材卡仍在', JSON.stringify(beforeCards) === JSON.stringify(afterCards) && afterCards.length >= 4, JSON.stringify({ before: beforeCards, after: afterCards }));
   T('H2 刷新后 segments / attempts / settings 行数不变', JSON.stringify(beforeReloadCounts) === JSON.stringify(afterReloadCounts), JSON.stringify({ before: beforeReloadCounts, after: afterReloadCounts }));
   await shot('H-home');
+
+  // ---------- K5 批 5 行为回归 ----------
+  section('K5 批 5 行为回归');
+  const k5Seeded = await seedK5Courses();
+  await reloadNav('#/home', 1800);
+  const k5Card = async id => query(`
+    const card = document.querySelector('article.course[data-media-id="${id}"]');
+    const go = card?.querySelector('.go a');
+    return {
+      exists: !!card, meta: card?.querySelector('.meta')?.textContent ?? '',
+      pageNo: card?.querySelector('.course-page-no')?.textContent.trim() ?? '',
+      progress: card?.querySelector('.prog-row span')?.textContent ?? '',
+      href: go?.getAttribute('href') ?? null, goText: go?.textContent.trim() ?? '',
+    };
+  `);
+
+  // DIC-025：检查态离开先落库，且不重复保存。
+  await reloadNav('#/dictation/k5-check', 1800);
+  await focusInput();
+  await typeText('not right');
+  await ENTER();
+  await waitFor(async () => query(`
+    return { state: document.querySelector('.dict-page')?.dataset.state, banner: !document.querySelector('[data-ref="result-banner"]')?.hidden };
+  `), value => value.state === 'checking' && value.banner === true, 5000);
+  await query(`document.querySelector('a[href="#/review/k5-check"]')?.click()`);
+  const k5CheckLeave = await waitFor(async () => ({
+    hash: await evl('location.hash'),
+    attempts: (await readRows('attempts')).filter(r => r.segmentId === 'k5-check:0'),
+  }), value => value.hash === '#/review/k5-check' && value.attempts.length === 1, 6000);
+  const k5ReviewText = await waitFor(async () => evl('document.body.textContent'),
+    text => text.includes('1 / 1 句已听写') && text.includes('没听对'), 5000);
+  T('K5-DIC-025a 检查态结束复盘先保存且恰一次',
+    k5CheckLeave.hash === '#/review/k5-check' && k5CheckLeave.attempts.length === 1
+      && k5ReviewText.includes('1 / 1 句已听写') && k5ReviewText.includes('没听对'),
+    JSON.stringify({ hash: k5CheckLeave.hash, attempts: k5CheckLeave.attempts.length, review: k5ReviewText.slice(0, 180) }));
+  await shot('K5-DIC-025-checking-leave');
+
+  await reloadNav('#/dictation/k5-typing', 1800);
+  await focusInput();
+  await typeText('still typing');
+  await query(`document.querySelector('a[href="#/review/k5-typing"]')?.click()`);
+  await waitFor(async () => evl('location.hash'), value => value === '#/review/k5-typing', 5000);
+  const k5TypingAttempts = (await readRows('attempts')).filter(r => r.segmentId === 'k5-typing:0');
+  T('K5-DIC-025b 打字态离开不落库', k5TypingAttempts.length === 0, k5TypingAttempts.length);
+
+  // DIC-024：游标只在 remaining 范围内的句子上更新。
+  await reloadNav('#/dictation/k5-cursor?segId=k5-cursor:0', 1800);
+  const k5OutOfScopeSet = (await readRows('sets')).find(r => r.id === 'k5-cursor');
+  T('K5-DIC-024a 范围外深链不改游标', k5OutOfScopeSet?.cursor?.segId === 'k5-cursor:2' && k5OutOfScopeSet?.cursor?.scopeKey === 'remaining',
+    JSON.stringify(k5OutOfScopeSet?.cursor));
+  await reloadNav('#/dictation/k5-cursor?segId=k5-cursor:1', 1800);
+  const k5InScopeSet = (await readRows('sets')).find(r => r.id === 'k5-cursor');
+  T('K5-DIC-024b 范围内句更新游标', k5InScopeSet?.cursor?.segId === 'k5-cursor:1' && k5InScopeSet?.cursor?.scopeKey === 'remaining',
+    JSON.stringify(k5InScopeSet?.cursor));
+
+  // NAV-012 / IMP-018：0 词句不进听写总量，句单页显示固定标签。
+  await reloadNav('#/home', 1800);
+  const k5EmptyCard = await waitFor(() => k5Card('k5-empty'), value => value.exists === true, 5000);
+  await reloadNav('#/dictation/k5-empty', 1800);
+  const k5EmptyBar = await query(`
+    return {
+      text: document.querySelector('.bar-progress')?.textContent.replace(/\\s+/g, ' ').trim() ?? '',
+      done: document.querySelector('[data-ref="bar-done"]')?.textContent ?? '',
+      total: document.querySelector('[data-ref="seg-total"]')?.textContent ?? '',
+      segNo: document.querySelector('[data-ref="seg-no"]')?.textContent ?? '',
+    };
+  `);
+  T('K5-NAV-012a 课程卡与听写页不计 0 词句',
+    k5EmptyCard.progress === '0 / 1 句' && k5EmptyCard.goText.includes('继续 · 第 1 句')
+      && k5EmptyBar.done === '0' && k5EmptyBar.total === '1' && k5EmptyBar.segNo === '1'
+      && /^已听\s*0\s*\/\s*1$/.test(k5EmptyBar.text),
+    JSON.stringify({ card: k5EmptyCard, bar: k5EmptyBar }));
+  await reloadNav('#/sentences/k5-empty', 1600);
+  const k5NoText = await query(`
+    const row = document.querySelector('.paper-row[data-seg-id="k5-empty:0"]');
+    return {
+      exists: !!row, no: row?.querySelector('.no')?.textContent.trim() ?? '',
+      label: row?.querySelector('.no-text')?.textContent ?? null,
+    };
+  `);
+  T('K5-IMP-018 0 词句保留原始序号并显示固定标签',
+    k5NoText.exists === true && k5NoText.no === '01' && k5NoText.label === '无文字 · 不进入听写',
+    JSON.stringify(k5NoText));
+  await shot('K5-IMP-018-no-text');
+
+  // HOME-002：已完成但有 all 游标的课仍进入续读带。
+  await idb(`
+    const db = await new Promise((resolve, reject) => {
+      const req = indexedDB.open('dictbee', 2);
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction('sets', 'readwrite');
+      const req = tx.objectStore('sets').get('k5-home-done');
+      req.onsuccess = () => {
+        if (!req.result) { tx.abort(); return; }
+        tx.objectStore('sets').put({ ...req.result, lastActiveAt: Date.now() + 1000 });
+      };
+      req.onerror = () => reject(req.error);
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+    });
+    db.close();
+  `);
+  await reloadNav('#/home', 1800);
+  const k5Resume = await query(`
+    const a = document.querySelector('.resume a');
+    return { href: a?.getAttribute('href') ?? null, text: a?.textContent.replace(/\\s+/g, ' ').trim() ?? '' };
+  `);
+  T('K5-HOME-002 已完成带游标进入续读带', k5Resume.href === '#/dictation/k5-home-done?scope=all' && k5Resume.text.includes('继续 · 第 2 句'),
+    JSON.stringify(k5Resume));
+
+  // REV-005 / REV-011：完成态复盘也按 all 游标给续听入口。
+  await reloadNav('#/review/k5-home-done', 1800);
+  const k5ReviewResume = await waitFor(async () => query(`
+    const a = document.querySelector('.bar-actions a');
+    return { href: a?.getAttribute('href') ?? null, text: a?.textContent.replace(/\\s+/g, ' ').trim() ?? '' };
+  `), value => value.href !== null && value.text !== '', 5000);
+  const k5ReviewBody = await evl('document.body.textContent');
+  T('K5-REV-005 复盘顶栏按游标续听',
+    k5ReviewResume.href === '#/dictation/k5-home-done?scope=all' && k5ReviewResume.text.includes('继续 · 第 2 句')
+      && !k5ReviewBody.includes('继续听写 ·'),
+    JSON.stringify({ resume: k5ReviewResume, body: k5ReviewBody.slice(0, 220) }));
+
+  // ids 游标：课程卡续听入口保留显式 ids。
+  await reloadNav('#/home', 1800);
+  const k5IdsCard = await k5Card('k5-ids');
+  T('K5-IDS 游标课程卡 href 带 ids', k5IdsCard.href === '#/dictation/k5-ids?ids=k5-ids%3A0,k5-ids%3A1',
+    JSON.stringify(k5IdsCard));
+
+  // KEY-005 / IMP-007：列表层 Enter、保存后焦点、脏草稿确认。
+  await reloadNav('#/sentences/k5-key', 1800);
+  await waitFor(() => query(`return document.querySelector('.paper-row[data-current="true"]')?.dataset.segId ?? null`),
+    value => value === 'k5-key:0', 5000);
+  await evl(`document.querySelector('.paper-row[data-current="true"]')?.focus()`);
+  await ENTER();
+  const k5AfterEnter = await query(`
+    return { current: document.querySelector('.paper-row[data-current="true"]')?.dataset.segId ?? null };
+  `);
+  T('K5-KEY-005 页体 Enter 选中下一句', k5AfterEnter.current === 'k5-key:1', JSON.stringify(k5AfterEnter));
+  await query(`
+    if (!document.querySelector('[data-ref="text-in"]')) {
+      document.querySelector('.paper-row[data-seg-id="k5-key:1"] [data-act="edit"]')?.click();
+    }
+  `);
+  await sleep(350);
+  await evl(`(() => {
+    const area = document.querySelector('[data-ref="text-in"]');
+    area.value = 'Saved by K5.';
+    area.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await query(`document.querySelector('[data-act="save"]')?.click()`);
+  const k5AfterSave = await waitFor(async () => query(`
+    return {
+      panel: !!document.querySelector('.edit-panel'),
+      activeMatchesRow: document.activeElement?.matches('.paper-row[data-current]') ?? false,
+      activeRow: document.activeElement?.dataset.segId ?? null,
+    };
+  `), value => value.panel === false && value.activeMatchesRow === true && value.activeRow === 'k5-key:1', 5000);
+  await ENTER();
+  const k5NextRow = (await readRows('segments')).find(r => r.id === 'k5-key:2');
+  const k5AfterSaveEnter = await waitFor(() => query(`
+    return {
+      current: document.querySelector('.paper-row[data-current="true"]')?.dataset.segId ?? null,
+      panel: !!document.querySelector('.edit-panel'),
+      panelRow: document.querySelector('.edit-panel')?.closest('.paper-row')?.dataset.segId ?? null,
+      areaValue: document.querySelector('.paper-row[data-current] .edit-panel textarea[data-ref="text-in"]')?.value ?? null,
+      oldEditFocused: document.activeElement === document.querySelector('.paper-row[data-seg-id="k5-key:1"] [data-act="edit"]'),
+      activeTag: document.activeElement?.tagName.toLowerCase() ?? '',
+      activeRow: document.activeElement?.closest('.paper-row')?.dataset.segId ?? null,
+    };
+  `), value => value.current === 'k5-key:2' && value.panel === true
+    && value.panelRow === 'k5-key:2' && value.areaValue === k5NextRow?.text, 5000);
+  const k5SavedRow = (await readRows('segments')).find(r => r.id === 'k5-key:1');
+  T('K5-IMP-007 保存后焦点回当前句行，再 Enter 下一句',
+    k5AfterSave.panel === false && k5AfterSave.activeMatchesRow === true && k5AfterSave.activeRow === 'k5-key:1'
+      && k5AfterSaveEnter.current === 'k5-key:2' && k5AfterSaveEnter.panel === true
+      && k5AfterSaveEnter.panelRow === 'k5-key:2'
+      && k5AfterSaveEnter.areaValue === k5NextRow?.text
+      && k5AfterSaveEnter.oldEditFocused === false
+      && k5SavedRow?.text === 'Saved by K5.',
+    JSON.stringify({ dom: k5AfterSave, afterEnter: k5AfterSaveEnter, idb: { saved: k5SavedRow?.text, next: k5NextRow?.text } }));
+  await query(`document.querySelector('.paper-row[data-seg-id="k5-key:1"] [data-act="edit"]')?.click()`);
+  await sleep(350);
+  await evl(`(() => {
+    const area = document.querySelector('[data-ref="text-in"]');
+    area.value = 'Dirty K5 draft.';
+    area.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await evl(`document.querySelector('.paper-row[data-current="true"]')?.focus()`);
+  await ENTER();
+  const k5Dirty = await query(`
+    return {
+      bar: !!document.querySelector('.dirty-bar'),
+      current: document.querySelector('.paper-row[data-current="true"]')?.dataset.segId ?? null,
+    };
+  `);
+  T('K5-KEY-005b 脏草稿页体 Enter 出确认条且不改行', k5Dirty.bar === true && k5Dirty.current === 'k5-key:1',
+    JSON.stringify(k5Dirty));
+
+  // IMP-019：同名媒体内容不同导入为两门课，并保留原课。
+  const k5JsonA = {
+    ...e2eJson, media: { ...e2eJson.media, fileName: 'k5-duplicate-name.wav', durationMs: 100 },
+    sentences: [{ index: 0, startMs: 120, endMs: 1800, text: 'First duplicate import.', confidence: 0.94, source: 'asr' }],
+  };
+  const k5JsonB = {
+    ...e2eJson, media: { ...e2eJson.media, fileName: 'k5-duplicate-name.wav', durationMs: 100 },
+    sentences: [{ index: 0, startMs: 120, endMs: 1800, text: 'Second duplicate import.', confidence: 0.93, source: 'asr' }],
+  };
+  await send('Fetch.enable', { patterns: [{ urlPattern: 'http://127.0.0.1:8765/*', requestStage: 'Request' }] });
+  cliStub = { jobId: 'j-e2e', pingMode: 'ok', parseResponses: [], jobResponses: [], jobResponse: { phase: 'done', pct: 100 }, resultStatus: 200, resultBody: k5JsonA };
+  cliStub.jobResponses = [{ phase: 'queued', pct: 0 }, { phase: 'transcribe', pct: 40 }, { phase: 'build', pct: 70 }, { phase: 'done', pct: 100 }];
+  await reloadNav('#/import', 1200);
+  const k5ImportCardState = () => query(`
+    return document.querySelector('[data-ref="card"]')?.dataset.state
+      ?? document.querySelector('main.import-page')?.dataset.state;
+  `);
+  const k5ImportBefore = (await readRows('sets')).length;
+  await setBrowserFile('[data-ref="file-in"]', 'k5-duplicate-name.wav', 'wav', 'K5 A');
+  await waitFor(() => k5ImportCardState(), value => value === 'done', 8000);
+  cliStub.resultBody = k5JsonB;
+  cliStub.jobResponses = [{ phase: 'queued', pct: 0 }, { phase: 'transcribe', pct: 40 }, { phase: 'build', pct: 70 }, { phase: 'done', pct: 100 }];
+  await setBrowserFile('[data-ref="file-in"]', 'k5-duplicate-name.wav', 'wav', 'K5 B');
+  await waitFor(() => k5ImportCardState(), value => value === 'done', 8000);
+  const k5ImportSummary = await query(`
+    return {
+      summary: document.querySelector('.summary')?.textContent ?? '',
+      warning: document.querySelector('.guide-warn p')?.textContent ?? '',
+    };
+  `);
+  const k5DuplicateMedia = (await readRows('media')).filter(r => r.fileName === 'k5-duplicate-name.wav');
+  T('K5-IMP-019 同名不同内容新建课程并提示',
+    k5DuplicateMedia.length === 2 && (await readRows('sets')).length === k5ImportBefore + 2
+      && k5ImportSummary.warning.includes('同名文件内容不同：已新建课程，原课程保留'),
+    JSON.stringify({ media: k5DuplicateMedia.map(r => ({ id: r.id, hash: r.fileHash })), dom: k5ImportSummary }));
+
+  // IMP-019 去重：同名同内容回旧课，不新建课程。
+  cliStub.resultBody = k5JsonA;
+  cliStub.jobResponses = [{ phase: 'queued', pct: 0 }, { phase: 'transcribe', pct: 40 }, { phase: 'build', pct: 70 }, { phase: 'done', pct: 100 }];
+  const k5SameMediaBefore = (await readRows('media')).filter(r => r.fileName === 'k5-duplicate-name.wav').length;
+  const k5SameSetsBefore = (await readRows('sets')).length;
+  await setBrowserFile('[data-ref="file-in"]', 'k5-duplicate-name.wav', 'wav', 'K5 A');
+  await waitFor(() => k5ImportCardState(), value => value === 'done', 8000);
+  const k5SameSummary = await query(`
+    return {
+      warning: document.querySelector('.guide-warn p')?.textContent ?? '',
+    };
+  `);
+  const k5SameMedia = (await readRows('media')).filter(r => r.fileName === 'k5-duplicate-name.wav');
+  const k5SameSetsAfter = (await readRows('sets')).length;
+  T('K5-IMP-019b 同名同内容导入去重回旧课',
+    k5SameMediaBefore === 2 && k5SameMedia.length === 2
+      && k5SameSetsBefore === k5SameSetsAfter
+      && !k5SameSummary.warning.includes('同名文件内容不同：已新建课程，原课程保留'),
+    JSON.stringify({ media: k5SameMedia.map(r => ({ id: r.id, hash: r.fileHash })), dom: k5SameSummary, sets: { before: k5SameSetsBefore, after: k5SameSetsAfter } }));
+  await send('Fetch.disable');
+  cliStub = null;
 
   const passed = results.filter(r => r.ok).length;
   const failed = results.filter(r => !r.ok);

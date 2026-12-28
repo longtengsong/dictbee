@@ -52,6 +52,10 @@ vi.mock('../storage/repo', () => ({
   deleteMedia: vi.fn(async () => undefined),
   exportSetJson: vi.fn(),
   getCourse: vi.fn(),
+  getSettings: vi.fn(async () => ({
+    normRules: { n2: true, n6: true, n7: true, n8: true },
+    strictNorm: false,
+  })),
   importCourse: vi.fn(),
   listMedia: vi.fn(),
   setMediaMaskRect: vi.fn(),
@@ -215,12 +219,32 @@ describe('home controller · 卡片模型推导', () => {
     expect(root.innerHTML).not.toContain('href="#/dictation/m1?scope=')
   })
 
-  it('游标 scopeKey 为 all 保留 scope=all；ids 回整课', async () => {
+  it('游标 scopeKey 为 all 保留 scope=all；ids 保留 ids 范围链接', async () => {
     const all = await mountCourse(course('m1', ['first-pass', null], { segId: 'm1:1', scopeKey: 'all' }))
     expect(all.innerHTML).toContain('href="#/dictation/m1?scope=all"')
     const ids = await mountCourse(course('m2', ['first-pass', null], { segId: 'm2:1', scopeKey: 'ids:m2:0' }))
-    expect(ids.innerHTML).toContain('href="#/dictation/m2"')
-    expect(ids.innerHTML).not.toContain('href="#/dictation/m2?scope=')
+    expect(ids.innerHTML).toContain('href="#/dictation/m2?ids=m2%3A0"')
+    const href = /href="#\/dictation\/m2\?ids=[^"]+"/.exec(ids.innerHTML)![0].slice(6, -1)
+    expect(new URL(`http://local${href.slice(1)}`).searchParams.get('ids')).toBe('m2:0')
+  })
+
+  it('课程卡进度只统计可听写句', async () => {
+    const row = course('m1', ['failed', null])
+    row.segments[0].text = '!!!'
+    row.segments[1].text = 'one two'
+    const root = await mountCourse(row)
+    expect(root.innerHTML).toContain('0 / 1 句')
+    expect(root.innerHTML).not.toContain('0 / 2 句')
+    expect(root.innerHTML).not.toContain('只听写没听对的')
+  })
+
+  it('全部句都没有可听写词时 total=0 且不判已完成', async () => {
+    const row = course('m1', [null, null])
+    row.segments.forEach((segment) => { segment.text = '!!!' })
+    const root = await mountCourse(row)
+    expect(root.innerHTML).toContain('0 / 0 句')
+    expect(root.innerHTML).toContain('data-state="active"')
+    expect(root.innerHTML).not.toContain('查看复盘')
   })
 })
 

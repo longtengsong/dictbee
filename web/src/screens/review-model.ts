@@ -4,12 +4,13 @@
  * 口径（architecture-plan §D.4）：
  * - 两态听对 / 没听对事实源是 segments.outcome；null 不计入，占比分母 = 已听写句数。
  * - 听写选中候选 = failed；听对句不在列。
- * - 错词本只看每句最近一次 attempt.wordAttempts，用 buildSlots(seg.text) 按 slotIndex 回查归一化 key，
+ * - 错词本只看每句最近一次 attempt.wordAttempts，用 buildSlots(seg.text, rules) 按 slotIndex 回查归一化 key，
  *   展示用 segment.text 的原始词（保留大小写，首尾标点剥离）；
  *   extraCount 不进错词本。
  * - 总用时 / 最难题 / 听写次数来自全部 attempts。
  */
-import { buildSlots } from '../core/judge'
+import { resumeHref } from '../core/dictation-plan'
+import { buildSlots, isDictatable } from '../core/judge'
 import type { NormRules, Outcome, WordAttempt } from '../core/types'
 
 /** 复盘模型需要的 segment 输入（结构化，调用方可直接传 SegmentRow） */
@@ -88,12 +89,18 @@ export interface HardestSeg {
 export interface ReviewModel {
   setId: string
   title: string
+  /** 复盘重建槽位与导出错词共用的归一化规则。 */
+  rules: NormRules
+  /** 继续入口目标句在「可听写句」中的 1-based 序号；无目标时为 null。 */
+  resumeIndex: number | null
+  /** 继续入口深链；保留游标的听写范围。 */
+  resumeHref: string | null
   segments: readonly ReviewSegmentAgg[]
   outcomes: OutcomeCounts
   /** 已听写句数（两态分布分母） */
   judged: number
   total: number
-  /** outcome === null，即「继续听写 · 剩 n 句」的 n */
+  /** outcome === null 的未听写句数 */
   remaining: number
   attemptsTotal: number
   totalMs: number
@@ -111,6 +118,8 @@ export interface BuildReviewModelInput {
   segments: readonly ReviewSegmentInput[]
   attempts: readonly ReviewAttemptInput[]
   rules: NormRules
+  /** 课程续听游标；存在时优先作为继续入口目标。 */
+  cursor?: { segId: string; scopeKey: string } | null
 }
 
 interface WordAccumulator extends WordBookEntry {
@@ -166,6 +175,16 @@ export function buildReviewModel(input: BuildReviewModelInput): ReviewModel {
   const totalMs = input.attempts.reduce((n, attempt) => n + attempt.elapsedMs, 0)
 
   const words = collectWrongWords(segmentAgg, bySeg, input.rules)
+  const dictatableSegments = segmentAgg.filter((seg) => isDictatable(seg.text, input.rules))
+  const nextSegment = dictatableSegments.find((seg) => seg.outcome === null) ?? null
+  const cursorSegment = input.cursor
+    ? dictatableSegments.find((seg) => seg.id === input.cursor?.segId) ?? null
+    : null
+  const resumeSegment = cursorSegment ?? nextSegment
+  const resumeIndex = resumeSegment
+    ? dictatableSegments.findIndex((seg) => seg.id === resumeSegment.id) + 1
+    : null
+  const resumeLink = resumeSegment ? resumeHref(input.setId, input.cursor) : null
   const hardest: HardestSeg[] = segmentAgg
     .filter((seg) => seg.attempts > 0)
     .map((seg) => ({
@@ -194,6 +213,9 @@ export function buildReviewModel(input: BuildReviewModelInput): ReviewModel {
   return {
     setId: input.setId,
     title: input.title,
+    rules: input.rules,
+    resumeIndex,
+    resumeHref: resumeLink,
     segments: segmentAgg,
     outcomes,
     judged,

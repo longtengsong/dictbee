@@ -42,7 +42,7 @@ export function barHtml(o: DictationBarOptions): string {
     <div class="bar-crumb"><span>听写</span><span class="sep">/</span><b>${esc(o.title)}</b></div>
     <span class="bar-grow"></span>
     <div class="bar-progress" role="progressbar" aria-label="课程进度" aria-valuemin="0" aria-valuemax="${o.total}" aria-valuenow="${o.done}">
-      <span>句</span><b data-ref="bar-done">${o.done}</b><span>/ ${o.total}</span>
+      <span>已听</span><b data-ref="bar-done">${o.done}</b><span>/ ${o.total}</span>
       <span class="track"><i data-ref="prog" style="width:${pct}%"></i></span>
     </div>
     <a class="chip chip-honey" data-ref="badge" href="#/sentences/${esc(o.setId)}" ${o.badgeHidden ? 'hidden' : ''}><svg><use href="/icons.svg#i-list"/></svg>待核对 · 核对句单</a>

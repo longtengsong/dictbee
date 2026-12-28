@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildSlots, judgeSentence } from './judge'
+import { buildSlots, isDictatable, judgeSentence } from './judge'
 import type { Slot } from './types'
 
 const slots = (answers: readonly string[]): Slot[] =>
@@ -33,6 +33,19 @@ describe('buildSlots', () => {
     const partial = { n6: false }
     buildSlots('The Bee.', partial)
     expect(partial).toEqual({ n6: false })
+  })
+})
+
+describe('isDictatable', () => {
+  it('归一化后 0 token 为不可听写', () => {
+    expect(isDictatable('one two')).toBe(true)
+    expect(isDictatable('')).toBe(false)
+    expect(isDictatable(' , . !')).toBe(false)
+  })
+
+  it('规则影响 0 token 判定', () => {
+    expect(isDictatable(' , , ')).toBe(false)
+    expect(isDictatable(' , , ', { n7: false })).toBe(true)
   })
 })
 

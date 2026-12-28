@@ -156,6 +156,14 @@ function isMissingJob(err: unknown): boolean {
   return err instanceof CliError && err.kind === 'http' && err.status === 404
 }
 
+function isStorageQuotaError(err: unknown): boolean {
+  if (err instanceof Error && err.name === 'QuotaExceededError') return true
+  const message = err instanceof Error ? err.message : String(err)
+  return message.toLowerCase().includes('quotaexceeded') || message.toLowerCase().includes('quota')
+}
+
+const storageQuotaMessage = '浏览器存储空间已满，视频没能保存。请到课程库删除不再使用的课程后重试，或换更小的视频。'
+
 export function importScreen(root: HTMLElement): void {
   const my = ++session
   // 重入清理：旧屏的事件 / 轮询 / 预览不残留（#view 跨路由常驻）。
@@ -320,7 +328,7 @@ export function importScreen(root: HTMLElement): void {
       state.mediaId ??= await (draftInFlight ?? saveMediaDraft(state.file, { durationMs: state.durationMs }))
     } catch (err) {
       if (parseGone(ctl)) return
-      failError(`保存媒体草稿失败：${err instanceof Error ? err.message : String(err)}`)
+      failError(isStorageQuotaError(err) ? storageQuotaMessage : `保存媒体草稿失败：${err instanceof Error ? err.message : String(err)}`)
       return
     }
     if (parseGone(ctl)) return
@@ -511,7 +519,7 @@ export function importScreen(root: HTMLElement): void {
       void beginParse()
     } catch (err) {
       if (stale() || pickId !== pickSeq || objectUrl !== nextUrl) return
-      failError(`保存媒体草稿失败：${err instanceof Error ? err.message : String(err)}`)
+      failError(isStorageQuotaError(err) ? storageQuotaMessage : `保存媒体草稿失败：${err instanceof Error ? err.message : String(err)}`)
     }
   }
 

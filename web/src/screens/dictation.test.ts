@@ -7,7 +7,7 @@ import * as slotModule from '../components/slot-input'
 import { mountVideoZone } from '../components/video-zone'
 import * as playerModule from '../media/player'
 
-const { appBarMocks, maskDialogMocks, repoMocks } = vi.hoisted(() => ({
+const { appBarMocks, maskDialogMocks, repoMocks, routerMocks } = vi.hoisted(() => ({
   appBarMocks: { backHtml: vi.fn(() => 'back'), setBarActHandler: vi.fn(), setBarContent: vi.fn(), setBarLead: vi.fn() },
   maskDialogMocks: { openMaskDialog: vi.fn() },
   repoMocks: {
@@ -19,9 +19,15 @@ const { appBarMocks, maskDialogMocks, repoMocks } = vi.hoisted(() => ({
     setMediaMaskRect: vi.fn(),
     setSetting: vi.fn(),
   },
+  routerMocks: {
+    cancelPendingNavigation: vi.fn(),
+    proceedPendingNavigation: vi.fn(),
+    setLeaveGuard: vi.fn(),
+  },
 }))
 
 vi.mock('./app-bar', () => appBarMocks)
+vi.mock('../router', () => routerMocks)
 vi.mock('../components/slot-input', () => {
   const instances: Array<Record<string, unknown>> = []
   class SlotInput {
@@ -236,6 +242,16 @@ function simulateJudge(input: Parameters<typeof mount> extends never ? never : a
   input.cb.onJudge?.(value)
 }
 
+type DictationGuard = (() => boolean) & { onCancel?: () => void }
+
+function lastGuard(): DictationGuard | undefined {
+  return (routerMocks.setLeaveGuard as Mock).mock.calls.at(-1)?.[0] as DictationGuard | undefined
+}
+
+function lastHashHandler(): (() => void) | undefined {
+  return (addEventListener as unknown as Mock).mock.calls.at(-1)?.[1] as (() => void) | undefined
+}
+
 beforeEach(() => {
   vi.useFakeTimers()
   vi.clearAllMocks()
@@ -325,6 +341,217 @@ describe('听写编排 · 范围与游标（DIC-016/023/024）', () => {
     expect(failed.root.refs.get('submit-error')!.hidden).toBe(false)
     expect(failed.root.refs.get('submit-error-text')!.textContent).toContain('本句听写记录保存失败')
     expect(failed.root.refs.get('submit-error-text')!.textContent).toContain('IDB busy')
+  })
+
+  it('remaining 深链到范围外已听写句不写游标；之后到范围内句照写', async () => {
+    const courseRow = course([seg(0, 'first-pass'), seg(1)])
+    const { input, repo } = await mount({ setId: 'set-1', segId: courseRow.segments[0].id }, courseRow)
+    expect(repo.setCursor).not.toHaveBeenCalled()
+    expect(input.load).toHaveBeenLastCalledWith('one two three')
+
+    simulateJudge(input, judge())
+    input.cb.onNext?.()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(repo.saveAttempt).toHaveBeenCalledTimes(1)
+    expect(repo.setCursor).toHaveBeenCalledTimes(1)
+    expect(repo.setCursor).toHaveBeenLastCalledWith('set-1', 'set-1:1', 'remaining')
+  })
+
+  it('归一化后 0 词句不进入计划、不计入总数；深链被忽略', async () => {
+    const zero = { ...seg(0), text: ' , . !' }
+    const courseRow = course([zero, seg(1), seg(2)])
+    const { root, input } = await mount({ setId: 'set-1', segId: zero.id }, courseRow)
+    expect(input.load).toHaveBeenLastCalledWith('four five')
+    expect(root.refs.get('seg-total')!.textContent).toBe('2')
+    expect(root.refs.get('bar-done')!.textContent).toBe('0')
+    expect(root.refs.get('scope-chip')!.hidden).toBe(true)
+  })
+
+  it('检查态离开守卫先落库恰一次再继续导航', async () => {
+    vi.stubGlobal('location', { hash: '#/dictation/set-1' })
+    const { input, repo } = await mount()
+    simulateJudge(input, judge({ wrongCount: 1, passed: false }))
+    const guard = lastGuard()
+    expect(guard?.()).toBe(false)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(repo.saveAttempt).toHaveBeenCalledTimes(1)
+    expect(repo.saveAttempt).toHaveBeenCalledWith(expect.objectContaining({
+      segmentId: 'set-1:0',
+      outcome: 'first-pass',
+      extraCount: 0,
+    }))
+    expect(routerMocks.proceedPendingNavigation).toHaveBeenCalledTimes(1)
+    expect(routerMocks.cancelPendingNavigation).not.toHaveBeenCalled()
+    expect(routerMocks.setLeaveGuard).toHaveBeenCalledWith(null)
+  })
+
+  it('检查态离开守卫保存成功先 cleanup 再继续导航', async () => {
+    vi.stubGlobal('location', { hash: '#/dictation/set-1' })
+    const { input } = await mount()
+    simulateJudge(input, judge())
+    const guard = lastGuard()
+    expect(guard?.()).toBe(false)
+    await vi.advanceTimersByTimeAsync(0)
+
+    const zone = (mountVideoZone as Mock).mock.results.at(-1)!.value as { destroy: Mock }
+    const player = (playerModule as unknown as { __instances: Array<{ destroy: Mock }> }).__instances.at(-1)!
+    expect(input.destroy).toHaveBeenCalled()
+    expect(zone.destroy).toHaveBeenCalled()
+    expect(player.destroy).toHaveBeenCalled()
+    expect(appBarMocks.setBarActHandler).toHaveBeenLastCalledWith(null)
+    expect((input.destroy as Mock).mock.invocationCallOrder.at(-1)!)
+      .toBeLessThan((routerMocks.proceedPendingNavigation as Mock).mock.invocationCallOrder.at(-1)!)
+    expect(routerMocks.proceedPendingNavigation).toHaveBeenCalledTimes(1)
+    expect(guard?.()).toBe(true)
+  })
+
+  it('检查态守卫保存进行中重复导航不重复落库', async () => {
+    vi.stubGlobal('location', { hash: '#/dictation/set-1' })
+    const { input, repo } = await mount()
+    simulateJudge(input, judge())
+    let resolveSave: (() => void) | undefined
+    ;(repo.saveAttempt as Mock).mockImplementationOnce(() => new Promise<void>((resolve) => {
+      resolveSave = resolve
+    }))
+    const guard = lastGuard()
+    expect(guard?.()).toBe(false)
+    expect(guard?.()).toBe(false)
+    resolveSave?.()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(repo.saveAttempt).toHaveBeenCalledTimes(1)
+    expect(routerMocks.proceedPendingNavigation).toHaveBeenCalledTimes(1)
+  })
+
+  it('打字态离开守卫直接放行，不落库', async () => {
+    vi.stubGlobal('location', { hash: '#/dictation/set-1' })
+    const { repo } = await mount()
+    expect(lastGuard()?.()).toBe(true)
+    expect(repo.saveAttempt).not.toHaveBeenCalled()
+    expect(routerMocks.proceedPendingNavigation).not.toHaveBeenCalled()
+    expect(routerMocks.cancelPendingNavigation).not.toHaveBeenCalled()
+  })
+
+  it('末句保存后离开守卫不二次落库', async () => {
+    vi.stubGlobal('location', { hash: '#/dictation/set-1' })
+    const { input, repo } = await mount({ setId: 'set-1', scope: 'all' }, course([seg(0, 'first-pass')]))
+    simulateJudge(input, judge())
+    input.cb.onNext?.()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(repo.saveAttempt).toHaveBeenCalledTimes(1)
+    expect(location.hash).toBe('#/review/set-1')
+    expect(lastGuard()?.()).toBe(true)
+    expect(repo.saveAttempt).toHaveBeenCalledTimes(1)
+  })
+
+  it('检查态守卫保存失败留在本页并显示错误', async () => {
+    vi.stubGlobal('location', { hash: '#/dictation/set-1' })
+    const { input, repo, root } = await mount()
+    simulateJudge(input, judge())
+    ;(repo.saveAttempt as Mock).mockRejectedValueOnce(new Error('IDB busy'))
+    expect(lastGuard()?.()).toBe(false)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(repo.saveAttempt).toHaveBeenCalledTimes(1)
+    expect(routerMocks.cancelPendingNavigation).toHaveBeenCalledTimes(1)
+    expect(routerMocks.proceedPendingNavigation).not.toHaveBeenCalled()
+    expect(root.refs.get('submit-error')!.hidden).toBe(false)
+    expect(root.refs.get('submit-error-text')!.textContent).toContain('IDB busy')
+  })
+
+  it('守卫保存期间取消导航：留在本页并推进下一句，不二次落库', async () => {
+    vi.stubGlobal('location', { hash: '#/dictation/set-1' })
+    const { input, repo, root, course: courseRow } = await mount()
+    simulateJudge(input, judge())
+    let resolveSave: (() => void) | undefined
+    ;(repo.saveAttempt as Mock).mockImplementationOnce(() => new Promise<void>((resolve) => {
+      resolveSave = resolve
+    }))
+    const guard = lastGuard()
+    expect(guard?.()).toBe(false)
+    const destroyBefore = (input.destroy as Mock).mock.calls.length
+    guard?.onCancel?.()
+    location.hash = '#/dictation/set-1'
+    lastHashHandler()?.()
+    resolveSave?.()
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(repo.saveAttempt).toHaveBeenCalledTimes(1)
+    expect((input.destroy as Mock).mock.calls.length).toBe(destroyBefore)
+    expect(routerMocks.proceedPendingNavigation).not.toHaveBeenCalled()
+    expect(routerMocks.cancelPendingNavigation).not.toHaveBeenCalled()
+    expect(input.load).toHaveBeenLastCalledWith(courseRow.segments[1].text)
+    expect(root.refs.get('submit-error')!.hidden).toBe(true)
+    input.session.state.phase = 'typing'
+    input.cb.onNext?.()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(repo.saveAttempt).toHaveBeenCalledTimes(1)
+  })
+
+  it('守卫保存期间再次导航：hashchange 不销毁，resolve 后 cleanup 且 proceed 恰一次', async () => {
+    vi.stubGlobal('location', { hash: '#/dictation/set-1' })
+    const { input, repo } = await mount()
+    simulateJudge(input, judge())
+    let resolveSave: (() => void) | undefined
+    ;(repo.saveAttempt as Mock).mockImplementationOnce(() => new Promise<void>((resolve) => {
+      resolveSave = resolve
+    }))
+    const guard = lastGuard()
+    expect(guard?.()).toBe(false)
+    const destroyBefore = (input.destroy as Mock).mock.calls.length
+    expect(guard?.()).toBe(false)
+    expect(repo.saveAttempt).toHaveBeenCalledTimes(1)
+    location.hash = '#/home'
+    lastHashHandler()?.()
+    expect((input.destroy as Mock).mock.calls.length).toBe(destroyBefore)
+    resolveSave?.()
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect((input.destroy as Mock).mock.calls.length).toBe(destroyBefore + 1)
+    expect((mountVideoZone as Mock).mock.results.at(-1)!.value.destroy).toHaveBeenCalled()
+    expect((playerModule as unknown as { __instances: Array<{ destroy: Mock }> }).__instances.at(-1)!.destroy).toHaveBeenCalled()
+    expect(routerMocks.proceedPendingNavigation).toHaveBeenCalledTimes(1)
+    expect(repo.saveAttempt).toHaveBeenCalledTimes(1)
+  })
+
+  it('守卫保存失败且有 pending：取消导航留在本页', async () => {
+    vi.stubGlobal('location', { hash: '#/dictation/set-1' })
+    const { input, repo, root } = await mount()
+    simulateJudge(input, judge())
+    ;(repo.saveAttempt as Mock).mockRejectedValueOnce(new Error('IDB busy'))
+    const guard = lastGuard()
+    expect(guard?.()).toBe(false)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(repo.saveAttempt).toHaveBeenCalledTimes(1)
+    expect(routerMocks.cancelPendingNavigation).toHaveBeenCalledTimes(1)
+    expect(routerMocks.proceedPendingNavigation).not.toHaveBeenCalled()
+    expect((input.destroy as Mock).mock.calls.length).toBe(0)
+    expect(root.refs.get('submit-error-text')!.textContent).toContain('IDB busy')
+  })
+
+  it('守卫保存失败但导航已取消：仅显示错误，不 cancel/proceed', async () => {
+    vi.stubGlobal('location', { hash: '#/dictation/set-1' })
+    const { input, repo, root } = await mount()
+    simulateJudge(input, judge())
+    ;(repo.saveAttempt as Mock).mockRejectedValueOnce(new Error('IDB busy'))
+    const guard = lastGuard()
+    expect(guard?.()).toBe(false)
+    guard?.onCancel?.()
+    location.hash = '#/dictation/set-1'
+    lastHashHandler()?.()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(repo.saveAttempt).toHaveBeenCalledTimes(1)
+    expect(routerMocks.cancelPendingNavigation).not.toHaveBeenCalled()
+    expect(routerMocks.proceedPendingNavigation).not.toHaveBeenCalled()
+    expect((input.destroy as Mock).mock.calls.length).toBe(0)
+    expect(root.refs.get('submit-error-text')!.textContent).toContain('IDB busy')
+  })
+
+  it('0 词句存在时听写句号为可听写序号', async () => {
+    const zero = { ...seg(0), text: ' , . !' }
+    const courseRow = course([zero, seg(1), seg(2)])
+    const { root } = await mount({ setId: 'set-1', segId: courseRow.segments[2].id }, courseRow)
+    expect(root.refs.get('seg-no')!.textContent).toBe('2')
+    expect(root.innerHTML).toContain('第 <span data-ref="seg-no">2</span> 句')
+    expect(root.innerHTML).toContain('共 <span data-ref="seg-total">2</span> 句')
   })
 })
 
@@ -484,10 +711,13 @@ describe('听写编排 · 回归保护', () => {
   it('路由离开 cleanup 销毁 input、videoZone 与 player', async () => {
     const addEventListener = vi.fn()
     vi.stubGlobal('addEventListener', addEventListener)
+    vi.stubGlobal('location', { hash: '#/dictation/set-1' })
     const { input } = await mount()
+    location.hash = '#/review/set-1'
     const hashHandler = addEventListener.mock.calls.at(-1)?.[1] as (() => void) | undefined
     hashHandler?.()
     expect(input.destroy).toHaveBeenCalled()
+    expect(routerMocks.setLeaveGuard).toHaveBeenLastCalledWith(null)
     expect((mountVideoZone as Mock).mock.results.at(-1)!.value.destroy).toHaveBeenCalled()
     expect((playerModule as unknown as { __instances: Array<{ destroy: Mock }> }).__instances.at(-1)!.destroy).toHaveBeenCalled()
   })
@@ -497,8 +727,10 @@ describe('听写编排 · 回归保护', () => {
     maskDialogMocks.openMaskDialog.mockImplementationOnce(() => Object.assign(Promise.resolve('cancelled'), { close }))
     const addEventListener = vi.fn()
     vi.stubGlobal('addEventListener', addEventListener)
+    vi.stubGlobal('location', { hash: '#/dictation/set-1' })
     const { zoneOptions } = await mount()
     zoneOptions.onMaskEdit?.()
+    location.hash = '#/review/set-1'
     const hashHandler = addEventListener.mock.calls.at(-1)?.[1] as (() => void) | undefined
     hashHandler?.()
     expect(close).toHaveBeenCalledWith('destroy')

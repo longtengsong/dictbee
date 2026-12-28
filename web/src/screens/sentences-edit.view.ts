@@ -3,8 +3,11 @@
  * view 只做 (state) → HTML：零 DOM、零 storage、零副作用；controller 在 ./sentences-edit.ts。
  */
 import type { MaskRect, Outcome } from '../core/types'
+import type { NormRules } from '../core/types'
+import { isDictatable } from '../core/judge'
+import { resolveRules } from '../core/normalize'
 import type { SentenceGenerator, SentenceOptions } from '../core/sentences'
-import { checkedProgressOf, wordsOf } from './sentences-edit.state'
+import { checkedProgressOf, neighborRows, wordsOf } from './sentences-edit.state'
 
 export type TextSource = 'asr' | 'user'
 export type MediaKind = 'video' | 'audio'
@@ -96,6 +99,9 @@ export interface EditState {
   ctxOn: boolean
   error: string | null
   notice: string | null
+  /** 0 词句标签的归一化口径；controller 从 settings 注入。 */
+  normRules?: Partial<NormRules>
+  strictNorm?: boolean
 }
 
 const ESC_MAP: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }
@@ -193,12 +199,14 @@ function timelineHtml(state: EditState): string {
     </section>`
 }
 
-function marksHtml(seg: SegmentRow): string {
+function marksHtml(state: EditState, seg: SegmentRow): string {
+  const noText = !isDictatable(seg.text, resolveRules(state.normRules, state.strictNorm))
   const part =
     seg.partCount !== undefined && seg.partCount > 1
       ? `<span class="fixed-mark part">第 ${seg.partIndex}/${seg.partCount} 段</span>`
       : ''
   return (
+    (noText ? '<span class="fixed-mark no-text">无文字 · 不进入听写</span>' : '') +
     (seg.textSource === 'user' ? '<span class="fixed-mark text">已修正</span>' : '') +
     (seg.boundaryAdjusted ? '<span class="fixed-mark boundary">边界已调</span>' : '') +
     part
@@ -252,6 +260,7 @@ function splitAreaHtml(state: EditState, seg: SegmentRow): string {
 function editAreaHtml(state: EditState, seg: SegmentRow): string {
   const d = state.timeDraft ?? { startMs: seg.startMs, endMs: seg.endMs }
   const playing = state.playingId === seg.id
+  const hasNext = neighborRows(state.course?.segments ?? [], seg.id).next !== null
   return `
     <div class="edit-panel">
       <div class="edit-grid">
@@ -267,7 +276,7 @@ function editAreaHtml(state: EditState, seg: SegmentRow): string {
           <button type="button" class="tool" data-act="${playing ? 'stop' : 'audition'}"><svg aria-hidden="true"><use href="/icons.svg#${playing ? 'i-pause' : 'i-play'}"/></svg><span data-ref="audition-label">${playing ? '停止试听' : `试听 ${fmtPrecise(d.startMs)} – ${fmtPrecise(d.endMs)}`}</span></button>
           <span class="grow"></span>
           <button type="button" class="tool" data-act="nav-prev"><svg aria-hidden="true"><use href="/icons.svg#i-arrow-l"/></svg>上一句</button>
-          <button type="button" class="tool" data-act="nav-next">下一句<svg aria-hidden="true"><use href="/icons.svg#i-arrow-r"/></svg></button>
+          <button type="button" class="tool" data-act="nav-next"${hasNext ? '' : ' disabled'}>下一句<svg aria-hidden="true"><use href="/icons.svg#i-arrow-r"/></svg></button>
         </div>
         <p class="edit-error" role="alert" data-ref="edit-error"${state.editError ? '' : ' hidden'}>${esc(state.editError ?? '')}</p>
         <div class="edit-actions">
@@ -291,7 +300,7 @@ function rowHtml(state: EditState, seg: SegmentRow, checkedCount: number): strin
     <div class="paper-row${on ? ' on' : ''}" data-seg-id="${esc(seg.id)}"${on ? ' data-current="true"' : ''} tabindex="-1">
       <span class="no${checked ? ' checked' : ''}">${checked ? '<svg aria-hidden="true"><use href="/icons.svg#i-check"/></svg>' : ''}${String(seg.index + 1).padStart(2, '0')}</span>
       <span class="time tab-num">${fmtPrecise(displayedTime.startMs)} – ${fmtPrecise(displayedTime.endMs)}</span>
-      <span class="tx">${esc(seg.text)}${marksHtml(seg)}</span>
+      <span class="tx">${esc(seg.text)}${marksHtml(state, seg)}</span>
       <div class="tools">
         <button type="button" class="tool tool-icon" data-act="${playing ? 'stop' : 'play'}" data-seg-id="${esc(seg.id)}" aria-label="${playing ? '停止试听' : '试听该句'}"><svg aria-hidden="true"><use href="/icons.svg#${playing ? 'i-pause' : 'i-play'}"/></svg></button>
         <button type="button" class="tool tool-icon" data-act="edit" data-seg-id="${esc(seg.id)}" aria-label="${expanded ? '收起编辑' : '编辑此句'}"><svg aria-hidden="true"><use href="/icons.svg#${expanded ? 'i-x' : 'i-pencil'}"/></svg></button>

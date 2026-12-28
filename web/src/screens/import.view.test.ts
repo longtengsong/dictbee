@@ -131,4 +131,11 @@ describe('import view · 自动解析状态与文案（IMP-014）', () => {
     expect(stepsHtml('done', 'json')).toContain('data-step="2"')
     expect(stepsHtml('done', 'json')).not.toMatch(/class="step done" data-step="2"/)
   })
+
+  it('导入警告在 done 态摘要 warning 区可见', () => {
+    const summary = toSummary(json, { ...result, warnings: ['同名文件内容不同：已新建课程，原课程保留'] }, 'auto')
+    const html = statusHtml(state({ step: 'done', summary }))
+    expect(html).toContain('guide guide-warn" role="status"')
+    expect(html).toContain('同名文件内容不同：已新建课程，原课程保留')
+  })
 })

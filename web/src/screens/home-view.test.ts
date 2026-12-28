@@ -117,6 +117,28 @@ describe('home 模板六态书架', () => {
     expect(html).not.toContain('第 2 句 / 共 5 句')
   })
 
+  it('已完成但仍有游标的课进入续读带；已完成且无游标不进', () => {
+    const doneWithoutCursor = card('done', {
+      media: { ...card('done').media, id: 'm-done', fileName: 'old-lesson.mp4' } as never,
+      set: setFor('m-done') as never,
+      resumeIndex: 2,
+      lastActiveAt: 300,
+      doneCount: 4,
+    })
+    const doneWithCursor = card('done', {
+      media: { ...card('done').media, id: 'm-resume', fileName: 'recent-lesson.mp4' } as never,
+      set: { ...setFor('m-resume'), cursor: { segId: 'm-resume:2', scopeKey: 'failed' } } as never,
+      resumeIndex: 3,
+      lastActiveAt: 200,
+      doneCount: 4,
+    })
+    const html = view([doneWithoutCursor, doneWithCursor])
+    const resumeHtml = /<section class="resume"[\s\S]*?<\/section>/.exec(html)?.[0] ?? ''
+    expect(resumeHtml).toContain('recent-lesson')
+    expect(resumeHtml).toContain('第 3 句 / 共 4 句')
+    expect(resumeHtml).not.toContain('old-lesson')
+  })
+
   it('已完成卡主操作查看复盘，次级重新听写；active/final 操作行三 href 齐全（HOME-003/009）', () => {
     const done = card('done', {
       set: setFor('done') as never,
@@ -234,7 +256,7 @@ describe('home 模板六态书架', () => {
     expect(html).toContain('style="width:0%"')
   })
 
-  it('无 active 课程不渲染续读带；课程标题去扩展名', () => {
+  it('无续读候选不渲染续读带；课程标题去扩展名', () => {
     const html = view([
       card('pending', { set: setFor('set') as never }),
       card('done', { set: setFor('set2') as never }),
@@ -265,6 +287,17 @@ describe('home 模板六态书架', () => {
     ])
     expect(html).toContain('&lt;img')
     expect(html).not.toContain('<img src=x')
+  })
+
+  it('resumeHref 渲染前完成 HTML 转义', () => {
+    const html = view([
+      card('active', {
+        set: setFor('m1') as never,
+        resumeHref: '#/dictation/m1?ids=a",x',
+      }),
+    ])
+    expect(html).toContain('href="#/dictation/m1?ids=a&quot;,x"')
+    expect(html).not.toContain('href="#/dictation/m1?ids=a",x"')
   })
 
   it('加载失败渲染错误态与重试入口，而非空态', () => {

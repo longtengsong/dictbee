@@ -4,6 +4,7 @@ import type { Course } from '../storage/repo'
 import type { AttemptRow, SegmentRow } from '../storage/db'
 import { DEFAULT_NORM_RULES, resolveRules } from '../core/normalize'
 import { buildSlots, judgeSentence } from '../core/judge'
+import { setBarContent } from './app-bar'
 import { reviewView } from './review'
 
 const repoMocks = vi.hoisted(() => ({
@@ -84,7 +85,10 @@ function segment(index: number, text = `Sentence ${index + 1}.`, outcome: Segmen
   }
 }
 
-function course(segments: SegmentRow[]): Course {
+function course(
+  segments: SegmentRow[],
+  cursor?: { segId: string; scopeKey: string },
+): Course {
   return {
     media: {
       id: 'm1',
@@ -115,6 +119,7 @@ function course(segments: SegmentRow[]): Course {
       confirmed: true,
       createdAt: 0,
       lastActiveAt: 100,
+      ...(cursor ? { cursor } : {}),
     },
     segments,
   }
@@ -140,6 +145,10 @@ async function mount(root = stubRoot(), rows: SegmentRow[] = [segment(0, 'One.',
   reviewView(root, { setId: 'set-1' })
   await vi.advanceTimersByTimeAsync(0)
   return root
+}
+
+function lastBarHtml(): string {
+  return String(vi.mocked(setBarContent).mock.lastCall?.[0] ?? '')
 }
 
 describe('复盘 controller', () => {
@@ -206,5 +215,104 @@ describe('复盘 controller', () => {
     expect(exports).not.toContain('resetSegments')
     expect(exports).not.toContain('updateSegment')
     expect(dbMocks.attempts).toHaveLength(1)
+  })
+
+  it('导出 JSON 复用复盘模型的归一化规则', async () => {
+    const repo = await import('../storage/repo')
+    const strictRules = resolveRules(DEFAULT_NORM_RULES, true)
+    dbMocks.attempts = [attempt('set-1:0')]
+    repoMocks.getCourse.mockResolvedValue(course([segment(0, 'One.', 'failed')]))
+    repoMocks.getSettings.mockResolvedValue({
+      ...DEFAULT_SETTINGS,
+      normRules: DEFAULT_NORM_RULES,
+      strictNorm: true,
+    })
+    const root = stubRoot()
+    reviewView(root, { setId: 'set-1' })
+    await vi.advanceTimersByTimeAsync(0)
+    vi.stubGlobal('URL', { createObjectURL: vi.fn(() => 'blob:review'), revokeObjectURL: vi.fn() })
+    vi.stubGlobal('document', {
+      createElement: vi.fn(() => ({ click: vi.fn(), remove: vi.fn() })),
+      appendChild: vi.fn(),
+    })
+    vi.mocked(repo.exportReviewJson).mockResolvedValueOnce(
+      {} as Awaited<ReturnType<typeof repo.exportReviewJson>>,
+    )
+
+    root.fireClick({ act: 'export-json' })
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(repo.exportReviewJson).toHaveBeenCalledWith('set-1', expect.any(Date), strictRules)
+  })
+
+  it('done + cursor 课程渲染继续按钮，N 与游标句的可听写序号一致', async () => {
+    const cursor = { segId: 'set-1:2', scopeKey: 'failed' }
+    dbMocks.attempts = []
+    repoMocks.getCourse.mockResolvedValue(
+      course(
+        [
+          segment(0, '—', 'first-pass'),
+          segment(1, 'One.', 'first-pass'),
+          segment(2, 'Two.', 'first-pass'),
+        ],
+        cursor,
+      ),
+    )
+    repoMocks.getSettings.mockResolvedValue({
+      ...DEFAULT_SETTINGS,
+      normRules: DEFAULT_NORM_RULES,
+      strictNorm: false,
+    })
+    const root = stubRoot()
+    reviewView(root, { setId: 'set-1' })
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(lastBarHtml()).toContain('继续 · 第 2 句')
+    expect(lastBarHtml()).toContain('href="#/dictation/set-1?scope=failed"')
+    expect(lastBarHtml()).not.toContain('全部句已听写')
+  })
+
+  it('无游标且有未听写句时，N 为首个未听写句在可听写句中的序号', async () => {
+    dbMocks.attempts = []
+    repoMocks.getCourse.mockResolvedValue(
+      course([
+        segment(0, '—', 'first-pass'),
+        segment(1, 'One.', 'first-pass'),
+        segment(2, 'Two.', null),
+      ]),
+    )
+    repoMocks.getSettings.mockResolvedValue({
+      ...DEFAULT_SETTINGS,
+      normRules: DEFAULT_NORM_RULES,
+      strictNorm: false,
+    })
+    const root = stubRoot()
+    reviewView(root, { setId: 'set-1' })
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(lastBarHtml()).toContain('继续 · 第 2 句')
+    expect(lastBarHtml()).toContain('href="#/dictation/set-1"')
+    expect(lastBarHtml()).not.toContain('href="#/dictation/set-1?scope=')
+  })
+
+  it('无未听写句且无游标时不渲染继续入口', async () => {
+    dbMocks.attempts = []
+    repoMocks.getCourse.mockResolvedValue(
+      course([
+        segment(0, 'One.', 'first-pass'),
+        segment(1, 'Two.', 'rewritten-pass'),
+      ]),
+    )
+    repoMocks.getSettings.mockResolvedValue({
+      ...DEFAULT_SETTINGS,
+      normRules: DEFAULT_NORM_RULES,
+      strictNorm: false,
+    })
+    const root = stubRoot()
+    reviewView(root, { setId: 'set-1' })
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(lastBarHtml()).toContain('全部句已听写')
+    expect(lastBarHtml()).not.toContain('继续 · 第')
   })
 })

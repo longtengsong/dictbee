@@ -68,7 +68,6 @@ export function emptyHtml(message: string, sub = ''): string {
 }
 
 export function barHtml(model: ReviewModel, options: ReviewTemplateOptions = {}): string {
-  const continueHref = `#/dictation/${encodeURIComponent(model.setId)}`
   return `
     <div class="bar-crumb"><span>复盘</span><span class="sep">/</span><b>${esc(model.title)}</b></div>
     ${
@@ -85,8 +84,8 @@ export function barHtml(model: ReviewModel, options: ReviewTemplateOptions = {})
     <div class="bar-actions">
       <button type="button" class="chip" data-act="export-json"><svg aria-hidden="true"><use href="/icons.svg#i-download"/></svg>导出听写记录 JSON</button>
       ${
-        model.remaining > 0
-          ? `<a class="btn btn-primary${options.busy ? ' is-busy' : ''}" href="${continueHref}"><svg aria-hidden="true"><use href="/icons.svg#i-arrow-r"/></svg>继续听写 · 剩 ${model.remaining} 句</a>`
+        model.resumeIndex !== null
+          ? `<a class="btn btn-primary${options.busy ? ' is-busy' : ''}" href="${esc(model.resumeHref ?? '#')}"><svg aria-hidden="true"><use href="/icons.svg#i-arrow-r"/></svg>继续 · 第 ${model.resumeIndex} 句</a>`
           : '<span class="chip chip-good"><svg aria-hidden="true"><use href="/icons.svg#i-check"/></svg>全部句已听写</span>'
       }
     </div>`

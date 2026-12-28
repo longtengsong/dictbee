@@ -24,7 +24,7 @@ cd web && pnpm dev          # 起网页 dev；导入页会自动探测 8765 上�
 
 - web/ 直跑 `pnpm dev` 与根目录入口跑同一份端口预检（`bash ../scripts/preflight.sh 5180 8765`）并同样用 concurrently 把 serve 一起拉起——不再「只起 vite 不起 serve」。
 
-- **serve 必须先起**：网页导入页每 5s 自动重探 `GET /api/ping`，serve 一就绪 chip 自动翻为「CLI 已连接 · <模型> 模型 · :8765 就绪」，**无需刷新页面**（CLI 比 vite 慢是正常时序，页面不会永久停在「CLI 未运行」）。
+- **serve 必须先起**：网页导入页每 5s 自动重探 `GET /api/ping`，serve 一就绪 chip 自动翻为「CLI 已连接 · <模型>」，**无需刷新页面**（CLI 比 vite 慢是正常时序，页面不会永久停在「CLI 未连接」）。
 - **`dictbee-serve`/`dictbee-prep` 不是全局命令**——它们只装在 `cli/.venv/bin/` 里，裸敲必报 `command not found`。实测可用的写法（按推荐排序）：
   1. `cd cli && ./serve.sh`（解析媒体用 `./prep.sh <媒体文件>`；.venv 缺失时脚本会提示先安装）
   2. `cd cli && .venv/bin/dictbee-serve`（免激活、带路径直跑）
@@ -35,19 +35,19 @@ cd web && pnpm dev          # 起网页 dev；导入页会自动探测 8765 上�
 对音/视频素材做 whisper 词级转写 + 规则断句，产出课程句单来源「句单 JSON v2」（`dictbee.sentences`，契约见 `docs/design/mvp.md` §3.1）。
 解码走 PyAV（faster-whisper 自带），mp4/m4a/mp3/wav 直接读，**无需系统 ffmpeg**。
 
-## 故障排查：导入页 chip 显示「CLI 未运行」
+## 故障排查：导入页 chip 显示「CLI 未连接」
 
-chip 每 5s 自动重探，成功即翻绿「CLI 已连接」。持续不翻时按三种成因对照（判据看 `pnpm dev` 终端 / dev.log）：
+chip 每 5s 自动重探，成功即翻绿「CLI 已连接 · <模型>」。持续不翻时按三种成因对照（判据看 `pnpm dev` 终端 / dev.log）：
 
 | 成因 | 判据 | 处理 |
 |---|---|---|
 | ① **serve 没起** | 日志里没有 `[serve] listening http://127.0.0.1:8765` 行；`curl http://127.0.0.1:8765/api/ping` 连接被拒 | `cd cli && ./serve.sh` 单独起；`.venv` 缺失按提示先 `uv sync` |
-| ② **serve 起了但崩/被杀** | 有 `[serve] listening …`，随后出现 `exited with code SIGTERM`（或 Traceback）。最常见：**5180/8765 被残留进程占用** → 新 web 起不来（`Port 5180 is already in use`），concurrently `--kill-others` 连带杀掉刚起的 serve，而残留 vite 还在喂页面——看起来「页面正常但 CLI 永远未运行」 | 本项目残留已由启动预检**自动清理**后正常启动（根 dev.sh 与 web/ 直跑共用 `scripts/preflight.sh`）；仅当占用者是非本项目进程时才拦截提示（含 pid 与 `kill` 命令），确认后手动 kill 再重跑 `pnpm dev` |
+| ② **serve 起了但崩/被杀** | 有 `[serve] listening …`，随后出现 `exited with code SIGTERM`（或 Traceback）。最常见：**5180/8765 被残留进程占用** → 新 web 起不来（`Port 5180 is already in use`），concurrently `--kill-others` 连带杀掉刚起的 serve，而残留 vite 还在喂页面——看起来「页面正常但 CLI 永远未连接」 | 本项目残留已由启动预检**自动清理**后正常启动（根 dev.sh 与 web/ 直跑共用 `scripts/preflight.sh`）；仅当占用者是非本项目进程时才拦截提示（含 pid 与 `kill` 命令），确认后手动 kill 再重跑 `pnpm dev` |
 | ③ **探针时序（CLI 比 vite 慢）** | 页面先打开、serve 数秒后才就绪；chip 几秒内自动翻绿 | 就绪后自动开始解析；取消后回到已选草稿可再开始，失败时可用「重新解析」；前端已周期重试，无需刷新/重启 |
 
 另：8765 被非 DictBee 程序占用时，chip/点击提示会写明「探测到的不是 DictBee CLI」，`lsof -iTCP:8765` 确认占用者后处理。
 
-> **双栈监听（localhost→::1 假阴性回归）**：serve 默认 `--host ::` 双栈（IPV6_V6ONLY=0），同端口同时接 `::1` 与 `127.0.0.1`——浏览器把 localhost 解析成 IPv6 `::1`（macOS 解析序 ::1 优先）时，旧版只绑 `127.0.0.1` 会导致探针一律拒连、导入页永远「CLI 未运行 · 每 5s 自动重试中」。自查：`curl -6 http://localhost:8765/api/ping` 与 `curl -4 …` 都应返回 JSON；`lsof -iTCP:8765 -sTCP:LISTEN` 应看到 `*:8765`（或 `[::]:8765`）而不是 `127.0.0.1:8765`。前端探针也做了双保险（`127.0.0.1` 与 `localhost` 各探一次，任一通即在线）。
+> **双栈监听（localhost→::1 假阴性回归）**：serve 默认 `--host ::` 双栈（IPV6_V6ONLY=0），同端口同时接 `::1` 与 `127.0.0.1`——浏览器把 localhost 解析成 IPv6 `::1`（macOS 解析序 ::1 优先）时，旧版只绑 `127.0.0.1` 会导致探针一律拒连、导入页永远「CLI 未连接」。自查：`curl -6 http://localhost:8765/api/ping` 与 `curl -4 …` 都应返回 JSON；`lsof -iTCP:8765 -sTCP:LISTEN` 应看到 `*:8765`（或 `[::]:8765`）而不是 `127.0.0.1:8765`。前端探针也做了双保险（`127.0.0.1` 与 `localhost` 各探一次，任一通即在线）。
 
 ## 安装（一条命令）
 

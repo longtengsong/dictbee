@@ -332,6 +332,25 @@ describe('导入编排 · 可播放探测（IMP-016）', () => {
     expect(root.innerHTML).toContain('选素材文件')
     expect(root.innerHTML).toContain('素材预览')
   })
+
+  it('草稿保存配额错误展示清理课程库的引导文案', async () => {
+    const quotaError = Object.assign(new Error('storage quota exceeded'), { name: 'QuotaExceededError' })
+    ;(repoMocks.saveMediaDraft as Mock).mockRejectedValueOnce(quotaError)
+    const root = await mount()
+    await pick(root)
+    expect(pageState(root)).toBe('error')
+    expect(card(root)).toContain('浏览器存储空间已满，视频没能保存。')
+    expect(card(root)).toContain('请到课程库删除不再使用的课程后重试，或换更小的视频。')
+  })
+
+  it('草稿保存错误仅 message 含 quota 也识别为配额错误', async () => {
+    const quotaError = Object.assign(new Error('the quota has been exceeded'), { name: 'UnknownError' })
+    ;(repoMocks.saveMediaDraft as Mock).mockRejectedValueOnce(quotaError)
+    const root = await mount()
+    await pick(root)
+    expect(pageState(root)).toBe('error')
+    expect(card(root)).toContain('浏览器存储空间已满，视频没能保存。')
+  })
 })
 
 describe('导入编排 · 完成链路（IMP-014）', () => {

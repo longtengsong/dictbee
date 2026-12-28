@@ -85,9 +85,10 @@ describe('review-view', () => {
     expect(html).not.toContain('清空听写记录')
   })
 
-  it('继续听写剩余 n 句；全部听写时不再显示继续入口', () => {
+  it('继续 · 第 N 句；全部听写时不再显示继续入口', () => {
     const html = `${barHtml(model)}${screenHtml(model, { ok: true, persisted: null, usage: '', quota: '' })}`
-    expect(html).toContain('继续听写 · 剩 1 句')
+    expect(html).toContain('继续 · 第 4 句')
+    expect(html).not.toContain('继续听写 ·')
     expect(html).toContain('听写次数</span><b>4</b>')
     expect(html).toContain('总用时</span><b>00:20</b>')
     const done = buildReviewModel({
@@ -98,7 +99,7 @@ describe('review-view', () => {
       rules: { ...DEFAULT_NORM_RULES },
     })
     expect(barHtml(done)).toContain('全部句已听写')
-    expect(barHtml(done)).not.toContain('继续听写')
+    expect(barHtml(done)).not.toContain('继续 · 第')
   })
 
   it('wrongWordsCsv 使用 BOM、标题行与转义', () => {

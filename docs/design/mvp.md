@@ -10,7 +10,7 @@
 
 **设备形态**：桌面 PC 三档视口：1180×820、1440×900、1920×1080。不做移动布局。
 
-**听写口径**：每句只做单一整句槽位检查；结果在听写页内联显示。检查态可用「空格 / 回车」进入下一句；检查本身不落库，只有离开检查态时插入听写记录。`Outcome` 三值是内部细节：`first-pass`（直接听对）、`rewritten-pass`（改后听对）、`failed`（没听对）；界面与复盘主口径是听对 / 没听对。
+**听写口径**：每句只做单一整句槽位检查；结果在听写页内联显示。检查态可用「空格 / 回车」进入下一句；检查本身不落库，检查态确认下一句、离开听写页或点「结束并复盘」时才插入听写记录（DIC-025）。`Outcome` 三值是内部细节：`first-pass`（直接听对）、`rewritten-pass`（改后听对）、`failed`（没听对）；界面与复盘主口径是听对 / 没听对。
 
 **当前不做**：手动粘贴句单来源、页级降级、多课程管理、全量备份、PWA/A2HS、云端请求、双语翻译、提示按钮、模式切换、独立检查屏；不做删除听写记录。
 
@@ -89,7 +89,7 @@ web/
    ├─ media/
    │  ├─ probe.ts             # 离屏媒体可播放探测（:1–:69）
    │  ├─ player.ts            # 区间播放 / 循环 / 变速
-   │  └─ mask-editor.ts       # 遮挡区拖拽编辑器
+   │  ├─ mask-editor.ts       # 遮挡区拖拽编辑器
    │  └─ mask-playback.ts     # 遮挡弹窗播放行（:1–:97）
    ├─ storage/
    │  ├─ common.ts            # 仓储内部共享件
@@ -106,7 +106,7 @@ web/
    │  ├─ sentences-edit.ts  sentences-edit.view.ts  sentences-edit.state.ts  sentences-edit.io.ts  sentences-edit.audition.ts
    │  └─ settings-panel.ts  settings-view.ts
    └─ styles/
-      ├─ tokens.css  app.css  mask-editor.css
+      ├─ tokens.css  app.css  mask-editor.css  mask-playback.css
       ├─ components/slot-input.css  components/video-zone.css
       └─ screens/{home,import,sentences-edit,dictation,review,settings}.css
 
@@ -240,18 +240,17 @@ DB 名 `dictbee`，版本 `2`。打开升级时先删除全部旧 object store�
 - `sets.cursor?` 是单游标续听位置：`segId` 加 `scopeKey` 表示某听写范围内的最近一次中断；它是可选字段，不改 IndexedDB 版本，因为 IDB 记录没有 schema 需要升级。
 - `segments.outcome` 是最近一次听写记录的内部结果；`null` 表示未听写。用户可见状态只有未听写 / 听对 / 没听对（`web/src/storage/db.ts:54`–`:71`）。
 - `attempts.wordAttempts` 与答案槽位一一对应：`{ slotIndex, input, final('correct'\|'wrong'\|'missed') }`；`extraCount` 记录不占槽的多余词（`web/src/core/types.ts:34`–`:56`）。
-- `attempts.wordAttempts` 与答案槽位一一对应：`{ slotIndex, input, final('correct'\|'wrong'\|'missed') }`；`extraCount` 记录不占槽的多余词（`web/src/core/types.ts:34`–`:56`）。
 - 设置键与默认值以 `web/src/storage/settings.ts:13`–`:29` 为准：`normRules` 四开关全开；`loopTimes=3`；循环间停 `600ms`；`rate=1`；`autoJudge=true`；`strictNorm=false`。
 
 不变量：
 
 1. 新课程 `confirmed=false`；句单核对确认后置 `true`（`web/src/storage/common.ts:143`–`:165`；`web/src/storage/repo.ts:215`–`:223`）。
-2. 听写记录只插不改。检查时只更新内存与内联横幅，不写 IDB；检查态进入下一句时 `saveAttempt` 在单事务内插入 1 行 attempt 并更新 `segments.outcome`（`web/src/storage/repo.ts:159`–`:186`）。
-3. 仓储不提供自动选句接口；听写范围与起始句由 `web/src/core/dictation-plan.ts` 的纯函数层决定，游标由 `loadSeg` 写入（`web/src/core/dictation-plan.ts:28`–`:95`；`web/src/screens/dictation.ts:194`–`:215`）。
+2. 听写记录只插不改。检查时只更新内存与内联横幅，不写 IDB；检查态确认下一句、以任何方式离开听写页或点「结束并复盘」时先由 `saveAttempt` 在单事务内插入 1 行 attempt 并更新 `segments.outcome`（DIC-025）。
+3. 仓储不提供自动选句接口；听写范围与起始句由 `web/src/core/dictation-plan.ts` 的纯函数层决定，游标只由范围内的 `loadSeg` 写入（DIC-024）。
 4. 删除课程时在单事务级联删除 `media → sets → segments → attempts`（`web/src/storage/repo.ts:226`–`:238`）。
 5. attempt 行只插入、不更新。删除只随结构删行（并句被并的行、重导超出且未人工修正的行）或随课程级联发生；文本变更与重新听写不清空记录。结构性删除随行清理，避免孤儿 attempt（`web/src/storage/editing.ts:142`–`:193`、`:195`–`:301`；`web/src/storage/common.ts:174`–`:183`）。
 6. 句段 id 首次生成后不变；拆句前半保留原 id 与听写记录，后半新 id 加 `.n` 后缀并从零记录；并句只重排 `index`（`web/src/storage/common.ts:78`–`:88`；`web/src/storage/editing.ts:86`–`:140`）。
-7. 重导按 `index` 匹配。`textSource='user'` 或 `boundaryAdjusted=true` 的人工修正句保留文本、边界与听写记录；未修正句更新文本 / 时间但保留听写记录；仅超出新句单且未人工修正的句删除并随行清记录；句数差异超过 ±30% 给警告；`confirmed` 重置为 `false`（`web/src/storage/common.ts:73`–`:76`；`web/src/storage/editing.ts:195`–`:301`）。
+7. 安全来源（localhost / https）下内容指纹相同的新文件复用同一 `mediaId` 并重导；非安全来源（如局域网 http）无法计算指纹，退回「文件名 + 时长差 ≤2 s」去重，并控制台警告一次；同名但内容不同新建 `mediaId` / 课程并提示「同名文件内容不同：已新建课程，原课程保留」（IMP-019）。同一课程重导按 `index` 匹配。`textSource='user'` 或 `boundaryAdjusted=true` 的人工修正句保留文本、边界与听写记录；未修正句更新文本 / 时间但保留听写记录；仅超出新句单且未人工修正的句删除并随行清记录；句数差异超过 ±30% 给警告；`confirmed` 重置为 `false`（`web/src/storage/common.ts:73`–`:76`；`web/src/storage/editing.ts:195`–`:301`）。
 8. 句子编辑统一走 `updateSegment(id, { text?, startMs?, endMs? })`；编辑不触碰 outcome / attempts（`web/src/storage/editing.ts:42`–`:84`）。
 
 ### 3.3 存储安全
@@ -259,6 +258,7 @@ DB 名 `dictbee`，版本 `2`。打开升级时先删除全部旧 object store�
 - `probeStorage()` 在 `settings` store 内写-读-删临时 key，失败即视为本地存储不可用（`web/src/storage/db.ts:219`–`:234`）。
 - 课程库与复盘页读取 `navigator.storage.persisted()` 与 `estimate()`，展示已用量、配额与持久化状态（`web/src/screens/home.ts:128`–`:148`；`web/src/screens/review.ts:115`–`:130`）。
 - 用户可在设置面板或复盘页显式申请 `navigator.storage.persist()`；结果即时提示（`web/src/screens/settings-panel.ts:74`–`:90`、`:174`–`:181`；`web/src/screens/review.ts:325`–`:335`）。
+- 非安全来源（如局域网 http）缺少 `crypto.subtle`，无法计算内容指纹；导入去重退回「文件名 + 时长差 ≤2 s」，并控制台警告一次（`web/src/storage/repo.ts:70`–`:78`、`:86`–`:95`）。
 
 ## 4. CLI 设计（Python 3.11–3.13）
 
@@ -269,7 +269,7 @@ cd cli && .venv/bin/dictbee-prep <media> [-o out.json] [one-shot options]
 cd cli && .venv/bin/dictbee-serve [--host ::] [--port 8765] [--model small] [--model-dir dir]
 ```
 
-one-shot 参数（`cli/dictbee_cli/dictbee_prep.py:64`–`:102`）：
+one-shot 参数（`cli/dictbee_cli/dictbee_prep.py:99`–`:140`）：
 
 | 参数 | 默认 | 说明 |
 |---|---|---|
@@ -277,6 +277,7 @@ one-shot 参数（`cli/dictbee_cli/dictbee_prep.py:64`–`:102`）：
 | `-o, --out` | `<媒体名>.sentences.json` | 输出路径 |
 | `--model` | `small` | `tiny/base/small/medium` |
 | `--language` | `en` | 转写语言 |
+| `--vad` | `auto` | `auto/on/off`：auto 先自检 VAD 可信度，不可信自动改全音频；on 强制 VAD；off 强制全音频 |
 | `--device` | `auto` | `auto/cpu` |
 | `--pause-split-ms` | `900` | 句内强停顿分段阈值；最小 1 |
 | `--max-words` | `30` | 单段词数上限；最小 1 |
@@ -289,9 +290,9 @@ one-shot 参数（`cli/dictbee_cli/dictbee_prep.py:64`–`:102`）：
 | `--model-dir` | — | 本地模型目录 |
 | `--overwrite` | 关 | 覆盖输出文件 |
 
-serve 启动参数（`cli/dictbee_cli/server.py:380`–`:389`）只有 `--host`、`--port`、`--model`、`--model-dir`。`--host` 默认 `::`，双栈监听 IPv6/IPv4 回环；局域网访问时显式使用 `0.0.0.0`（`server.py:346`–`:377`）。
+serve 启动参数（`cli/dictbee_cli/server.py:386`–`:395`）只有 `--host`、`--port`、`--model`、`--model-dir`。`--host` 默认 `::`，双栈监听 IPv6/IPv4 回环；局域网访问时显式使用 `0.0.0.0`（`server.py:370`–`:385`）。
 
-退出码：`0` 成功；`2` 参数或文件错误；`3` 解码失败；`4` 模型加载或下载失败（`dictbee_prep.py:64`–`:69`）。
+退出码：`0` 成功；`2` 参数或文件错误；`3` 解码失败；`4` 模型加载或下载失败（`dictbee_prep.py:29`）。
 
 ### 4.2 安装与模型
 
@@ -303,20 +304,21 @@ serve 启动参数（`cli/dictbee_cli/server.py:380`–`:389`）只有 `--host`�
 ### 4.3 解码与转写
 
 - PyAV 直接解码音轨；常见 mp4/m4a/mp3/wav 无需系统 ffmpeg。
-- 转写使用 `language`、`beam_size=5`、`temperature=0.0`、`vad_filter=True`、`word_timestamps=True`，并透传可选 `initial_prompt` / `hotwords`（`cli/dictbee_cli/dictbee_prep.py:201`–`:212`）。
-- 词级结果转换为毫秒 `Word(start_ms, end_ms, text, probability)`（同文件 `:216`–`:223`）。
+- 转写先解码一次 16kHz 音轨并跑 Silero VAD，再按 `--vad` 选路（`cli/dictbee_cli/dictbee_prep.py:231`–`:310`）。`auto` 用 50ms 帧自检 VAD gap 的能量：gap 总长 <5s 或 gap 有声帧占比 <50% 判可信；≥5s 且占比 ≥50% 判不可信并回退全音频。VAD 完全没有可用语音参照时，用全音频 P90 RMS 计算有声帧占比；满幅音乐/唱回退，全数字静音仍可信（`:313`–`:374`）。
+- 可信或 `--vad on` 走 `vad_filter=True` + `vad_parameters={speech_pad_ms:600, min_silence_duration_ms:2500}`；不可信或 `--vad off` 走 `vad_filter=False` + `condition_on_previous_text=False`，并在未提供 `initial_prompt` 时使用中性标点 prompt。两条路径都用 `language`、`beam_size=5`、`temperature=0.0`、`word_timestamps=True`，并透传可选 `hotwords`（`dictbee_prep.py:265`–`:296`）。
+- 词级结果转换为毫秒 `Word(start_ms, end_ms, text, probability)`（同文件 `:297`–`:310`）。
 - 解码失败可按错误提示用 ffmpeg 抽音轨后重试。
 
 ### 4.4 断句算法：标点定句、句内停顿分段
 
-实现事实源：`cli/dictbee_cli/split.py:1`–`:45` 与 `:261`–`:335`。
+实现事实源：`cli/dictbee_cli/split.py:1`–`:45` 与 `:267`–`:344`。
 
-1. **第一阶段：语法句**。词尾剥掉尾引号/括号后，以 `. ? !` 断出语法句；整个词流没有句末标点时视为一个语法句（`split.py:57`–`:73`、`:114`–`:125`）。
-2. **第二阶段：句内段**。同一语法句内，下一词 `startMs` 与当前词 `endMs` 的间隙 ≥ `pauseSplitMs` 时拆段（`:128`–`:140`）。
-3. **上限兜底**。段词数超过 `maxWords` 或时长超过 `maxSec` 时重复切分：最近逗号 → 最大正向词间隙（同间隙靠中点，再并列取后者）→ 硬断；词数溢出时前段不超过 `maxWords`（`:80`–`:111`、`:143`–`:158`）。
-4. **短段合并**。词数小于 `minWords` 的段只与同一语法句内相邻段合并，优先前段；不跨越强停顿，并后不得超过 `maxWords` 或 `maxSec`（`:161`–`:189`）。
-5. **低置信防线**。开启 `dropLowConf` 时，满足「单词段、词概率 < 0.3、与前词不相连（强停顿或重叠/贴合）、与后词强停顿」的幻觉段并入词流上一段；词流开头无前段则丢弃（`:52`–`:56`、`:192`–`:258`）。
-6. **输出**。`startMs = max(0, 首词 start − padStartMs)`；`endMs = min(媒体时长, 末词 end + 300ms)`，并保证 `startMs < endMs`；句概率均值写入可选 `confidence`；同一语法句拆成 ≥2 段时写 `groupId/partIndex/partCount`（`:303`–`:335`）。
+1. **第一阶段：语法句**。词尾剥掉尾引号/括号后，以 `. ? !` 断出语法句；整个词流没有任何句末标点时启用无标点流兜底：强停顿分出的各段直接成句，不打 `groupId/partIndex/partCount`（`split.py:115`–`:131`、`:297`、`:336`–`:341`）。
+2. **第二阶段：句内段**。同一语法句内，下一词 `startMs` 与当前词 `endMs` 的间隙 ≥ `pauseSplitMs` 时拆段（`:134`–`:146`）。
+3. **上限兜底**。段词数超过 `maxWords` 或时长超过 `maxSec` 时重复切分：最近逗号 → 最大正向词间隙（同间隙靠中点，再并列取后者）→ 硬断；词数溢出时前段不超过 `maxWords`（`:81`–`:111`、`:149`–`:164`）。
+4. **短段合并**。词数小于 `minWords` 的段只与同一语法句内相邻段合并，优先前段；不跨越强停顿，并后不得超过 `maxWords` 或 `maxSec`（`:167`–`:189`）。
+5. **低置信防线**。开启 `dropLowConf` 时，满足「单词段、词概率 < 0.3、与前词不相连（强停顿或重叠/贴合）、与后词强停顿」的幻觉段并入词流上一段；词流开头无前段则丢弃（`:52`–`:56`、`:198`–`:264`）。
+6. **输出**。`startMs = max(0, 首词 start − padStartMs)`；`endMs = min(媒体时长, 末词 end + 300ms)`，并保证 `startMs < endMs`；句概率均值写入可选 `confidence`；同一语法句拆成 ≥2 段且不是无标点流时写 `groupId/partIndex/partCount`（`:310`–`:344`）。
 
 可解释不变量：每个输出段内最长词间隙小于 `pauseSplitMs`；同一语法句各段文本按序拼回不丢词、不重排（`:32`–`:33`）。
 
@@ -328,7 +330,7 @@ serve 启动参数（`cli/dictbee_cli/server.py:380`–`:389`）只有 `--host`�
 |---|---|
 | `OPTIONS` | CORS 预检，返回 204（`:293`–`:299`） |
 | `GET /api/ping` | 返回 `{"tool","version","model"}`（`:273`–`:274`、`:304`–`:305`） |
-| `POST /api/parse` | multipart 上传；必须提供字段 `file`。可选字段：`pauseSplitMs`、`maxWords`、`maxSec`、`minWords`、`padStartMs`、`initialPrompt`、`hotwords`。`dropLowConf` 是服务端固定默认开，不作为表单字段。成功返回 `{"jobId"}`（`:130`–`:154`、`:317`–`:338`） |
+| `POST /api/parse` | multipart 上传；必须提供字段 `file`。可选字段：`vad`、`pauseSplitMs`、`maxWords`、`maxSec`、`minWords`、`padStartMs`、`initialPrompt`、`hotwords`；`vad` 仅接受空串/`auto`/`on`/`off`，空串按 `auto`。`dropLowConf` 是服务端固定默认开，不作为表单字段。成功返回 `{"jobId"}`（`:130`–`:159`、`:323`–`:346`） |
 | `GET /api/jobs` | 列出未完成 job：`jobId, fileName, phase, pct`（`:193`–`:197`） |
 | `GET /api/jobs/<id>` | 返回 `phase, pct, etaSec, error`；不存在返回 404（`:156`–`:163`、`:311`–`:313`） |
 | `GET /api/jobs/<id>/result` | `done` 返回句单 JSON v2；`error/cancelled` 或未完成返回 409；不存在返回 404（`:165`–`:178`） |
@@ -367,7 +369,7 @@ phase 枚举是 `queued | decode | transcribe | build | done | error | cancelled
 
 - `createSession` 维护槽位、已填文本、跳过标记、当前槽、输入缓冲、`typing/checking` 相位、检查次数与快照（`:76`–`:106`）。
 - `setTyping()` 是唯一写缓冲入口；组件层再同步真实 `input.value` 与视图，避免状态与 DOM 分叉（`session.ts:47`–`:48`；`web/src/components/slot-input.ts:200`–`:205`）。
-- 空格在打字态提交当前缓冲，在检查态进入下一句；回车在打字态检查，在检查态进入下一句（`slot-input.ts:150`–`:174`）。
+- 空格在打字态提交当前缓冲，在检查态进入下一句；回车在打字态对有输入的句子检查，无输入时不检查、不前进，在检查态进入下一句（DIC-005）。
 - 检查态退格或点击没听对槽会恢复快照并进入回改；`restore` 恢复检查前状态，`first-unresolved` 定位首个非 correct 槽（`session.ts:283`–`:292`、`:166`–`:205`）。
 - 设置变更通过 `SETTINGS_EVENT` 广播，听写屏在下一句消费；设置常量唯一源在 `web/src/core/settings.ts:5`–`:13`。
 
@@ -376,16 +378,18 @@ phase 枚举是 `queued | decode | transcribe | build | done | error | cancelled
 事实源：`web/src/core/judge.ts:23`–`:52`；`web/src/core/session.ts:274`–`:296`；`web/src/core/types.ts:45`–`:56`。
 
 1. 槽位数等于归一化答案 token 数；每个槽保存归一化答案与归一化词长（`judge.ts:8`–`:16`）。
-2. 检查时对每个槽内文本再次归一化并分词：空 token 记 `missed`；首个 token 与答案相同记 `correct`，否则 `wrong`；多余 token 累计进 `extraCount`，不占槽。
-3. 通过条件是 `wrongCount === 0 && missedCount === 0 && extraCount === 0`。
-4. 界面只显示听对 / 没听对两态。`Outcome` 三值在会话中由 `nextOutcome()` 决定：没听对为 `failed`；听对且 `judges === 1` 为 `first-pass`（直接听对）；听对但已发生后续检查为 `rewritten-pass`（改后听对）（`session.ts:293`–`:295`）。
-5. 撤销检查不清除 `judges` 计数；因此首次检查后撤销再改对，最终仍归入 `rewritten-pass`（`:283`–`:292`）。
-6. 内联横幅显示听对 / 没听对与对、错、漏、多余计数；撤销入口 5 秒后隐藏，但检查态槽色与回改仍可用（`web/src/screens/dictation.ts:166`–`:185`）。
-7. 检查态下一句调用 `saveAttempt`；保存失败保留重试入口，成功后加载下一句或进入复盘（`dictation.ts:217`–`:266`）。
+2. 听写计划与可听写句数 N 只包含归一化后 token 数大于 0 的句；听写相关界面的序号按可听写句重排，核对页 01/02/… 仍用句单原始序号；0 词句保留在核对页并标「无文字 · 不进入听写」（IMP-018）。
+3. 检查时对每个槽内文本再次归一化并分词：空 token 记 `missed`；首个 token 与答案相同记 `correct`，否则 `wrong`；多余 token 累计进 `extraCount`，不占槽。
+4. 通过条件是 `wrongCount === 0 && missedCount === 0 && extraCount === 0`。
+5. 界面只显示听对 / 没听对两态。`Outcome` 三值在会话中由 `nextOutcome()` 决定：没听对为 `failed`；听对且 `judges === 1` 为 `first-pass`（直接听对）；听对但已发生后续检查为 `rewritten-pass`（改后听对）（`session.ts:293`–`:295`）。
+6. 撤销检查不清除 `judges` 计数；因此首次检查后撤销再改对，最终仍归入 `rewritten-pass`（`:283`–`:292`）。
+7. 内联横幅显示听对 / 没听对与对、错、漏、多余计数；撤销入口 5 秒后隐藏，但检查态槽色与回改仍可用（`web/src/screens/dictation.ts:166`–`:185`）。
+8. 检查态下一句、检查态离开听写页或检查态点「结束并复盘」先调用 `saveAttempt`；保存失败保留重试入口且留在本句，成功后加载下一句或进入复盘。守卫保存进行中若用户取消导航，保存成功后按「下一句」继续会话且不二次落库；保存失败且导航已取消则留在本句报错，导航仍挂起则回拨听写页报错（DIC-025）。
+9. 导出 JSON 的调用方必须传入与屏幕相同的归一化规则；未传时控制台警告一次并按默认口径导出（REV-011）。
 
 续听游标：
 
-- 每次句段载入（`loadSeg`）都写 `SetRow.cursor = { segId, scopeKey }`，不改听写记录（`dictation.ts:194`–`:215`；`web/src/storage/repo.ts:188`–`:211`）。
+- 范围内每次句段载入（`loadSeg`）都写 `SetRow.cursor = { segId, scopeKey }`；范围外深链不写游标，不改听写记录（DIC-024）。
 - 当前范围走完时清除该课程游标，然后进入复盘（`dictation.ts:217`–`:259`）。
 
 ### 5.4 媒体呈现与可播放探测
@@ -416,7 +420,8 @@ phase 枚举是 `queued | decode | transcribe | build | done | error | cancelled
 | 批 1（commit `affaad4`） | 句单契约 v2、IndexedDB v2、设置键集、设计 token 与壳、听写/课程库/复盘三屏、CLI v2 与 E2E 主体 |
 | 批 2（commit `55af9bd`） | 导入页「藏书入库」：自动解析、草稿/失败/取消状态机；句单核对页：顺序核对、显式保存、拆分与确认 |
 | 批 3（commit `3a0180b`） | 契约与产品文档回写；删除旧原型与死代码；补依赖/旧交互守卫与 CSS 缺口测试；执行最终回归 |
-| 批 4（当前） | 可播放探测、无画面收起、遮挡播放行、句单显式保存与离开守卫、听写记录只增不删、范围 / 续听、两态复盘与领域术语统一 |
+| 批 4 | 可播放探测、无画面收起、遮挡播放行、句单显式保存与离开守卫、听写记录只增不删、范围 / 续听、两态复盘与领域术语统一 |
+| 批 5（当前） | 检查态离开落库、0 词句排除、游标范围、内容指纹去重、续读带、导出口径与文档对账；终审修正：守卫状态机、指纹特性探测、复盘续听入口 |
 
 每批以项目 `AGENTS.md` 的前端、CLI 与 E2E 回归命令为门禁；E2E 由总管统一调度。
 
@@ -427,7 +432,7 @@ phase 枚举是 `queued | decode | transcribe | build | done | error | cancelled
 | 决策 | 现状 |
 |---|---|
 | PC 三档视口 | 只支持 1180×820 / 1440×900 / 1920×1080 |
-| 听写口径 | 界面两态听对 / 没听对；`Outcome` 三值是内部细分；检查不落库，下一句插入听写记录 |
+| 听写口径 | 界面两态听对 / 没听对；`Outcome` 三值是内部细分；检查态确认下一句、离开或结束并复盘先落库（DIC-025） |
 | 检查形态 | 单一整句槽位检查，结果内联显示；无独立检查屏 |
 | 归一化 | N1/N10 常开；N2/N6/N7/N8 可开关且默认全开；strict 来自 `strictNorm` 设置，检查时解析、不覆盖开关值 |
 | 听写记录 | 只增不删；文本变更、重新听写与听写选中不清空；删除只随结构删行或课程级联 |
