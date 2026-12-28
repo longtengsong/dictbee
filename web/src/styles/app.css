@@ -182,21 +182,6 @@ svg { display: block; }
 .bar-grow { flex: 1; min-width: 0; }
 .app-main { min-height: 0; display: flex; min-width: 0; }
 #view { flex: 1; min-width: 0; overflow-y: auto; }
-.bar-progress[role="progressbar"] {
-  position: relative;
-  width: clamp(120px, 22vw, 260px);
-  height: 6px;
-  border-radius: var(--r-full);
-  background: var(--sheet-2);
-  overflow: hidden;
-}
-.bar-progress[role="progressbar"] i {
-  position: absolute;
-  inset: 0 auto 0 0;
-  width: 37%;
-  border-radius: var(--r-full);
-  background: var(--honey-2);
-}
 
 /* 返回 / 设置：44px 点击目标，视觉只有图标 */
 .icon-btn {

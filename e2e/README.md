@@ -18,13 +18,13 @@ node e2e/acceptance.mjs
 4. 断言 DOM、`location`、IndexedDB 行和媒体遮挡区。
 5. 输出截图到 `e2e/shots/`（gitignore）。
 
-完整验收以运行 summary 为准；本表对应最近一次全量 `Ran 166 cases`。回归命令见项目 `AGENTS.md`。退出码非 0 表示存在失败用例。
+完整验收以运行 summary 为准；本表对应最近一次全量 `Ran 167 cases`。回归命令见项目 `AGENTS.md`。退出码非 0 表示存在失败用例。
 
 ## 覆盖范围
 
 | 组 | 用例数 | 测什么 |
 |---|---:|---|
-| A 启动路由 | 9 | `#view`、课程库 title、路由模式与标题、未知路由回 home、旧检查页深链兜底 |
+| A 启动路由 | 10 | `#view`、课程库 title、路由模式与标题、未知路由回 home、旧检查页深链兜底、顶栏进度文字完整落在容器内（听写页「句 N / M」+ 句单核对页「已核 N / M」：overflow visible、高度 ≥ 16、文字四边在容器内、细规尺 2px） |
 | B 种子 + 课程库 | 17 | IDB v2 store / outcome 行形状；waiting / pending / active / done 卡与入口；`/api/jobs` Fetch 桩 parsing / failed；续读带、遮挡入口、删除 5 秒撤销 |
 | A07 三档无页面滚动 | 12 | 1180×820 / 1440×900 / 1920×1080 下 home 与长句听写页均无页面级横纵滚动；fakeVideo 收起为 `data-media="none"`；句单页 / 导入 idle 三档无横向滚动，1180 确认栏纵向堆叠 |
 | C0 槽位零重排 | 25 | `max(n×0.82em, 1.1em)+8px` 槽宽公式与 1.1em 地板、逐字左缘恒定、`.tw` 裁切与滚尾、宽字母短词、交词前后布局静止、检查态不改宽、14 词长句三档不裁切且至少两行 |

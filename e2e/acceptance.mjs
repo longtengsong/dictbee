@@ -622,6 +622,63 @@ try {
   T('A4 未知路由回 #/home', await evl('location.hash') === '#/home', await evl('location.hash'));
   await nav('#/verdict/e2e-media-active/e2e-media-active:0', 700);
   T('A5 旧深链 #/verdict/:x/:y 回 #/home', await evl('location.hash') === '#/home', await evl('location.hash'));
+  // A6 顶栏进度（听写页「句 N / M」、句单核对页「已核 N / M」同一组件）：MVP 残留规则
+  // .bar-progress[role="progressbar"]{height:6px;overflow:hidden;…} 曾把 19–24px 的文字在 6px 盒子里水平切片。
+  // 这里断：容器不裁切（overflow visible）、容器高度容得下文字、每个文字节点四边落在容器内（±1）、细规尺 2px 且填充 > 0。
+  const barProgressProbe = () => query(`
+    const bar = document.querySelector('.bar-progress[role="progressbar"]');
+    if (!bar) return { exists: false };
+    const cs = getComputedStyle(bar);
+    const br = bar.getBoundingClientRect();
+    const TOL = 1;
+    const texts = [...bar.querySelectorAll('span:not(.track), b')].map(el => {
+      const r = el.getBoundingClientRect();
+      return {
+        tag: el.tagName.toLowerCase(), text: el.textContent.trim(),
+        top: r.top, left: r.left, right: r.right, bottom: r.bottom, width: r.width, height: r.height,
+        inside: r.width > 0 && r.height > 0
+          && r.left >= br.left - TOL && r.top >= br.top - TOL && r.right <= br.right + TOL && r.bottom <= br.bottom + TOL,
+      };
+    });
+    const track = bar.querySelector('.track');
+    const fill = bar.querySelector('.track i');
+    const tr = track?.getBoundingClientRect();
+    const fr = fill?.getBoundingClientRect();
+    return {
+      exists: true,
+      label: bar.getAttribute('aria-label'),
+      text: bar.textContent.replace(/\\s+/g, ' ').trim(),
+      overflow: cs.overflow,
+      height: br.height,
+      rect: { top: br.top, left: br.left, right: br.right, bottom: br.bottom, width: br.width, height: br.height },
+      texts,
+      textsInside: texts.length >= 3 && texts.every(t => t.inside),
+      track: tr ? { height: tr.height, width: tr.width } : null,
+      fill: fr ? { width: fr.width, height: fr.height } : null,
+    };
+  `);
+  const waitBarProgress = async () => {
+    let last = null;
+    for (let i = 0; i < 15; i++) {
+      last = await barProgressProbe();
+      if (last?.exists === true) return last;
+      await sleep(200);
+    }
+    return last;
+  };
+  const barProgressOk = (layout, textRe) => layout?.exists === true && textRe.test(layout.text)
+    && layout.overflow === 'visible' && layout.height >= 16
+    && layout.textsInside === true
+    && layout.track?.height >= 1.5 && layout.track.height <= 2.5 && layout.fill?.width > 0;
+  await nav('#/dictation/e2e-media-active', 900);
+  const barDictation = await waitBarProgress();
+  await shot('A-bar-progress');
+  await nav('#/sentences/e2e-media-long', 900);
+  const barSentences = await waitBarProgress();
+  await shot('A-bar-progress-sentences');
+  T('A6 顶栏进度文字完整落在容器内（听写页 + 句单核对页）',
+    barProgressOk(barDictation, /^句\s*\d+\s*\/\s*\d+$/) && barProgressOk(barSentences, /^已核\s*\d+\s*\/\s*\d+$/),
+    JSON.stringify({ dictation: barDictation, sentences: barSentences }));
   await nav('#/home', 800);
 
   // ---------- B 种子 + 六态课程库 ----------

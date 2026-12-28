@@ -122,6 +122,18 @@ describe('redesign CSS 契约', () => {
     expect(cardVideoStart).toBeGreaterThanOrEqual(0)
     expect(cardVideo).toContain('opacity: 0;')
   })
+
+  it('顶栏进度保留细规尺布局，旧药丸进度条不回潮（NAV-012）', () => {
+    const progressStart = appCss.indexOf('.bar-progress {')
+    const progress = progressStart >= 0 ? appCss.slice(progressStart, appCss.indexOf('}', progressStart)) : ''
+    const trackStart = appCss.indexOf('.bar-progress .track {')
+    const track = trackStart >= 0 ? appCss.slice(trackStart, appCss.indexOf('}', trackStart)) : ''
+    expect(progressStart).toBeGreaterThanOrEqual(0)
+    expect(trackStart).toBeGreaterThanOrEqual(0)
+    expect(appCss).not.toContain('.bar-progress[role="progressbar"]')
+    expect(progress).toContain('display: flex;')
+    expect(track).toContain('height: 2px;')
+  })
 })
 
 describe('redesign 术语契约', () => {
