@@ -1600,6 +1600,47 @@ try {
     T('I′-3 保存后 media.maskRect 落库', await query(`return !!document.querySelector('.undo-toast')`) && ((await readRows('media')).find(r => r.id === 'e2e-media-active')?.maskRect ?? null) !== null);
     await reloadNav('#/dictation/e2e-media-active/e2e-media-active:0', 1800);
     T('I′-4 听写页遮挡层出现', await query(`return document.querySelector('.mask-region')?.style?.display`) === 'block', await query(`return document.querySelector('.mask-region')?.style?.display`));
+    // I′-4b 遮挡层 = 深色毛玻璃：背景用 --mask-tint（浅色主题 rgba(18,15,11,0.74)，解析 alpha ≥ 0.73 容差；
+    // RGB 任一通道 ≤ 80 保证是深色底），backdrop-filter 为 blur(Npx)，且盒子真实渲染（rect > 0）。
+    // 「含 -webkit- 前缀」：Chromium 把 -webkit-backdrop-filter 当别名，computed / CSSOM 都不暴露（实测 Chrome/148：null / ''），
+    // 只能核对实际下发到页面的 CSS 源文本（vite dev 注入的 <style>，<link> 则抓取）里 .mask-region 块是否声明了前缀 blur。
+    const maskFrosted = await queryAsync(`
+      const el = document.querySelector('.mask-region');
+      if (!el) return { exists: false };
+      const cs = getComputedStyle(el);
+      const r = el.getBoundingClientRect();
+      const m = cs.backgroundColor.match(/rgba?\\(([^)]+)\\)/);
+      const parts = m ? m[1].split(',').map(s => s.trim()) : [];
+      const rgb = parts.slice(0, 3).map(Number);
+      const alpha = parts.length >= 4 ? Number(parts[3]) : 1;
+      let cssSource = [...document.querySelectorAll('style')].map(s => s.textContent ?? '').join('\\n');
+      for (const link of document.querySelectorAll('link[rel="stylesheet"][href]')) {
+        try { cssSource += '\\n' + await (await fetch(link.href)).text(); } catch { /* 取不到的样式表跳过 */ }
+      }
+      const blocks = cssSource.match(/\\.mask-region\\s*\\{[^}]*\\}/g) ?? [];
+      return {
+        exists: true,
+        display: cs.display,
+        rect: { top: r.top, left: r.left, width: r.width, height: r.height },
+        backgroundColor: cs.backgroundColor,
+        rgb,
+        alpha,
+        backdropFilter: cs.backdropFilter,
+        webkitBackdropFilterCamel: cs.webkitBackdropFilter ?? null,
+        maskRegionBlocks: blocks.length,
+        webkitBackdropAuthored: blocks.some(b => /-webkit-backdrop-filter\\s*:\\s*blur\\(/.test(b)),
+        supportsBackdropFilter: CSS.supports('backdrop-filter', 'blur(1px)'),
+      };
+    `);
+    await shot('I-prime-mask-frosted');
+    T('I′-4b 遮挡层为深色毛玻璃',
+      maskFrosted?.exists === true && maskFrosted.display !== 'none'
+        && maskFrosted.rect.width > 0 && maskFrosted.rect.height > 0
+        && /blur\(\d+px\)/.test(maskFrosted.backdropFilter ?? '')
+        && maskFrosted.webkitBackdropAuthored === true
+        && maskFrosted.alpha >= 0.73
+        && maskFrosted.rgb.length === 3 && maskFrosted.rgb.every(Number.isFinite) && Math.max(...maskFrosted.rgb) <= 80,
+      JSON.stringify(maskFrosted));
     await query(`document.querySelector('[data-control="mask"]')?.click()`);
     await sleep(600);
     await query(`document.querySelector('.mask-dialog [data-mask="clear"]')?.click()`);
@@ -2728,6 +2769,13 @@ try {
   await reloadNav('#/import', 1400);
   await setBrowserFile('[data-ref="file-in"]', 'e2e-import-cancel-2.webm');
   await waitFor(() => importCardState(), value => value === 'cli-off', 3000);
+  // cli-off 是 ready 上的叠加态：卡片刚翻到 cli-off 时文件可能仍在播放探测（媒体区是 .probe-hint、无视频区），
+  // 立刻量布局会偶发量到探测态（run9 实测 videoZone:false）。这里等「探测结束、预览视频区挂上」再量，断言本身不变。
+  for (let i = 0; i < 20; i++) {
+    const zoneMounted = await query(`return !!document.querySelector('[data-ref="player"] .video-zone')`);
+    if (zoneMounted === true) break;
+    await sleep(200);
+  }
   const fCliOff = await query(`
     return {
       state: document.querySelector('[data-ref="card"]')?.dataset.state,

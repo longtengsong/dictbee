@@ -43,9 +43,16 @@
 .mask-region {
   position: absolute;
   display: none;
-  background: var(--scrim);
+  background: var(--mask-tint);
+  backdrop-filter: blur(var(--mask-blur));
+  -webkit-backdrop-filter: blur(var(--mask-blur));
   pointer-events: none;
   z-index: 2;
+}
+
+/* 不支持 backdrop-filter 的环境：用更深的实色兜底，保证字幕同样不可读 */
+@supports not (backdrop-filter: blur(1px)) {
+  .mask-region { background: rgba(8, 6, 4, 0.92); }
 }
 
 .player-controls {

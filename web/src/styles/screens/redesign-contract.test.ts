@@ -9,6 +9,7 @@ const sentences = css('./sentences-edit.css')
 const importCss = css('./import.css')
 const appCss = css('../app.css')
 const homeCss = css('./home.css')
+const tokens = css('../tokens.css')
 
 function collectTsFiles(directory: string): string[] {
   type Dirent = { isDirectory(): boolean; isFile(): boolean; name: string }
@@ -121,6 +122,18 @@ describe('redesign CSS 契约', () => {
     const cardVideo = cardVideoStart >= 0 ? homeCss.slice(cardVideoStart, homeCss.indexOf('}', cardVideoStart)) : ''
     expect(cardVideoStart).toBeGreaterThanOrEqual(0)
     expect(cardVideo).toContain('opacity: 0;')
+  })
+
+  it('遮挡区使用专属深色底和毛玻璃，不支持模糊时用更深实色兜底', () => {
+    const maskStart = videoZone.indexOf('.mask-region {')
+    const mask = maskStart >= 0 ? videoZone.slice(maskStart, videoZone.indexOf('}', maskStart)) : ''
+    expect(maskStart).toBeGreaterThanOrEqual(0)
+    expect(mask).toContain('background: var(--mask-tint);')
+    expect(mask).toContain('backdrop-filter: blur(var(--mask-blur));')
+    expect(videoZone).toContain('@supports not (backdrop-filter: blur(1px))')
+    expect(videoZone).toContain('.mask-region { background: rgba(8, 6, 4, 0.92); }')
+    expect(tokens.match(/--mask-tint:/g)?.length).toBeGreaterThanOrEqual(3)
+    expect(tokens).toContain('--mask-blur: 14px;')
   })
 
   it('顶栏进度保留细规尺布局，旧药丸进度条不回潮（NAV-012）', () => {
