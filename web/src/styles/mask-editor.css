@@ -59,6 +59,22 @@
 }
 .mask-editor-bar .btn { min-height: 40px; }
 
+.mask-dialog-noframe {
+  position: absolute;
+  z-index: 20;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--sp-4);
+  background: var(--sheet);
+  border: 1px solid var(--hairline);
+  color: var(--ink);
+  font-size: var(--fs-14);
+  text-align: center;
+  pointer-events: none;
+}
+
 .mask-editor-error {
   color: var(--bad);
   font-size: var(--fs-12);

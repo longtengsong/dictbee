@@ -7,6 +7,8 @@ const videoZone = css('../components/video-zone.css')
 const dictation = css('./dictation.css')
 const sentences = css('./sentences-edit.css')
 const importCss = css('./import.css')
+const appCss = css('../app.css')
+const homeCss = css('./home.css')
 
 function collectTsFiles(directory: string): string[] {
   type Dirent = { isDirectory(): boolean; isFile(): boolean; name: string }
@@ -90,6 +92,22 @@ describe('redesign CSS 契约', () => {
 
   it('import 探测提示样式存在', () => {
     expect(importCss).toContain('.probe-hint')
+  })
+
+  it('遮挡弹窗舞台完整接管搬入 video 的呈现', () => {
+    const stageVideoStart = appCss.indexOf('.mask-dialog-stage video {')
+    const stageVideo = stageVideoStart >= 0 ? appCss.slice(stageVideoStart, appCss.indexOf('}', stageVideoStart)) : ''
+    expect(stageVideoStart).toBeGreaterThanOrEqual(0)
+    expect(stageVideo).toContain('position: absolute;')
+    expect(stageVideo).toContain('inset: 0;')
+    expect(stageVideo).toContain('width: 100%;')
+    expect(stageVideo).toContain('height: 100%;')
+    expect(stageVideo).toContain('opacity: 1;')
+
+    const cardVideoStart = homeCss.indexOf('.card-video {')
+    const cardVideo = cardVideoStart >= 0 ? homeCss.slice(cardVideoStart, homeCss.indexOf('}', cardVideoStart)) : ''
+    expect(cardVideoStart).toBeGreaterThanOrEqual(0)
+    expect(cardVideo).toContain('opacity: 0;')
   })
 })
 

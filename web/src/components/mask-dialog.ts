@@ -39,6 +39,10 @@ export interface MaskDialogOptions {
 
 let activeMaskDialog = false
 
+const NO_FRAME_TEXT =
+  '这个文件没有画面——浏览器解不出它的视频编码，只能按音频播放，无法设置遮挡区。'
+const UNPLAYABLE_TEXT = '素材无法播放，不能设置遮挡区。'
+
 export type MaskDialogHandle = Promise<MaskDialogResult> & {
   close(reason?: LayerCloseReason): void
 }
@@ -123,6 +127,15 @@ async function openMaskDialogOnce(
   const playbackHandle = mountMaskPlayback(playbackHost, video, playback)
 
   const seekAbort = new AbortController()
+  const showNoFrameNotice = (): void => {
+    if (!stage || stage.querySelector('.mask-dialog-noframe')) return
+    const noFrame = document.createElement('div')
+    noFrame.className = 'mask-dialog-noframe'
+    noFrame.setAttribute('role', 'status')
+    noFrame.textContent = video.error ? UNPLAYABLE_TEXT : NO_FRAME_TEXT
+    ;(stage as HTMLElement).appendChild(noFrame)
+    handle.setWritable(false)
+  }
   const seekToFrame = (): void => {
     const fallbackDurationMs =
       Number.isFinite(video.duration) && video.duration > 0 ? video.duration * 1000 : null
@@ -162,6 +175,17 @@ async function openMaskDialogOnce(
       layerHandle.close('cancel')
     },
   })
+  if (video.readyState >= 1 && (video.videoWidth === 0 || video.error !== null)) {
+    showNoFrameNotice()
+  } else {
+    video.addEventListener(
+      'loadedmetadata',
+      () => {
+        if (video.videoWidth === 0 || video.error !== null) showNoFrameNotice()
+      },
+      { once: true, signal: seekAbort.signal },
+    )
+  }
 
   const layerHandle = openLayer(layer, {
     initialFocus: layer.querySelector<HTMLElement>('.mask-editor-bar button:not([disabled])') ?? undefined,

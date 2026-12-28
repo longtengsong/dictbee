@@ -47,6 +47,7 @@ export interface MaskEditorOptions {
 export interface MaskEditorHandle {
   destroy(): void
   setBusy(busy: boolean): void
+  setWritable(writable: boolean): void
   setError(message: string | null): void
   relayout(): void
 }
@@ -83,6 +84,7 @@ export function mountMaskEditor(o: MaskEditorOptions): MaskEditorHandle {
 
   let draft: MaskRect | null = normalizeMaskRect(o.initial)
   let busy = false
+  let writable = true
   let metaReady = false
   let destroyed = false
   let gesture: Gesture | null = null
@@ -185,6 +187,8 @@ export function mountMaskEditor(o: MaskEditorOptions): MaskEditorHandle {
 
   function render(): void {
     if (destroyed) return
+    rectEl.hidden = !writable
+    hintEl.hidden = !writable
     if (!metaReady || !draft) {
       rectEl.style.display = 'none'
       return
@@ -200,8 +204,8 @@ export function mountMaskEditor(o: MaskEditorOptions): MaskEditorHandle {
 
   function syncButtons(): void {
     cancelBtn.disabled = busy
-    clearBtn.disabled = busy || !metaReady
-    saveBtn.disabled = busy || !metaReady
+    clearBtn.disabled = busy || !writable || !metaReady
+    saveBtn.disabled = busy || !writable || !metaReady
     root.setAttribute('aria-busy', busy ? 'true' : 'false')
   }
 
@@ -232,6 +236,13 @@ export function mountMaskEditor(o: MaskEditorOptions): MaskEditorHandle {
   function setBusy(next: boolean): void {
     if (destroyed) return
     busy = next
+    syncButtons()
+  }
+
+  function setWritable(next: boolean): void {
+    if (destroyed) return
+    writable = next
+    render()
     syncButtons()
   }
 
@@ -299,7 +310,7 @@ export function mountMaskEditor(o: MaskEditorOptions): MaskEditorHandle {
   }
 
   function onPointerDown(ev: PointerEvent): void {
-    if (busy || !metaReady || gesture) return
+    if (busy || !writable || !metaReady || gesture) return
     if (!ev.isPrimary || ev.button !== 0) return
     const target = ev.target as HTMLElement | null
     if (target?.closest('button, .mask-editor-bar')) return // 按钮/控制条不当作拖拽起手
@@ -429,5 +440,5 @@ export function mountMaskEditor(o: MaskEditorOptions): MaskEditorHandle {
     })
   }
 
-  return { destroy, setBusy, setError, relayout }
+  return { destroy, setBusy, setWritable, setError, relayout }
 }

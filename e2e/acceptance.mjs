@@ -1409,6 +1409,99 @@ try {
       && dictationAfterPlayback.currentTime >= dictationBeforePlayback.currentTime,
     JSON.stringify(i6Diagnostics));
   await nav('#/home', 1200);
+
+  // I′-8 课程卡入口：真实鼠标点「设置遮挡区」。课程卡的 <video.card-video> 平时是隐形数据节点
+  // （opacity:0 / position:absolute / 1×1），被搬进 .mask-dialog-stage 后类名保留；舞台规则必须完整接管
+  // （position:absolute; inset:0; opacity:1），否则弹窗舞台空白、视频在透明播放。
+  const i8CardVideoBefore = await query(`
+    const v = document.querySelector('article.course[data-media-id="e2e-media-active"] video.card-video');
+    return {
+      exists: !!v,
+      readyState: v?.readyState ?? null,
+      networkState: v?.networkState ?? null,
+      videoWidth: v?.videoWidth ?? 0,
+      opacity: v ? getComputedStyle(v).opacity : null,
+      position: v ? getComputedStyle(v).position : null,
+    };
+  `);
+  console.log(`I′-8 card video before open: ${JSON.stringify(i8CardVideoBefore)}`);
+  await waitFor(
+    () => query(`return !!document.querySelector('[data-act="mask"][data-media-id="e2e-media-active"]')`),
+    value => value === true, 5000,
+  );
+  await realClick('[data-act="mask"][data-media-id="e2e-media-active"]');
+  await sleep(700);
+  const i8StageVideo = await queryAsync(`
+    const stage = document.querySelector('.mask-dialog-stage');
+    const v = stage?.querySelector('video') ?? null;
+    if (!v) return { exists: false, stageExists: !!stage };
+    // 课程卡 video 是 preload="metadata"，搬入舞台时可能还没 loadedmetadata：事件驱动等待，5 s 兜底
+    let waitResult = 'ready';
+    if (v.readyState < 1) {
+      waitResult = await Promise.race([
+        new Promise(resolve => {
+          v.addEventListener('loadedmetadata', () => resolve('loadedmetadata'), { once: true });
+          v.addEventListener('error', () => resolve('error'), { once: true });
+        }),
+        new Promise(resolve => setTimeout(() => resolve('timeout'), 5000)),
+      ]);
+    }
+    const cs = getComputedStyle(v);
+    const sr = stage.getBoundingClientRect();
+    const vr = v.getBoundingClientRect();
+    const editor = document.querySelector('.mask-dialog .mask-editor');
+    const er = editor?.getBoundingClientRect();
+    const TOL = 1;
+    return {
+      exists: true,
+      waitResult,
+      readyState: v.readyState,
+      networkState: v.networkState,
+      videoWidth: v.videoWidth,
+      videoHeight: v.videoHeight,
+      errorCode: v.error?.code ?? null,
+      currentSrc: (v.currentSrc ?? '').slice(0, 40),
+      cls: v.className,
+      mediaId: v.dataset.mediaId ?? null,
+      opacity: cs.opacity,
+      position: cs.position,
+      pointerEvents: cs.pointerEvents,
+      stageRect: { left: sr.left, top: sr.top, right: sr.right, bottom: sr.bottom, width: sr.width, height: sr.height },
+      videoRect: { left: vr.left, top: vr.top, right: vr.right, bottom: vr.bottom, width: vr.width, height: vr.height },
+      insideStage: vr.width > 0 && vr.height > 0
+        && vr.left >= sr.left - TOL && vr.top >= sr.top - TOL
+        && vr.right <= sr.right + TOL && vr.bottom <= sr.bottom + TOL,
+      editor: { exists: !!editor, hidden: editor?.hidden ?? null, width: er?.width ?? 0, height: er?.height ?? 0 },
+    };
+  `);
+  await shot('I-prime-mask-card');
+  const i8CancelBtn = await query(`return !!document.querySelector('.mask-dialog [data-mask="cancel"]')`);
+  if (i8CancelBtn) await realClick('.mask-dialog [data-mask="cancel"]');
+  await sleep(500);
+  const i8Closed = await query(`
+    const layer = document.querySelector('.layer.mask-dialog');
+    const card = document.querySelector('article.course[data-media-id="e2e-media-active"]');
+    const restored = card?.querySelector('video.card-video') ?? null;
+    return {
+      dialogGone: !document.querySelector('.mask-dialog[role="dialog"]'),
+      layerHidden: !layer || layer.hidden === true,
+      card: !!card,
+      restoredVideo: !!restored,
+      restoredOpacity: restored ? getComputedStyle(restored).opacity : null,
+    };
+  `);
+  T('I′-8 课程卡入口打开遮挡弹窗：舞台视频可见',
+    i8StageVideo?.exists === true && i8StageVideo.mediaId === 'e2e-media-active'
+      && i8StageVideo.cls?.includes('card-video') === true
+      && i8StageVideo.opacity === '1' && i8StageVideo.position === 'absolute'
+      && i8StageVideo.videoWidth > 0 && i8StageVideo.insideStage === true
+      && i8StageVideo.editor?.exists === true && i8StageVideo.editor.hidden === false
+      && i8StageVideo.editor.width > 0 && i8StageVideo.editor.height > 0
+      && i8CancelBtn === true
+      && i8Closed?.dialogGone === true && i8Closed.layerHidden === true
+      && i8Closed.card === true && i8Closed.restoredVideo === true,
+    JSON.stringify({ before: i8CardVideoBefore, open: i8StageVideo, closed: i8Closed }));
+
   const cardMask = await queryAsync(`
     const btn = document.querySelector('article.course[data-media-id="e2e-media-active"] [data-act="mask"]');
     btn?.click();

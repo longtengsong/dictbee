@@ -22,6 +22,7 @@ vi.mock('../media/mask-editor', () => ({
     onClear: options.onClear,
     onCancel: options.onCancel,
     destroy: vi.fn(),
+    setWritable: vi.fn(),
     relayout: vi.fn(),
   })),
 }))
@@ -37,6 +38,7 @@ type EditorHandle = {
   onClear?: () => Promise<void> | void
   onCancel?: () => void
   destroy: () => void
+  setWritable: Mock
   relayout: () => void
 }
 
@@ -45,6 +47,7 @@ type Listener = (event?: unknown) => void
 class StubEl {
   tagName: string
   className = ''
+  textContent = ''
   children: StubEl[] = []
   attrs = new Map<string, string>()
   listeners = new Map<string, Listener[]>()
@@ -104,6 +107,16 @@ function videoStub({
   readyState = 2,
   duration = Number.NaN,
   controls = true,
+  videoWidth = 320,
+  videoHeight = 180,
+  error = null,
+}: {
+  readyState?: number
+  duration?: number
+  controls?: boolean
+  videoWidth?: number
+  videoHeight?: number
+  error?: MediaError | null
 } = {}) {
   const parent = new StubEl('div')
   const video = {
@@ -114,7 +127,9 @@ function videoStub({
     src: 'blob:x',
     controls,
     currentTime: 0,
-    error: null,
+    videoWidth,
+    videoHeight,
+    error,
     parentNode: parent,
     play: vi.fn(async () => undefined),
     pause: vi.fn(),
@@ -186,7 +201,14 @@ async function run(options: RunOptions = {}) {
   await Promise.resolve()
   const editor = ((await import('../media/mask-editor')).mountMaskEditor as Mock)
     .mock.results.at(-1)!.value as EditorHandle
-  return { promise, video, raw: media.raw, editor, save, onDone }
+  const layer = ((document.createElement as unknown as Mock).mock.results
+    .map((result) => result.value as StubEl))[1] as StubEl
+  const stage = layer.querySelector('.mask-dialog-stage') as StubEl
+  return { promise, video, raw: media.raw, editor, stage, save, onDone }
+}
+
+function noFrameIn(stage: StubEl): StubEl | null {
+  return stage.children.find((child) => child.className === 'mask-dialog-noframe') ?? null
 }
 
 describe('MSK-011：openMaskDialog 播放控制', () => {
@@ -299,6 +321,58 @@ describe('MSK-011：openMaskDialog 播放控制', () => {
     promise.close('cancel')
     await expect(promise).resolves.toBe('cancelled')
 
+  })
+})
+
+describe('openMaskDialog 无画面轨', () => {
+  it('readyState >= 1 且 videoWidth=0 → 叠加说明并进入只读', async () => {
+    const media = videoStub({ readyState: 2, videoWidth: 0 })
+    const { promise, stage, editor } = await run({ video: media })
+    const noFrame = noFrameIn(stage)
+    expect(noFrame).not.toBeNull()
+    expect(noFrame?.attrs.get('role')).toBe('status')
+    expect(noFrame?.textContent).toBe(
+      '这个文件没有画面——浏览器解不出它的视频编码，只能按音频播放，无法设置遮挡区。',
+    )
+    expect(editor.setWritable).toHaveBeenCalledWith(false)
+    promise.close('cancel')
+    await expect(promise).resolves.toBe('cancelled')
+  })
+
+  it('video.error 非空 → 显示素材无法播放', async () => {
+    const media = videoStub({
+      readyState: 2,
+      videoWidth: 0,
+      error: {} as unknown as MediaError,
+    })
+    const { promise, stage } = await run({ video: media })
+    expect(noFrameIn(stage)?.textContent).toBe('素材无法播放，不能设置遮挡区。')
+    promise.close('cancel')
+    await expect(promise).resolves.toBe('cancelled')
+  })
+
+  it('videoWidth > 0 → 不叠加说明，也不进入只读', async () => {
+    const { promise, stage, editor } = await run()
+    expect(noFrameIn(stage)).toBeNull()
+    expect(editor.setWritable).not.toHaveBeenCalled()
+    promise.close('cancel')
+    await expect(promise).resolves.toBe('cancelled')
+  })
+
+  it('readyState < 1 → 先正常挂载，元数据到后仍无画面再进入只读', async () => {
+    const media = videoStub({ readyState: 0, videoWidth: 0 })
+    const { promise, raw, stage, editor } = await run({ video: media })
+    expect(noFrameIn(stage)).toBeNull()
+    const listeners = raw.addEventListener.mock.calls
+      .filter((call) => call[0] === 'loadedmetadata')
+      .map((call) => call[1] as () => void)
+    listeners.forEach((listener) => listener())
+    expect(noFrameIn(stage)?.textContent).toBe(
+      '这个文件没有画面——浏览器解不出它的视频编码，只能按音频播放，无法设置遮挡区。',
+    )
+    expect(editor.setWritable).toHaveBeenCalledWith(false)
+    promise.close('cancel')
+    await expect(promise).resolves.toBe('cancelled')
   })
 })
 
