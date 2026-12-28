@@ -10,6 +10,7 @@ import { cancelPendingNavigation, proceedPendingNavigation, setLeaveGuard, type 
 import { backHtml, setBarActHandler, setBarContent, setBarLead } from './app-bar'
 import {
   RepoError,
+  deleteSegment,
   getCourse,
   getSettings,
   mergeSegments,
@@ -19,6 +20,7 @@ import {
 } from '../storage/repo'
 import type { SettingsRecord } from '../storage/repo'
 import { Audition } from './sentences-edit.audition'
+import { showUndoToast } from '../components/undo-toast'
 import { confirmAndGo, exportAndDownload } from './sentences-edit.io'
 import {
   auditionRangeOf,
@@ -59,6 +61,7 @@ function freshState(): EditState {
     editError: null,
     saving: false,
     leave: null,
+    confirmDelete: null,
     splitId: null,
     splitWordIndex: 1,
     splitMs: null,
@@ -184,6 +187,7 @@ function render(): void {
   edit.innerHTML = screenHtml(state)
   restoreRenderSnapshot(before)
   if (state.leave) host.querySelector<HTMLElement>('[data-act="leave-save"]')?.focus({ preventScroll: true })
+  else if (state.confirmDelete) host.querySelector<HTMLElement>('[data-act="delete-cancel"]')?.focus({ preventScroll: true })
 }
 
 function setBar(): void {
@@ -668,9 +672,11 @@ async function doConfirm(): Promise<void> {
 function guardDirty(run: () => void): void {
   if (state.saving) return
   if (!isDirty()) {
+    state.confirmDelete = null
     run()
     return
   }
+  state.confirmDelete = null
   state.leave = { kind: 'action', run }
   render()
 }
@@ -711,10 +717,52 @@ function stayOnScreen(): void {
   if (state.saving) return
   const leave = state.leave
   state.leave = null
+  state.confirmDelete = null
   if (leave?.kind === 'route') {
     cancelPendingNavigation()
   }
   render()
+}
+
+// ---------- 删除句（IMP-017） ----------
+
+function askDelete(id: string): void {
+  const seg = byId(id)
+  if (!seg) return
+  state.confirmDelete = { id, index: seg.index }
+  state.error = null
+  state.notice = null
+  render()
+}
+
+function cancelDeleteConfirm(): void {
+  if (!state.confirmDelete) return
+  state.confirmDelete = null
+  render()
+}
+
+async function doDelete(target: { id: string; index: number } | null): Promise<void> {
+  if (!target) return
+  const deletedIndex = target.index
+  const wasSelected = state.selectedId === target.id || state.splitId === target.id
+  const next =
+    state.course?.segments.find((seg) => seg.index === deletedIndex + 1)?.id ??
+    state.course?.segments.find((seg) => seg.index === deletedIndex - 1)?.id ??
+    null
+  state.confirmDelete = null
+  try {
+    await deleteSegment(target.id)
+    state.playingId = null
+    if (state.splitId === target.id) {
+      state.splitId = null
+      state.splitMs = null
+    }
+    await reload()
+    if (wasSelected && next) await selectRow(next, true, false)
+    showUndoToast({ message: `已删除第 ${deletedIndex + 1} 句`, durationMs: 5000 })
+  } catch (err) {
+    showError(err)
+  }
 }
 
 function onClick(ev: MouseEvent): void {
@@ -753,6 +801,14 @@ function onClick(ev: MouseEvent): void {
       return render()
     case 'merge':
       return guardDirty(() => void doMerge(id))
+    case 'delete':
+      return guardDirty(() => askDelete(id))
+    case 'delete-confirm': {
+      const target = state.confirmDelete
+      return guardDirty(() => void doDelete(target))
+    }
+    case 'delete-cancel':
+      return cancelDeleteConfirm()
     case 'nav-prev':
       return guardDirty(() => void moveRelative(-1))
     case 'nav-next':
@@ -827,13 +883,15 @@ function onKeyDown(ev: KeyboardEvent): void {
     if (ev.key === 'Escape' && state.panelOpen) {
       ev.preventDefault()
       if (state.leave) stayOnScreen()
+      else if (state.confirmDelete) cancelDeleteConfirm()
       else discardDraft()
     }
     return
   }
-  if (ev.key === 'Escape' && state.panelOpen) {
+  if (ev.key === 'Escape' && (state.panelOpen || state.leave || state.confirmDelete)) {
     ev.preventDefault()
     if (state.leave) stayOnScreen()
+    else if (state.confirmDelete) cancelDeleteConfirm()
     else discardDraft()
     return
   }

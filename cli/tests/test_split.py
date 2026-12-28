@@ -11,7 +11,8 @@
 import unittest
 
 from dictbee_cli.split import (PAD_MS, PAD_START_MS, LOW_CONF_MAX_PROB, Word,
-                               _merge_parts, _split_on_pauses, build_sentences)
+                               _has_sentence_end, _merge_parts, _split_on_pauses,
+                               build_sentences)
 
 
 class Seq:
@@ -76,6 +77,53 @@ class GrammarStage(unittest.TestCase):
         w1 = s.add("Hello")
         w2 = Word(w1.end_ms - 100, w1.end_ms + 200, "there", 0.9)
         self.assertEqual(len(build_sentences([w1, w2])), 1)
+
+
+class PunctuationlessFallback(unittest.TestCase):
+    """v3.1：整条无标点词流用强停顿/上限直接成句；有任一句末标点回到两段式组标记。"""
+
+    def test_pause_parts_are_independent_sentences_without_group_fields(self):
+        s = Seq()
+        words = [s.add("one"), s.add("two"), s.add("three", gap=900),
+                 s.add("four"), s.add("five", gap=900), s.add("six")]
+        out = build_sentences(words, min_words=1)
+        self.assertEqual([x["text"] for x in out],
+                         ["one two", "three four", "five six"])
+        self.assertEqual([x["index"] for x in out], [0, 1, 2])
+        for sentence in out:
+            self.assertNotIn("groupId", sentence)
+            self.assertNotIn("partIndex", sentence)
+            self.assertNotIn("partCount", sentence)
+
+    def test_any_sentence_end_restores_grouping(self):
+        s = Seq()
+        words = [s.add("one"), s.add("two"), s.add("three", gap=900),
+                 s.add("four"), s.add("five", gap=900), s.add("six.")]
+        self.assertTrue(_has_sentence_end(words))
+        out = build_sentences(words, min_words=1)
+        self.assertEqual([x["text"] for x in out],
+                         ["one two", "three four", "five six."])
+        self.assertEqual(out[0]["groupId"], out[1]["groupId"])
+        self.assertEqual(out[1]["groupId"], out[2]["groupId"])
+        self.assertEqual([(x["partIndex"], x["partCount"]) for x in out],
+                         [(1, 3), (2, 3), (3, 3)])
+
+    def test_word_cap_without_punctuation_keeps_parts_ungrouped(self):
+        """>30 词无标点靠上限兜底切 2 段：各自成句、无组字段，切点与有标点版一致。"""
+        plain = Seq()
+        plain_words = plain.many(35)
+        punctuated = Seq()
+        punct_words = punctuated.many(34) + [punctuated.add("end.")]
+        out = build_sentences(plain_words, min_words=1)
+        punct_out = build_sentences(punct_words, min_words=1)
+        self.assertEqual(len(out), 2)
+        self.assertEqual([(x["startMs"], x["endMs"]) for x in out],
+                         [(x["startMs"], x["endMs"]) for x in punct_out])
+        for sentence in out:
+            self.assertNotIn("groupId", sentence)
+            self.assertNotIn("partIndex", sentence)
+            self.assertNotIn("partCount", sentence)
+        self.assertEqual(punct_out[0]["groupId"], punct_out[1]["groupId"])
 
 
 class CapBackstop(unittest.TestCase):
@@ -146,16 +194,16 @@ class TwoStage(unittest.TestCase):
         self.assertEqual({x["groupId"] for x in two}, {"g1"})
         self.assertEqual([x["partIndex"] for x in two], [1, 2])
 
-    def test_3_three_parts_same_group_no_punctuation(self):
-        """无标点词流 = 1 个语法句，句内两处强停顿拆 3 段 → 同组、1/2/3。"""
+    def test_3_three_parts_without_punctuation_are_independent(self):
+        """v3.1 无标点流兜底：句内两处强停顿拆 3 段直接成句，不设组标记。"""
         s = Seq()
         words = [s.add("keep"), s.add("calm", gap=1200), s.add("and", gap=1200),
                  s.add("read", gap=200), s.add("on")]
         out = build_sentences(words, min_words=1)
         self.assertEqual([x["text"] for x in out], ["keep", "calm", "and read on"])
-        self.assertEqual([x["groupId"] for x in out], ["g1", "g1", "g1"])
-        self.assertEqual([x["partIndex"] for x in out], [1, 2, 3])
-        self.assertEqual([x["partCount"] for x in out], [3, 3, 3])
+        self.assertTrue(all("groupId" not in x for x in out))
+        self.assertTrue(all("partIndex" not in x for x in out))
+        self.assertTrue(all("partCount" not in x for x in out))
 
     def test_4_group_ids_follow_grammar_sentence_index(self):
         """groupId 随语法句序号区分（未拆句占位计数）；单段语法句不设组字段。"""
@@ -399,11 +447,11 @@ class ParamGuards(unittest.TestCase):
 
 
 class CapOverflowGrouping(unittest.TestCase):
-    """上限兜底切出的子段同属一个语法句 → 同样打组标记（组粒度 = 语法句）。"""
+    """有句末标点时，上限兜底切出的子段同属一个语法句 → 同样打组标记。"""
 
     def test_overflow_split_same_grammar_sentence_is_grouped(self):
         s = Seq()
-        words = [s.add("way," if i == 19 else f"w{i}") for i in range(35)]
+        words = [s.add("way," if i == 19 else f"w{i}") for i in range(34)] + [s.add("end.")]
         out = build_sentences(words, min_words=1)
         self.assertEqual(len(out), 2)
         self.assertEqual(out[0]["groupId"], out[1]["groupId"])

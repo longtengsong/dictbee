@@ -64,6 +64,21 @@
   font-family: var(--font-display);
   white-space: nowrap;
 }
+.dirty-bar.delete-bar {
+  border-color: color-mix(in srgb, var(--bad) 35%, transparent);
+  background: var(--bad-soft);
+  color: var(--ink);
+}
+.delete-danger {
+  border-color: color-mix(in srgb, var(--bad) 45%, transparent);
+  background: transparent;
+  color: var(--bad);
+}
+.delete-danger:hover {
+  background: var(--bad);
+  border-color: var(--bad);
+  color: var(--paper);
+}
 .dirty-actions {
   display: flex;
   align-items: center;

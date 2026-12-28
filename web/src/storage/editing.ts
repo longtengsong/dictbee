@@ -184,6 +184,29 @@ export async function mergeSegments(idA: string, idB: string): Promise<SegmentRo
 }
 
 /**
+ * 删除句（IMP-017）：按 id 删除一行并级联删除该句的全部听写记录；课程至少保留一句。
+ * 这是结构删行（同并句被并行、重导缺行的例外口径），不违反「听写记录只增不删」——
+ * 该口径约束的是句仍存在时的历史；句行被显式删除后，行级听写记录随句清理。
+ * 删除后按原顺序把剩余句 index 重排为连续 0..n-1，并同步组标记与课程句数。
+ */
+export async function deleteSegment(id: string): Promise<void> {
+  return withTransaction([STORE.segments, STORE.sets, STORE.attempts], 'readwrite', async (tx) => {
+    const target = await getRow<SegmentRow>(tx, STORE.segments, id)
+    if (!target) throw new RepoError([`找不到句子 ${id}（deleteSegment）`])
+    const existing = await getSegmentsOfSetInTx(tx, target.setId)
+    if (existing.length <= 1) throw new RepoError(['至少保留一句，不能删除'])
+    const ordered: SegmentRow[] = existing.filter((row) => row.id !== id)
+    ordered.forEach((row, i) => {
+      row.index = i
+    })
+    recountPartMarks(ordered)
+    for (const row of ordered) await putRow(tx, STORE.segments, row)
+    await deleteSegmentInTx(tx, id) // 听写记录随句级联删除（结构删行的既有口径）
+    await bumpSetStats(tx, target.setId, ordered.length)
+  })
+}
+
+/**
  * 重导句单（重跑解析 / 手动重导，§3.2 不变量）：按 index 匹配新句单与现有 segments——
  * 凡 textSource=user 或 boundaryAdjusted=true 的句，保留其文本与 startMs/endMs
  * （听写记录原样保留）；未修正句按新 JSON 更新但保留听写记录；多出的句追加、缺的句删除

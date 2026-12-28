@@ -9,6 +9,7 @@ import {
   confirmSet,
   RepoError,
   clearCursor,
+  deleteSegment,
   deleteMedia,
   exportReviewJson,
   exportSetJson,
@@ -212,6 +213,61 @@ describe('DIC-023：句子编辑不动听写记录', () => {
     expect(await attemptsOf(merged.id)).toHaveLength(1)
     expect((await rows<AttemptRow>(STORE.attempts)).some((row) => row.segmentId === b.id)).toBe(false)
     await expect(mergeSegments(a.id, b.id)).rejects.toBeInstanceOf(RepoError)
+  })
+
+  it('deleteSegment：中间句删除后 index 重排、记录级联、句数与组标记同步', async () => {
+    const mediaId = await saveMediaDraft(new File([new Uint8Array([1])], 'group.mp4', { type: 'video/mp4' }), {
+      durationMs: MEDIA_MS,
+    })
+    await importCourse(mediaId, makeJson([
+      {
+        index: 0,
+        startMs: 1_000,
+        endMs: 4_000,
+        text: 'First part of one long sentence.',
+        source: 'asr',
+        groupId: 'g1',
+        partIndex: 1,
+        partCount: 2,
+      },
+      {
+        index: 1,
+        startMs: 5_000,
+        endMs: 9_000,
+        text: 'Second part of one long sentence.',
+        source: 'asr',
+        groupId: 'g1',
+        partIndex: 2,
+        partCount: 2,
+      },
+      { index: 2, startMs: 10_000, endMs: 14_000, text: 'Third and final.', source: 'asr' },
+    ]))
+    const first = await segByIndex(mediaId, 0)
+    const third = await segByIndex(mediaId, 2)
+    await saveAttempt({ segmentId: first.id, outcome: 'failed', wordAttempts: [], extraCount: 0, elapsedMs: 1 })
+    await saveAttempt({ segmentId: third.id, outcome: 'first-pass', wordAttempts: [], extraCount: 0, elapsedMs: 1 })
+
+    await deleteSegment(first.id)
+
+    const course = await getCourse(mediaId)
+    expect(course?.set?.sentenceCount).toBe(2)
+    expect(course?.segments.map((row) => [row.index, row.text])).toEqual([
+      [0, 'Second part of one long sentence.'],
+      [1, 'Third and final.'],
+    ])
+    expect(course?.segments.map((row) => row.groupId)).toEqual([undefined, undefined])
+    expect((await rows<AttemptRow>(STORE.attempts)).some((row) => row.segmentId === first.id)).toBe(false)
+    expect(await attemptsOf(third.id)).toHaveLength(1)
+  })
+
+  it('deleteSegment：只剩一句和删除不存在 id 都拒绝', async () => {
+    const mediaId = await saveMediaDraft(new File([new Uint8Array([1])], 'only.mp4', { type: 'video/mp4' }), {
+      durationMs: MEDIA_MS,
+    })
+    await importCourse(mediaId, makeJson([sentences[0]]))
+    const only = await segByIndex(mediaId, 0)
+    await expect(deleteSegment(only.id)).rejects.toThrow('至少保留一句，不能删除')
+    await expect(deleteSegment('ghost')).rejects.toBeInstanceOf(RepoError)
   })
 
   it('reimportSet：文本变化保留听写记录，人工句保留文本边界', async () => {

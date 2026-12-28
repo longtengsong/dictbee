@@ -7,7 +7,8 @@ v2「语音停顿优先」的问题：强停顿可以把句子切在语法中间
 
   第一阶段（语法断句）：句末标点（. ? !，容忍尾引号/括号）断出语法句——句边界
           只由标点决定，弱停顿/强停顿均不产生句边界；整个词流没有任何句末标点时，
-          整个词流是一个语法句。
+          v3.1 改为无标点流兜底：强停顿分出的各段直接成句、不打组标记——此时没有
+          「同一语法句」的语法依据，组标记只会错误暗示各段同属一句。
   第二阶段（句内语音分段）：语法句内部出现长停顿（词间隙 ≥ pause_split_ms，
           默认 900ms）→ 在该处拆成多个「段」（sub-part），各段打同组标记
           groupId（语法句序号 1 起，格式 g<n>）/partIndex（1 起）/partCount；
@@ -123,6 +124,11 @@ def _grammar_chunks(words: list[Word]) -> list[list[Word]]:
     if cur:
         chunks.append(cur)
     return chunks
+
+
+def _has_sentence_end(words: list[Word]) -> bool:
+    """词流里是否至少有一个句末标点（判定逻辑与 _grammar_chunks 保持同一套）。"""
+    return any(_ends_sentence(w.text) for w in words)
 
 
 def _split_on_pauses(chunk: list[Word], pause_split_ms: int) -> list[list[Word]]:
@@ -288,6 +294,7 @@ def build_sentences(
     if pad_start_ms < 0:
         raise ValueError(f"pad_start_ms 必须 ≥ 0（收到 {pad_start_ms}）")
     max_sec_ms = int(max_sec * 1000)
+    grammarless = not _has_sentence_end(words)
     # 先逐语法句走完 拆段→兜底→并段 流水线、全部段就位，再统一出句：防线要把
     # 幻觉词并进「前一段」，而前一段可能在上一语法句（错位幻觉词），必须等全部
     # 段算完才能吸收；出句循环随后按防线后的段结构统一编号（无段可出的语法句
@@ -326,7 +333,9 @@ def build_sentences(
             if probs:
                 sentence["confidence"] = round(sum(probs) / len(probs), 4)
             sentence["source"] = "asr"
-            if count > 1:  # 整段未拆的语法句（单段）不设组字段（v3 可选附加字段）
+            if count > 1 and not grammarless:
+                # 整段未拆的语法句（单段）不设组字段（v3 可选附加字段）；无标点流
+                # 的强停顿段即使拆成多条，也没有「同属一个语法句」依据，同样不设。
                 sentence["groupId"] = group_id
                 sentence["partIndex"] = k + 1
                 sentence["partCount"] = count

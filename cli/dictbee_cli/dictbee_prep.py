@@ -2,7 +2,8 @@
 
 faster-whisper（PyAV 解码音轨，不依赖系统 ffmpeg）词级转写 → 两段式断句
 （标点定句、句内停顿分段，见 split.py）→ 句单 JSON v2。
-转写参数：vad_filter=True + vad_parameters（保起音尾音调参，见 VAD_PARAMETERS）、
+转写参数：默认 auto 先做 VAD 可信度自检；可信走 vad_filter=True + vad_parameters
+（保起音尾音调参，见 VAD_PARAMETERS），不可信走全音频回退；
 word_timestamps=True、beam_size=5、temperature=0；initial_prompt/hotwords 可选
 （缺省 None 不传，行为与未加参数前一致）。
 退出码：0 成功；2 参数/文件错误；3 解码失败；4 模型下载失败。
@@ -16,8 +17,11 @@ import json
 import statistics
 import sys
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
+
+import numpy as np
 
 from .contract import COMPUTE_TYPE, build_payload, validate_payload
 from .split import Word
@@ -37,6 +41,37 @@ EXIT_OK, EXIT_FILE, EXIT_DECODE, EXIT_MODEL = 0, 2, 3, 4
 #   2.0–2.5s 的句中长停顿不再触发 VAD 硬切，尾音不再被块边界削掉；句粒度的停顿分段
 #   由 split 的 pause_split_ms（900ms，作用于词间隙）负责，不受此键影响。
 VAD_PARAMETERS = {"speech_pad_ms": 600, "min_silence_duration_ms": 2500}
+
+# VAD 可信度自检：VAD 把音乐/歌声当成非语音时，它的 gap 并不是真静音。实测三个样本
+# （~/Desktop：1.mp4 287s 朗读、4-上-U5-startup.mp4 214s 朗读、2.mp4 97s 歌曲+配乐教材）
+# 按 50ms 帧比较 gap 帧 RMS 与语音区 RMS：
+# - 1.mp4 gap 有声帧 11%、4-上 18%（真静音，VAD 可信）；
+# - 2.mp4 gap 有声帧 81%（音乐+唱，VAD 丢掉 67% 内容，不可信）。
+# 阈值取「语音 RMS −20dB」，在朗读/音乐样本间留出清晰分界；5s 以下 gap 不够构成
+# 大范围丢失，直接判可信；占比 0.5 是实测分界的中点（0.18 vs 0.81）。
+VOICED_DB_BELOW_SPEECH = 20.0
+VAD_FALLBACK_MIN_GAP_S = 5.0
+VAD_FALLBACK_VOICED_RATIO = 0.5
+VAD_ASSESS_FRAME_S = 0.05
+VAD_SAMPLE_RATE = 16000
+# 中性 initial_prompt：只引导标点/大小写风格，不含教材内容名词。实测含名词 prompt 会
+# 在 2.mp4 的配乐间隙把 "Here's the library" 带偏成 "Here is the map"。
+DEFAULT_INITIAL_PROMPT = "English lesson. Listen and read. Look and say. Then ask and answer."
+
+
+@dataclass(frozen=True)
+class VadVerdict:
+    """VAD 可信度自检结果（speech/gap 秒、gap 有声帧占比、是否可用 VAD）。
+
+    no_speech=True 表示 VAD 没给出任何可用语音参照（无块或块全为数字静音），
+    此时有声帧改用全音频自身的 P90 RMS 作参照计算。
+    """
+
+    speech_s: float
+    gap_s: float
+    voiced_ratio: float
+    reliable: bool
+    no_speech: bool = False
 
 
 def eprint(msg: str) -> None:
@@ -72,6 +107,9 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     p.add_argument("--model", choices=["tiny", "base", "small", "medium"], default="small",
                    help="Whisper 模型档位（默认 small，int8 量化）")
     p.add_argument("--language", default="en", help="转写语言（默认 en，教材朗读场景固定英文）")
+    p.add_argument("--vad", choices=["auto", "on", "off"], default="auto",
+                   help="VAD 路径：auto 先自检 VAD 可信度，不可信（gap 有声帧 ≥50%）"
+                        "自动改全音频；on 强制 VAD；off 强制全音频")
     p.add_argument("--device", choices=["auto", "cpu"], default="auto",
                    help="推理设备（默认 auto；M 系 Mac 用 cpu + int8 已够快）")
     p.add_argument("--pause-split-ms", type=int_at_least(1, "句内分段阈值毫秒 --pause-split-ms"),
@@ -192,24 +230,65 @@ class TranscribeCancelled(Exception):
 
 def transcribe_words(model, args: argparse.Namespace, media: Path,
                      progress: Optional[callable] = None,
-                     cancelled: Optional[callable] = None) -> tuple[list[Word], int]:
-    """迭代解码音轨 → 词级 Word 列表 + 媒体音频时长 ms（迭代时才真正解码）。
+                     cancelled: Optional[callable] = None,
+                     log: Optional[callable] = None) -> tuple[list[Word], int]:
+    """解码一次音轨 → VAD 自检选路 → 词级 Word 列表 + 媒体音频时长 ms。
 
     progress(seg_end_s, total_s)：每个 segment 上报一次（serve 进度用）；
     cancelled()：每 segment 前轮询，返回 True 则抛 TranscribeCancelled（段粒度协作取消）。
     """
-    segments, info = model.transcribe(
-        str(media),
-        language=args.language,
-        beam_size=5,
-        temperature=0.0,
-        vad_filter=True,
-        vad_parameters=dict(VAD_PARAMETERS),  # 保起音尾音调参，理由见 VAD_PARAMETERS 注释
-        word_timestamps=True,
-        # getattr 兜底：旧调用方/测试手工构造的 Namespace 无这两个字段时缺省 None（与历史行为一致）
-        initial_prompt=getattr(args, "initial_prompt", None),
-        hotwords=getattr(args, "hotwords", None),
-    )
+    # 延迟导入保持模块可单测；decode 一次后，VAD 与两条 transcribe 路径复用同一 ndarray。
+    from faster_whisper.audio import decode_audio
+    from faster_whisper.vad import VadOptions, get_speech_timestamps
+
+    audio = decode_audio(str(media), sampling_rate=VAD_SAMPLE_RATE)
+    speech_chunks = get_speech_timestamps(audio, VadOptions(**VAD_PARAMETERS),
+                                          sampling_rate=VAD_SAMPLE_RATE)
+    verdict = assess_vad(audio, speech_chunks)
+    logger = log if log is not None else eprint
+    vad_mode = getattr(args, "vad", "auto")
+    use_fallback = vad_mode == "off" or (vad_mode == "auto" and not verdict.reliable)
+    total_audio_s = audio.shape[0] / VAD_SAMPLE_RATE
+    if verdict.no_speech:
+        detail = (f"未检出任何语音块，按全音频能量判定：有声帧 {verdict.voiced_ratio:.0%}")
+    else:
+        detail = (f"语音 {verdict.speech_s:.0f}s/{total_audio_s:.0f}s，"
+                  f"间隙有声帧 {verdict.voiced_ratio:.0%}")
+    if vad_mode in ("on", "off"):
+        logger(f"--vad {vad_mode} 强制（{detail}）")
+    elif use_fallback:
+        logger(f"VAD 不可信：{detail} ≥ "
+               f"{VAD_FALLBACK_VOICED_RATIO:.0%}（音乐/歌声被当作非语音）→ 改为全音频转写")
+    else:
+        logger(f"VAD 可信：{detail}")
+
+    if use_fallback:
+        segments, info = model.transcribe(
+            audio,
+            language=args.language,
+            beam_size=5,
+            temperature=0.0,
+            vad_filter=False,
+            condition_on_previous_text=False,
+            word_timestamps=True,
+            # 用户显式给了 --initial-prompt（含空串）时原样优先；缺省用中性风格 prompt
+            initial_prompt=(args.initial_prompt if getattr(args, "initial_prompt", None) is not None
+                            else DEFAULT_INITIAL_PROMPT),
+            hotwords=getattr(args, "hotwords", None),
+        )
+    else:
+        segments, info = model.transcribe(
+            audio,
+            language=args.language,
+            beam_size=5,
+            temperature=0.0,
+            vad_filter=True,
+            vad_parameters=dict(VAD_PARAMETERS),  # 保起音尾音调参，理由见 VAD_PARAMETERS 注释
+            word_timestamps=True,
+            # getattr 兜底：旧调用方/测试手工构造的 Namespace 无这两个字段时缺省 None（与历史行为一致）
+            initial_prompt=getattr(args, "initial_prompt", None),
+            hotwords=getattr(args, "hotwords", None),
+        )
     total_s = float(getattr(info, "duration", 0.0) or 0.0)
     words: list[Word] = []
     last = time.monotonic()
@@ -229,6 +308,70 @@ def transcribe_words(model, args: argparse.Namespace, media: Path,
                 last = now
                 eprint(f"      … 已解码至 {seg.end:7.1f}s，累计 {len(words)} 词")
     return words, int(round(total_s * 1000))
+
+
+def assess_vad(audio: np.ndarray, speech_chunks) -> VadVerdict:
+    """用 VAD gap 的能量判断 Silero VAD 是否把音乐/歌声误判为非语音。
+
+    speech_chunks 是 faster-whisper get_speech_timestamps 的输出
+    （start/end 为 16kHz 样本下标）。按 50ms 帧算 gap 帧 RMS；数字静音 RMS=0 先按
+    −inf 记 dB，避免对数警告，也不会被算作有声帧。
+    """
+    audio = np.asarray(audio, dtype=np.float64).reshape(-1)
+    frame_len = int(round(VAD_SAMPLE_RATE * VAD_ASSESS_FRAME_S))
+    frame_count = max(1, (len(audio) + frame_len - 1) // frame_len)
+    padded = np.zeros(frame_count * frame_len, dtype=np.float64)
+    padded[:len(audio)] = audio
+    frames = padded.reshape(frame_count, frame_len)
+    rms = np.sqrt(np.mean(np.square(frames), axis=1))
+    rms_db = np.full(frame_count, -np.inf, dtype=np.float64)
+    audible = rms > 0.0
+    rms_db[audible] = 20.0 * np.log10(rms[audible])
+
+    frame_centers = (np.arange(frame_count, dtype=np.float64) + 0.5) * frame_len
+    speech_frame = np.zeros(frame_count, dtype=bool)
+    speech_parts: list[np.ndarray] = []
+    for chunk in speech_chunks:
+        start = max(0, int(chunk["start"]))
+        end = min(len(audio), int(chunk["end"]))
+        if end <= start:
+            continue
+        speech_parts.append(audio[start:end])
+        speech_frame |= (frame_centers >= start) & (frame_centers < end)
+    # 按 union 掩码计数，避免重叠块把语音时长重复相加。
+    speech_s = int(np.count_nonzero(speech_frame)) * frame_len / VAD_SAMPLE_RATE
+    speech_rms = 0.0
+    if speech_parts:
+        speech_wave = np.concatenate(speech_parts)
+        if speech_wave.size:
+            speech_rms = float(np.sqrt(np.mean(np.square(speech_wave))))
+    no_speech = not speech_parts or speech_rms <= 0.0
+
+    gap_frame = ~speech_frame
+    gap_frames = int(np.count_nonzero(gap_frame))
+    voiced_ratio = 0.0
+    if gap_frames:
+        if no_speech:
+            # 没有可用语音 RMS 时不能「无参照=可信」：改用全音频 P90 RMS。全数字静音
+            # 没有 audible 帧，ratio 保持 0（真静音可信）；满幅音乐/唱则 ratio≈1。
+            audible_frames = rms_db[audible]
+            if audible_frames.size:
+                ref_db = float(np.percentile(audible_frames, 90))
+                voiced = rms_db >= ref_db - VOICED_DB_BELOW_SPEECH
+                voiced_ratio = float(np.count_nonzero(voiced) / frame_count)
+        else:
+            threshold_db = 20.0 * np.log10(speech_rms) - VOICED_DB_BELOW_SPEECH
+            voiced = gap_frame & (rms_db >= threshold_db)
+            voiced_ratio = float(np.count_nonzero(voiced) / gap_frames)
+
+    audio_s = len(audio) / VAD_SAMPLE_RATE
+    gap_s = max(0.0, audio_s - speech_s)
+    if no_speech:
+        reliable = voiced_ratio < VAD_FALLBACK_VOICED_RATIO
+    else:
+        reliable = gap_s < VAD_FALLBACK_MIN_GAP_S or voiced_ratio < VAD_FALLBACK_VOICED_RATIO
+    return VadVerdict(round(speech_s, 3), round(gap_s, 3), round(voiced_ratio, 4),
+                      reliable, no_speech)
 
 
 def build_payload_with_pause(args: argparse.Namespace, media_file: str, size: int, digest: str,
@@ -271,7 +414,8 @@ def main(argv: Optional[list[str]] = None) -> int:
                "提示：国内可 export HF_ENDPOINT=https://hf-mirror.com 加速；"
                "或先跑 cli/download-model.sh 装本地模型，或用 --model-dir 指向已预置的模型目录。")
         return EXIT_MODEL
-    eprint(f"[2/3] 转写中（language={args.language}, vad=on, word_timestamps=on, temperature=0）…")
+    eprint(f"[2/3] 转写中（language={args.language}, vad={getattr(args, 'vad', 'auto')}, "
+           "word_timestamps=on, temperature=0）…")
     try:
         words, duration_ms = transcribe_words(model, args, media)
     except Exception as e:

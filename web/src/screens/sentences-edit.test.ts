@@ -14,6 +14,7 @@ const { auditionInstances, repoMocks, ioMocks, routerMocks, zoneMocks, barMocks,
       },
       getCourse: vi.fn(),
       getSettings: vi.fn(),
+      deleteSegment: vi.fn(),
       mergeSegments: vi.fn(),
       setSetting: vi.fn(),
       splitSegment: vi.fn(),
@@ -53,6 +54,7 @@ vi.mock('../storage/repo', async () => {
   return {
     RepoError,
     confirmSet: vi.fn(),
+    deleteSegment: repoMocks.deleteSegment,
     getCourse: repoMocks.getCourse,
     getSettings: repoMocks.getSettings,
     mergeSegments: repoMocks.mergeSegments,
@@ -547,6 +549,130 @@ describe('句单核对 controller · 拆分 / 并句 / 生命周期', () => {
     expect(repoMocks.mergeSegments).toHaveBeenCalledWith('set-1:0', 'set-1:1')
     expect(htmlOf(root)).not.toContain('panel-undo')
     expect(htmlOf(root)).not.toContain('undo-toast')
+  })
+
+  it('删除动作先站内确认，未确认不落库', async () => {
+    const { root } = await mount()
+    root.fireClick({ act: 'delete', segId: 'set-1:1' })
+    expect(htmlOf(root)).toContain('class="dirty-bar delete-bar" role="alert"')
+    expect(htmlOf(root)).toContain('删除第 2 句？该句的听写记录会一并删除。')
+    expect(htmlOf(root)).toContain('data-act="delete-confirm"')
+    expect(htmlOf(root)).toContain('data-act="delete-cancel"')
+    expect(repoMocks.deleteSegment).not.toHaveBeenCalled()
+  })
+
+  it('删除确认渲染后焦点落到取消，覆盖旧删除按钮的渲染快照焦点', async () => {
+    const { root } = await mount()
+    const HTMLElementStub = globalThis.HTMLElement as unknown as new () => any
+    const activeDelete = new HTMLElementStub()
+    activeDelete.dataset = { act: 'delete', segId: 'set-1:1' }
+    const restoredDelete = { focus: vi.fn(() => { (document as unknown as { activeElement: unknown }).activeElement = restoredDelete }) }
+    const cancel = { focus: vi.fn(() => { (document as unknown as { activeElement: unknown }).activeElement = cancel }) }
+    const originalQuery = root.querySelector.bind(root)
+    ;(root as unknown as { querySelector: (selector: string) => unknown }).querySelector = (selector: string) =>
+      selector === '[data-act="delete-cancel"]' ? cancel : originalQuery(selector)
+    ;(root as unknown as { querySelectorAll: (selector: string) => unknown[] }).querySelectorAll = (selector: string) =>
+      selector === '[data-act="delete"]' ? [restoredDelete] : []
+    ;(document as unknown as { activeElement: unknown }).activeElement = activeDelete
+
+    root.fireClick({ act: 'delete', segId: 'set-1:1' })
+
+    expect(restoredDelete.focus).toHaveBeenCalledWith({ preventScroll: true })
+    expect(cancel.focus).toHaveBeenCalledWith({ preventScroll: true })
+    expect((document as unknown as { activeElement: unknown }).activeElement).toBe(cancel)
+    expect(htmlOf(root)).toContain('class="dirty-bar delete-bar" role="alert"')
+    expect(repoMocks.deleteSegment).not.toHaveBeenCalled()
+  })
+
+  it('删除确认可取消 / Esc 关闭，未落库且编辑面板状态不变', async () => {
+    const { root } = await mount()
+    root.fireClick({ act: 'delete', segId: 'set-1:1' })
+    root.fireClick({ act: 'delete-cancel' })
+    expect(htmlOf(root)).not.toContain('class="dirty-bar delete-bar"')
+    expect(htmlOf(root)).toContain('data-seg-id="set-1:0" data-current="true"')
+    expect(htmlOf(root)).toContain('data-ref="text-in"')
+    expect(repoMocks.deleteSegment).not.toHaveBeenCalled()
+
+    root.fireClick({ act: 'delete', segId: 'set-1:1' })
+    root.onkeydown?.({ key: 'Escape', preventDefault: vi.fn() })
+    expect(htmlOf(root)).not.toContain('class="dirty-bar delete-bar"')
+    expect(htmlOf(root)).toContain('data-seg-id="set-1:0" data-current="true"')
+    expect(repoMocks.deleteSegment).not.toHaveBeenCalled()
+  })
+
+  it('删除确认后行消失，选中移到同序号后一行', async () => {
+    const { root, course } = await mount()
+    ;(repoMocks.deleteSegment as Mock).mockImplementation(async () => {
+      course.segments = course.segments.filter((row) => row.id !== 'set-1:0')
+      course.segments.forEach((row, index) => {
+        row.index = index
+      })
+      if (course.set) course.set.sentenceCount = 2
+    })
+    root.fireClick({ act: 'delete', segId: 'set-1:0' })
+    root.fireClick({ act: 'delete-confirm' })
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(repoMocks.deleteSegment).toHaveBeenCalledWith('set-1:0')
+    expect(course.segments.some((row) => row.id === 'set-1:0')).toBe(false)
+    expect(htmlOf(root)).toContain('data-seg-id="set-1:1" data-current="true"')
+    expect(htmlOf(root)).not.toContain('data-ref="text-in"')
+    expect(htmlOf(root)).not.toContain('class="dirty-bar delete-bar"')
+  })
+
+  it('dirty 时点删除先走未保存确认条，不进入删除确认', async () => {
+    const { root } = await mount()
+    root.oninput?.({ target: textTarget('Unsaved before delete.') })
+    root.fireClick({ act: 'delete', segId: 'set-1:0' })
+    expect(htmlOf(root)).toContain('class="dirty-bar" role="alert"')
+    expect(htmlOf(root)).toContain('data-act="leave-save"')
+    expect(htmlOf(root)).not.toContain('class="dirty-bar delete-bar"')
+    expect(repoMocks.deleteSegment).not.toHaveBeenCalled()
+  })
+
+  it('确认条期间再 dirty 时删除确认先走保存条，保存后继续删除', async () => {
+    const { root, course } = await mount()
+    ;(repoMocks.updateSegment as Mock).mockImplementation(async (id: string, patch: any) => {
+      Object.assign(course.segments[0], savedRow(id, patch))
+      return savedRow(id, patch)
+    })
+    ;(repoMocks.deleteSegment as Mock).mockImplementation(async () => {
+      course.segments = course.segments.filter((row) => row.id !== 'set-1:0')
+      course.segments.forEach((row, index) => {
+        row.index = index
+      })
+      if (course.set) course.set.sentenceCount = 2
+    })
+    root.fireClick({ act: 'delete', segId: 'set-1:0' })
+    root.oninput?.({ target: timeTarget('start', '0:01.7') })
+    root.fireClick({ act: 'delete-confirm' })
+    expect(htmlOf(root)).toContain('data-act="leave-save"')
+    expect(htmlOf(root)).not.toContain('class="dirty-bar delete-bar"')
+    expect(repoMocks.updateSegment).not.toHaveBeenCalled()
+    expect(repoMocks.deleteSegment).not.toHaveBeenCalled()
+
+    root.fireClick({ act: 'leave-save' })
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(repoMocks.updateSegment).toHaveBeenCalledWith('set-1:0', {
+      startMs: 1700,
+      endMs: 4000,
+    })
+    expect(repoMocks.deleteSegment).toHaveBeenCalledWith('set-1:0')
+    expect(course.segments.some((row) => row.id === 'set-1:0')).toBe(false)
+    expect(htmlOf(root)).toContain('data-seg-id="set-1:1" data-current="true"')
+    expect(htmlOf(root)).not.toContain('data-ref="text-in"')
+    expect(htmlOf(root)).not.toContain('class="dirty-bar delete-bar"')
+  })
+
+  it('课程只剩一句时删除按钮禁用', async () => {
+    const { root } = await mount(undefined, false, [seg(0, 'Only sentence.')])
+    expect(htmlOf(root)).toContain('data-seg-id="set-1:0"')
+    expect(htmlOf(root)).toContain('title="至少保留一句"')
+    expect(htmlOf(root)).not.toContain('data-act="delete"')
+    expect(repoMocks.deleteSegment).not.toHaveBeenCalled()
   })
 
   it('无画面停靠区交给 data-media / CSS 塌缩，不再 toggle .audio', async () => {

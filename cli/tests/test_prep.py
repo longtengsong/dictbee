@@ -6,13 +6,41 @@
 
 import contextlib
 import io
+import unittest.mock as mock
 import unittest
+import numpy as np
 from argparse import Namespace
 from pathlib import Path
 
 from dictbee_cli.contract import validate_payload
-from dictbee_cli.dictbee_prep import VAD_PARAMETERS, build_payload_with_pause, parse_args, transcribe_words
+from dictbee_cli.dictbee_prep import (
+    DEFAULT_INITIAL_PROMPT,
+    VAD_FALLBACK_MIN_GAP_S,
+    VAD_FALLBACK_VOICED_RATIO,
+    VAD_PARAMETERS,
+    VadVerdict,
+    assess_vad,
+    build_payload_with_pause,
+    parse_args,
+    transcribe_words,
+)
 from dictbee_cli.split import Word
+
+
+def run_fake_transcribe(fake, args, verdict=None, log=None):
+    """零解码跑 transcribe_words：假音频 + 假 VAD 块；verdict 可替换选路结果。"""
+    audio = np.zeros(16000, dtype=np.float64)
+    chunks = [{"start": 0, "end": 16000}]
+    patches = [
+        mock.patch("faster_whisper.audio.decode_audio", return_value=audio),
+        mock.patch("faster_whisper.vad.get_speech_timestamps", return_value=chunks),
+    ]
+    if verdict is not None:
+        patches.append(mock.patch("dictbee_cli.dictbee_prep.assess_vad", return_value=verdict))
+    with contextlib.ExitStack() as stack:
+        for patch in patches:
+            stack.enter_context(patch)
+        return transcribe_words(fake, args, Path("a.mp4"), log=log)
 
 
 class ArgFloorTest(unittest.TestCase):
@@ -71,6 +99,78 @@ class ArgFloorTest(unittest.TestCase):
         self.assertEqual(a.hotwords, "DictBee CTranslate2")
 
 
+class VadArgTest(unittest.TestCase):
+    def test_vad_choices_and_default(self):
+        self.assertEqual(parse_args(["a.mp4"]).vad, "auto")
+        self.assertEqual(parse_args(["a.mp4", "--vad", "on"]).vad, "on")
+        self.assertEqual(parse_args(["a.mp4", "--vad", "off"]).vad, "off")
+        self.assertEqual(parse_args(["a.mp4", "--vad", "auto"]).vad, "auto")
+
+    def test_vad_invalid_rejected_at_argparse(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as cm:
+                parse_args(["a.mp4", "--vad", "maybe"])
+        self.assertEqual(cm.exception.code, 2)
+
+
+class AssessVadTest(unittest.TestCase):
+    sample_rate = 16000
+
+    @staticmethod
+    def sine(seconds: float, amplitude: float = 0.2) -> np.ndarray:
+        t = np.arange(int(seconds * 16000), dtype=np.float64) / 16000
+        return amplitude * np.sin(2 * np.pi * 220 * t)
+
+    def test_silent_gap_is_reliable_without_numpy_warning(self):
+        audio = np.concatenate([self.sine(1.0), np.zeros(3 * 16000), self.sine(1.0)])
+        chunks = [{"start": 0, "end": 16000}, {"start": 64000, "end": 80000}]
+        with np.errstate(all="raise"):
+            verdict = assess_vad(audio, chunks)
+        self.assertEqual(verdict.speech_s, 2.0)
+        self.assertAlmostEqual(verdict.gap_s, 3.0)
+        self.assertEqual(verdict.voiced_ratio, 0.0)
+        self.assertTrue(verdict.reliable)
+
+    def test_voiced_gap_is_not_reliable(self):
+        speech = self.sine(1.0, amplitude=0.2)
+        voiced_gap = self.sine(VAD_FALLBACK_MIN_GAP_S, amplitude=0.2)
+        audio = np.concatenate([speech, voiced_gap, speech])
+        chunks = [{"start": 0, "end": 16000},
+                  {"start": 96000, "end": 112000}]
+        verdict = assess_vad(audio, chunks)
+        self.assertAlmostEqual(verdict.gap_s, VAD_FALLBACK_MIN_GAP_S, delta=0.051)
+        self.assertGreaterEqual(verdict.voiced_ratio, VAD_FALLBACK_VOICED_RATIO)
+        self.assertFalse(verdict.reliable)
+
+    def test_short_voiced_gap_stays_reliable(self):
+        speech = self.sine(1.0, amplitude=0.2)
+        voiced_gap = self.sine(3.0, amplitude=0.2)
+        audio = np.concatenate([speech, voiced_gap, speech])
+        chunks = [{"start": 0, "end": 16000}, {"start": 64000, "end": 80000}]
+        verdict = assess_vad(audio, chunks)
+        self.assertGreaterEqual(verdict.voiced_ratio, VAD_FALLBACK_VOICED_RATIO)
+        self.assertTrue(verdict.reliable)
+
+    def test_overlapping_speech_chunks_count_union(self):
+        audio = self.sine(2.0)
+        chunks = [{"start": 0, "end": 16000}, {"start": 8000, "end": 24000}]
+        verdict = assess_vad(audio, chunks)
+        self.assertEqual(verdict.speech_s, 1.5)
+        self.assertFalse(verdict.no_speech)
+
+    def test_no_chunks_full_music_uses_full_audio_reference(self):
+        verdict = assess_vad(self.sine(10.0, amplitude=0.2), [])
+        self.assertTrue(verdict.no_speech)
+        self.assertGreaterEqual(verdict.voiced_ratio, VAD_FALLBACK_VOICED_RATIO)
+        self.assertFalse(verdict.reliable)
+
+    def test_no_chunks_digital_silence_is_reliable(self):
+        verdict = assess_vad(np.zeros(10 * 16000, dtype=np.float64), [])
+        self.assertTrue(verdict.no_speech)
+        self.assertEqual(verdict.voiced_ratio, 0.0)
+        self.assertTrue(verdict.reliable)
+
+
 class PayloadGroupFieldsTest(unittest.TestCase):
     """句单 JSON v2 契约：组标记（groupId/partIndex/partCount）为可选字段，
     随 build_payload_with_pause 进入 payload 并通过完整契约自查。"""
@@ -117,6 +217,7 @@ class TranscribeKwargsTest(unittest.TestCase):
             self.kwargs = None
 
         def transcribe(self, media, **kwargs):
+            self.media = media
             self.kwargs = kwargs
 
             class _Info:
@@ -124,11 +225,14 @@ class TranscribeKwargsTest(unittest.TestCase):
 
             return [], _Info()
 
+    def run_transcribe(self, fake, args, verdict=None, log=None):
+        return run_fake_transcribe(fake, args, verdict, log)
+
     def test_default_namespace_omits_prompt_and_uses_tuned_vad(self):
         """缺省行为与历史一致：prompt/hotwords 均为 None；VAD 用保起音尾音调参。"""
         fake = self._FakeModel()
         args = Namespace(language="en")  # 旧式手工 Namespace：无 prompt/hotwords 字段
-        words, dur = transcribe_words(fake, args, Path("a.mp4"))
+        words, dur = self.run_transcribe(fake, args)
         self.assertEqual((words, dur), ([], 1000))
         self.assertIsNone(fake.kwargs["initial_prompt"])
         self.assertIsNone(fake.kwargs["hotwords"])
@@ -140,9 +244,82 @@ class TranscribeKwargsTest(unittest.TestCase):
         fake = self._FakeModel()
         args = Namespace(language="en", initial_prompt="Read like the textbook.",
                          hotwords="DictBee CTranslate2")
-        transcribe_words(fake, args, Path("a.mp4"))
+        self.run_transcribe(fake, args)
         self.assertEqual(fake.kwargs["initial_prompt"], "Read like the textbook.")
         self.assertEqual(fake.kwargs["hotwords"], "DictBee CTranslate2")
+
+
+class VadPathSelectionTest(unittest.TestCase):
+    class _FakeModel(TranscribeKwargsTest._FakeModel):
+        pass
+
+    @staticmethod
+    def verdict(reliable: bool) -> VadVerdict:
+        return VadVerdict(2.0, 5.0, 0.8 if not reliable else 0.1, reliable)
+
+    def test_auto_unreliable_uses_full_audio_fallback(self):
+        fake = VadPathSelectionTest._FakeModel()
+        logs = io.StringIO()
+        args = Namespace(language="en", vad="auto", initial_prompt=None, hotwords=None)
+        run_fake_transcribe(fake, args, self.verdict(False), log=logs.write)
+        kwargs = fake.kwargs
+        self.assertFalse(kwargs["vad_filter"])
+        self.assertFalse(kwargs["condition_on_previous_text"])
+        self.assertEqual(kwargs["initial_prompt"], DEFAULT_INITIAL_PROMPT)
+        self.assertNotIn("vad_parameters", kwargs)
+        self.assertIn("VAD 不可信", logs.getvalue())
+        self.assertIn("改为全音频转写", logs.getvalue())
+
+    def test_auto_reliable_keeps_tuned_vad_path(self):
+        fake = VadPathSelectionTest._FakeModel()
+        logs = io.StringIO()
+        args = Namespace(language="en", vad="auto", initial_prompt=None, hotwords=None)
+        run_fake_transcribe(fake, args, self.verdict(True), log=logs.write)
+        kwargs = fake.kwargs
+        self.assertTrue(kwargs["vad_filter"])
+        self.assertEqual(kwargs["vad_parameters"], VAD_PARAMETERS)
+        self.assertNotIn("condition_on_previous_text", kwargs)
+        self.assertIsNone(kwargs["initial_prompt"])
+        self.assertIn("VAD 可信", logs.getvalue())
+
+    def test_off_and_on_force_paths_and_user_prompt_wins_on_fallback(self):
+        fake = VadPathSelectionTest._FakeModel()
+        args = Namespace(language="en", vad="off", initial_prompt="Custom style.",
+                         hotwords=None)
+        run_fake_transcribe(fake, args, self.verdict(True))
+        self.assertFalse(fake.kwargs["vad_filter"])
+        self.assertEqual(fake.kwargs["initial_prompt"], "Custom style.")
+
+        fake = VadPathSelectionTest._FakeModel()
+        args = Namespace(language="en", vad="on", initial_prompt=None, hotwords=None)
+        run_fake_transcribe(fake, args, self.verdict(False))
+        kwargs = fake.kwargs
+        self.assertTrue(kwargs["vad_filter"])
+        self.assertNotIn("condition_on_previous_text", kwargs)
+        self.assertIsNone(kwargs["initial_prompt"])
+
+    def test_missing_vad_attribute_uses_auto_for_old_callers(self):
+        fake = VadPathSelectionTest._FakeModel()
+        args = Namespace(language="en", initial_prompt=None, hotwords=None)
+        run_fake_transcribe(fake, args, self.verdict(False))
+        self.assertFalse(fake.kwargs["vad_filter"])
+        self.assertEqual(fake.kwargs["initial_prompt"], DEFAULT_INITIAL_PROMPT)
+
+    def test_vad_path_passes_decoded_ndarray_not_media_path(self):
+        fake = VadPathSelectionTest._FakeModel()
+        args = Namespace(language="en", vad="on", initial_prompt=None, hotwords=None)
+        run_fake_transcribe(fake, args, self.verdict(True))
+        self.assertIsInstance(fake.media, np.ndarray)
+
+    def test_no_speech_log_uses_full_audio_basis(self):
+        fake = VadPathSelectionTest._FakeModel()
+        logs = io.StringIO()
+        verdict = VadVerdict(0.0, 10.0, 1.0, False, True)
+        args = Namespace(language="en", vad="auto", initial_prompt=None, hotwords=None)
+        run_fake_transcribe(fake, args, verdict, log=logs.write)
+        self.assertFalse(fake.kwargs["vad_filter"])
+        self.assertIn("未检出任何语音块", logs.getvalue())
+        self.assertIn("按全音频能量判定", logs.getvalue())
 
 
 if __name__ == "__main__":

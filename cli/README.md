@@ -129,6 +129,7 @@ curl http://127.0.0.1:8765/api/jobs/j1/result > 1.sentences.json
 | `-o, --out` | `<媒体名>.sentences.json` | 输出路径（同目录） |
 | `--model` | `small` | `tiny/base/small/medium`（int8 量化，medium 一行参数升级） |
 | `--language` | `en` | 教材朗读固定英文 |
+| `--vad` | `auto` | `auto/on/off`：auto 先自检 VAD 可信度，不可信自动改全音频；on 强制 VAD；off 强制全音频 |
 | `--device` | `auto` | `auto/cpu`（M 系 Mac 用 cpu + int8 已够快） |
 | `--pause-split-ms` | `900` | 句内分段阈值（两段式第二阶段：语法句内词间隙 ≥ 该值拆段并打同组标记；短段合并不跨越） |
 | `--max-words` | `30` | 单句词数上限 |
@@ -143,7 +144,18 @@ curl http://127.0.0.1:8765/api/jobs/j1/result > 1.sentences.json
 
 退出码：`0` 成功；`2` 参数/文件错误；`3` 解码失败；`4` 模型下载失败。进度与统计（句数/中位词数/耗时/模型名）打在 stderr，stdout 只输出产物路径。
 
-serve（网页导入）按 job 透传：parse 表单字段 `pauseSplitMs` / `maxWords` / `maxSec` / `minWords` / `padStartMs` / `initialPrompt` / `hotwords`；`dropLowConf` 由服务端固定默认开，不是表单字段。
+serve（网页导入）按 job 透传：parse 表单字段 `vad` / `pauseSplitMs` / `maxWords` / `maxSec` / `minWords` / `padStartMs` / `initialPrompt` / `hotwords`；`vad` 空串/缺字段按 `auto`；`dropLowConf` 由服务端固定默认开，不是表单字段。
+
+### VAD 可信度自检（`--vad auto`）
+
+默认不是盲信 Silero VAD。CLI 先解码一次 16kHz 音轨、跑 VAD，再把 VAD 认定的 gap 按
+50ms 帧算 RMS，与语音区 RMS 比较：gap 中「不低于语音 RMS −20dB」的帧叫有声帧。
+gap 总长 <5s，或有声帧占比 <50%，判定 VAD 可信，继续用调过起音/尾音参数的 VAD 路径；
+gap 总长 ≥5s 且有声帧占比 ≥50%，通常是音乐/歌声被 VAD 当成非语音，自动改走
+全音频转写（`vad_filter=False` + `condition_on_previous_text=False` + 中性标点 prompt）。
+VAD 完全没检出语音块（或块全为数字静音）时，改用全音频 P90 RMS 作参照：满幅音乐/唱
+会回退，全数字静音仍判可信。`--vad on` / `--vad off` 可分别强制两条路径。判定结果
+打在日志里，不写入句单契约。
 
 ## 断句规则（mvp.md §4.4，v3 两段式：标点定句、句内停顿分段）
 
@@ -152,7 +164,8 @@ serve（网页导入）按 job 透传：parse 表单字段 `pauseSplitMs` / `max
 跟随停顿、可能切在语法中间；现行两段式综合两者——语法结构稳定，长停顿降级为句内分段。）
 
 1. **第一阶段（语法断句）**：句末标点（`.?!`，容忍尾引号如 `said."`）→ 断句；
-   整个词流没有任何句末标点 → 整个词流是一个语法句。弱停顿/强停顿均不产生句边界。
+   整个词流没有任何句末标点 → 启用无标点流兜底：强停顿分出的各段直接成句，
+   不打组标记。弱停顿/强停顿在有标点流中均不产生句边界。
 2. **第二阶段（句内语音分段）**：语法句内部与下一词间隙 ≥ `--pause-split-ms`
    （默认 900ms）→ 在该处拆成多个「段」（sub-part），各段打同组标记
    `groupId`/`partIndex`/`partCount`；句内停顿都不长 → 整句一段，不设组字段。
@@ -164,7 +177,8 @@ serve（网页导入）按 job 透传：parse 表单字段 `pauseSplitMs` / `max
 5. 句尾 +300ms 气口（≤媒体总长）。
 
 可解释不变量：每个输出句（段）句内最长词间隙 < `--pause-split-ms`（强停顿必在段边界）；
-同一语法句的各段文本按序拼回 = 该语法句完整词文本（无丢词、无重排）。
+有句末标点时，同一语法句的各段文本按序拼回 = 该语法句完整词文本（无丢词、无重排）。
+无标点流兜底的强停顿段各自成句，没有「同属一个语法句」依据，因此不设组标记。
 
 ### 同一语法句的组标记（句单 JSON v2 可选附加字段）
 

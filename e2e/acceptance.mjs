@@ -2207,6 +2207,215 @@ try {
     JSON.stringify({ hash: fHash, set: fConfirmed }));
   await shot('F-sentences');
 
+  // ---------- F14 删除此句（IMP-017）----------
+  // 放在 F 组末尾：e2e-media-active 在后续（F′ / I / H）不再被引用，删句不影响后面的用例。
+  await reloadNav('#/sentences/e2e-media-active', 1800);
+  const f14Target = 'e2e-media-active:1'; // 第 2 句：种子带 2 条 attempts，可断级联删除
+  const f14Before = {
+    segs: (await readRows('segments')).filter(r => r.setId === 'e2e-media-active').sort((a, b) => a.index - b.index),
+    attempts: (await readRows('attempts')).filter(r => r.segmentId.startsWith('e2e-media-active:')),
+    set: (await readRows('sets')).find(r => r.id === 'e2e-media-active'),
+  };
+  const f14DomBefore = await query(`
+    return {
+      rows: [...document.querySelectorAll('.paper-row')].map(r => ({
+        id: r.dataset.segId,
+        no: r.querySelector('.no')?.textContent?.trim(),
+        current: r.dataset.current === 'true',
+      })),
+      listHead: document.querySelector('.list-head b')?.textContent?.trim(),
+    };
+  `);
+  // 先真实点「编辑」把第 2 句设为当前行（草稿不动 → 不 dirty），这样删的就是当前选中行，可断「选中落到同序号后一行」
+  await realClick('.paper-row[data-seg-id="e2e-media-active:1"] [data-act="edit"]');
+  await sleep(400);
+  const f14Selected = await query(`
+    return {
+      current: document.querySelector('.paper-row[data-current="true"]')?.dataset.segId ?? null,
+      panel: !!document.querySelector('.edit-panel'),
+      dirtyBar: !!document.querySelector('.dirty-bar:not(.delete-bar)'),
+    };
+  `);
+  await realClick('.paper-row[data-seg-id="e2e-media-active:1"] [data-act="delete"]');
+  await sleep(350);
+  const f14Ask = await query(`
+    const bar = document.querySelector('.dirty-bar.delete-bar[role="alert"]');
+    const ae = document.activeElement;
+    return {
+      bar: !!bar,
+      role: bar?.getAttribute('role') ?? null,
+      text: bar?.textContent?.replace(/\\s+/g, ' ').trim() ?? '',
+      confirm: bar?.querySelector('[data-act="delete-confirm"]')?.textContent?.trim() ?? null,
+      cancel: bar?.querySelector('[data-act="delete-cancel"]')?.textContent?.trim() ?? null,
+      rowStill: !!document.querySelector('.paper-row[data-seg-id="e2e-media-active:1"]'),
+      // 焦点诊断：确认条出现后 activeElement 若掉到 body，Esc 的 keydown 到不了 root.onkeydown
+      active: { tag: ae?.tagName ?? null, act: ae?.dataset?.act ?? null, inPage: !!ae?.closest?.('.sentence-page') },
+    };
+  `);
+  const f14AskIdb = {
+    seg: (await readRows('segments')).find(r => r.id === 'e2e-media-active:1') ?? null,
+    attempts: (await readRows('attempts')).filter(r => r.segmentId === 'e2e-media-active:1').length,
+  };
+  await ESC();
+  await sleep(350);
+  const f14Esc = await query(`
+    const ae = document.activeElement;
+    return {
+      bar: !!document.querySelector('.dirty-bar.delete-bar'),
+      rowStill: !!document.querySelector('.paper-row[data-seg-id="e2e-media-active:1"]'),
+      current: document.querySelector('.paper-row[data-current="true"]')?.dataset.segId ?? null,
+      active: { tag: ae?.tagName ?? null, act: ae?.dataset?.act ?? null, inPage: !!ae?.closest?.('.sentence-page') },
+    };
+  `);
+  const f14EscIdb = {
+    seg: (await readRows('segments')).find(r => r.id === 'e2e-media-active:1') ?? null,
+    attempts: (await readRows('attempts')).filter(r => r.segmentId === 'e2e-media-active:1').length,
+  };
+  await realClick('.paper-row[data-seg-id="e2e-media-active:1"] [data-act="delete"]');
+  await sleep(350);
+  const f14AskAgain = await query(`return !!document.querySelector('.dirty-bar.delete-bar[role="alert"] [data-act="delete-confirm"]')`);
+  await realClick('.dirty-bar.delete-bar [data-act="delete-confirm"]');
+  // 轮询等目标行从 DOM 消失（落库 → reload → 重渲染），最多 4 s；超时也继续快照，让断言报出实际值
+  let f14AfterDom = null;
+  for (let i = 0; i < 20; i++) {
+    await sleep(200);
+    f14AfterDom = await query(`
+      return {
+        rows: [...document.querySelectorAll('.paper-row')].map(r => ({
+          id: r.dataset.segId,
+          no: r.querySelector('.no')?.textContent?.trim(),
+          current: r.dataset.current === 'true',
+          tx: r.querySelector('.tx')?.textContent?.trim(),
+        })),
+        listHead: document.querySelector('.list-head b')?.textContent?.trim(),
+        toast: document.querySelector('.undo-toast .undo-toast-message')?.textContent?.trim() ?? null,
+        bar: !!document.querySelector('.dirty-bar.delete-bar'),
+        panel: !!document.querySelector('.edit-panel'),
+      };
+    `);
+    if (!f14AfterDom.rows.some(r => r.id === 'e2e-media-active:1')) break;
+  }
+  const f14AfterSegs = (await readRows('segments')).filter(r => r.setId === 'e2e-media-active').sort((a, b) => a.index - b.index);
+  const f14AfterAttempts = (await readRows('attempts')).filter(r => r.segmentId.startsWith('e2e-media-active:'));
+  const f14AfterSet = (await readRows('sets')).find(r => r.id === 'e2e-media-active');
+  const f14After = {
+    dom: f14AfterDom,
+    idb: {
+      ids: f14AfterSegs.map(r => r.id),
+      indexes: f14AfterSegs.map(r => r.index),
+      targetAttempts: f14AfterAttempts.filter(r => r.segmentId === 'e2e-media-active:1').length,
+      totalAttempts: f14AfterAttempts.length,
+      sentenceCount: f14AfterSet?.sentenceCount,
+    },
+  };
+  T('F14a 删除此句：确认条 → Esc 取消不落库 → 确认后行与记录一并删除、序号连续、选中后移',
+    f14Before.segs.length === 5
+      && f14Before.attempts.filter(r => r.segmentId === f14Target).length === 2
+      && f14Before.set?.sentenceCount === 5
+      && f14DomBefore?.rows.length === 5 && f14DomBefore.rows[0]?.current === true
+      && f14Selected?.current === f14Target && f14Selected.dirtyBar === false
+      && f14Ask?.bar === true && f14Ask.role === 'alert'
+      && f14Ask.text.includes('第 2 句') && f14Ask.text.includes('听写记录')
+      && f14Ask.confirm === '删除' && f14Ask.cancel === '取消' && f14Ask.rowStill === true
+      && f14AskIdb.seg?.id === f14Target && f14AskIdb.attempts === 2
+      && f14Esc?.bar === false && f14Esc.rowStill === true && f14Esc.current === f14Target
+      && f14EscIdb.seg?.id === f14Target && f14EscIdb.attempts === 2
+      && f14AskAgain === true
+      && f14After.dom?.rows.length === 4 && !f14After.dom.rows.some(r => r.id === f14Target)
+      && JSON.stringify(f14After.dom.rows.map(r => r.no)) === JSON.stringify(['01', '02', '03', '04'])
+      && f14After.dom.rows[1]?.id === 'e2e-media-active:2' && f14After.dom.rows[1]?.no === '02'
+      && f14After.dom.rows.find(r => r.current)?.id === 'e2e-media-active:2'
+      && f14After.dom.toast === '已删除第 2 句' && f14After.dom.bar === false
+      && f14After.dom.listHead === '句单 · 4 句'
+      && JSON.stringify(f14After.idb.indexes) === JSON.stringify([0, 1, 2, 3])
+      && !f14After.idb.ids.includes(f14Target)
+      && f14After.idb.targetAttempts === 0
+      && f14After.idb.totalAttempts === f14Before.attempts.length - 2
+      && f14After.idb.sentenceCount === 4,
+    JSON.stringify({
+      before: {
+        segs: f14Before.segs.length, targetAttempts: f14Before.attempts.filter(r => r.segmentId === f14Target).length,
+        totalAttempts: f14Before.attempts.length, sentenceCount: f14Before.set?.sentenceCount, dom: f14DomBefore,
+      },
+      selected: f14Selected, ask: f14Ask, askIdb: { hasSeg: !!f14AskIdb.seg, attempts: f14AskIdb.attempts },
+      esc: f14Esc, escIdb: { hasSeg: !!f14EscIdb.seg, attempts: f14EscIdb.attempts }, askAgain: f14AskAgain, after: f14After,
+    }));
+  await shot('F14a-delete-sentence');
+
+  // F14b 种子无单句课程 → 续 F14a 把 e2e-media-active 从 4 句删到只剩 1 句（每次都走确认条），2 句时入口仍可用、1 句时禁用
+  const f14bSteps = [];
+  let f14bTwoState = null;
+  for (let round = 0; round < 3; round++) {
+    const rowsNow = await query(`
+      return [...document.querySelectorAll('.paper-row')].map(r => ({
+        id: r.dataset.segId,
+        deleteBtn: !!r.querySelector('[data-act="delete"]'),
+        deleteDisabled: !!r.querySelector('.tools button[aria-label="至少保留一句"]:disabled'),
+      }));
+    `);
+    if (rowsNow.length === 2) {
+      f14bTwoState = { rows: rowsNow.length, deleteEnabled: rowsNow.every(r => r.deleteBtn && !r.deleteDisabled) };
+    }
+    const last = rowsNow[rowsNow.length - 1];
+    if (!last?.deleteBtn) break;
+    await realClick(`.paper-row[data-seg-id="${last.id}"] [data-act="delete"]`);
+    await sleep(300);
+    const asked = await query(`return !!document.querySelector('.dirty-bar.delete-bar[role="alert"] [data-act="delete-confirm"]')`);
+    if (!asked) {
+      f14bSteps.push({ id: last.id, asked, gone: false });
+      break;
+    }
+    await realClick('.dirty-bar.delete-bar [data-act="delete-confirm"]');
+    let gone = false;
+    for (let i = 0; i < 20 && !gone; i++) {
+      await sleep(200);
+      gone = await query(`return !document.querySelector('.paper-row[data-seg-id="${last.id}"]')`);
+    }
+    f14bSteps.push({ id: last.id, asked, gone });
+  }
+  const f14bFinal = await query(`
+    const rows = [...document.querySelectorAll('.paper-row')];
+    const trash = rows[0]?.querySelector('.tools button[aria-label="至少保留一句"]') ?? null;
+    return {
+      rows: rows.length,
+      rowId: rows[0]?.dataset.segId ?? null,
+      trash: { exists: !!trash, disabled: trash?.disabled ?? null, title: trash?.getAttribute('title') ?? null, act: trash?.dataset.act ?? null },
+      anyDeleteAct: !!document.querySelector('[data-act="delete"]'),
+      anyDanger: !!document.querySelector('.paper-row .tools .tool-danger'),
+      listHead: document.querySelector('.list-head b')?.textContent?.trim(),
+      bar: !!document.querySelector('.dirty-bar.delete-bar'),
+    };
+  `);
+  // 真实鼠标点禁用的垃圾桶：不应弹确认条、行仍在
+  const f14bTrashRect = await rect('.paper-row .tools button[aria-label="至少保留一句"]');
+  if (f14bTrashRect) {
+    const cx = Math.round(f14bTrashRect.left + f14bTrashRect.width / 2);
+    const cy = Math.round(f14bTrashRect.top + f14bTrashRect.height / 2);
+    await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: cx, y: cy, button: 'left', clickCount: 1 });
+    await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: cx, y: cy, button: 'left', clickCount: 1 });
+    await sleep(350);
+  }
+  const f14bAfterClick = await query(`
+    return { bar: !!document.querySelector('.dirty-bar.delete-bar'), rows: document.querySelectorAll('.paper-row').length };
+  `);
+  const f14bSegs = (await readRows('segments')).filter(r => r.setId === 'e2e-media-active');
+  const f14bSet = (await readRows('sets')).find(r => r.id === 'e2e-media-active');
+  T('F14b 只剩一句时删除入口禁用（继续删到 1 句；2 句时仍可删）',
+    f14bTwoState?.rows === 2 && f14bTwoState.deleteEnabled === true
+      && f14bSteps.length === 3 && f14bSteps.every(s => s.asked === true && s.gone === true)
+      && f14bFinal?.rows === 1
+      && f14bFinal.trash.exists === true && f14bFinal.trash.disabled === true
+      && (f14bFinal.trash.title ?? '').includes('至少保留一句') && (f14bFinal.trash.act ?? null) === null
+      && f14bFinal.anyDeleteAct === false && f14bFinal.anyDanger === false
+      && f14bFinal.listHead === '句单 · 1 句' && f14bFinal.bar === false
+      && f14bAfterClick?.bar === false && f14bAfterClick.rows === 1
+      && f14bSegs.length === 1 && f14bSegs[0]?.index === 0 && f14bSet?.sentenceCount === 1,
+    JSON.stringify({
+      two: f14bTwoState, steps: f14bSteps, final: f14bFinal, afterClick: f14bAfterClick,
+      idb: { segs: f14bSegs.map(r => ({ id: r.id, index: r.index })), sentenceCount: f14bSet?.sentenceCount },
+    }));
+  await shot('F14b-delete-disabled');
+
   // ---------- F′ 导入 ----------
   section('F′ 导入');
   await send('Fetch.enable', {

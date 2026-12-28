@@ -141,8 +141,13 @@ class JobManager:
             v = v.strip() if isinstance(v, str) else ""
             return v or None
 
+        vad = (params.get("vad") or "").strip().lower()
+        if vad not in ("", "auto", "on", "off"):
+            raise ValueError("vad 仅支持 auto/on/off（空串表示 auto）")
+
         return argparse.Namespace(
             model=self.model_name, model_dir=self.model_dir, language="en", device="auto",
+            vad=vad or "auto",
             pause_split_ms=num("pauseSplitMs", 900, 1, "强停顿必断阈值毫秒 pauseSplitMs"),
             max_words=num("maxWords", 30, 1, "单句词数上限 maxWords"),
             max_sec=num("maxSec", 20, 1, "单句时长上限秒 maxSec"),
@@ -254,7 +259,8 @@ class JobManager:
                     self.progress(job, seg_end, total)
                 words, duration_ms = transcribe_words(
                     self.model, job.args, job.path,
-                    progress=on_progress, cancelled=job.is_cancelled)
+                    progress=on_progress, cancelled=job.is_cancelled,
+                    log=lambda message: joblog(job, message))
                 with self.lock:
                     job.phase = "build"
                 payload = build_payload_with_pause(job.args, job.file_name, job.path.stat().st_size,

@@ -85,6 +85,8 @@ export interface EditState {
   editError: string | null
   saving: boolean
   leave: { kind: 'route' } | { kind: 'action'; run: () => void } | null
+  /** 删除确认：独立于 leave，避免「保存并继续 / 放弃修改」误触发删除。 */
+  confirmDelete: { id: string; index: number } | null
   splitId: string | null
   splitWordIndex: number
   splitMs?: number | null
@@ -284,6 +286,7 @@ function rowHtml(state: EditState, seg: SegmentRow, checkedCount: number): strin
   const displayedTime = expanded && state.timeDraft ? state.timeDraft : seg
   const checked = seg.index < checkedCount
   const playing = state.playingId === seg.id
+  const lastSentence = (state.course?.segments.length ?? 0) <= 1
   return `
     <div class="paper-row${on ? ' on' : ''}" data-seg-id="${esc(seg.id)}"${on ? ' data-current="true"' : ''} tabindex="-1">
       <span class="no${checked ? ' checked' : ''}">${checked ? '<svg aria-hidden="true"><use href="/icons.svg#i-check"/></svg>' : ''}${String(seg.index + 1).padStart(2, '0')}</span>
@@ -296,6 +299,9 @@ function rowHtml(state: EditState, seg: SegmentRow, checkedCount: number): strin
         ${seg.index === 0
           ? '<button type="button" class="tool tool-icon" disabled aria-label="第一句不能并句"><svg aria-hidden="true"><use href="/icons.svg#i-merge"/></svg></button>'
           : `<button type="button" class="tool tool-icon" data-act="merge" data-seg-id="${esc(seg.id)}" aria-label="并到上一句" title="并到上一句"><svg aria-hidden="true"><use href="/icons.svg#i-merge"/></svg></button>`}
+        ${lastSentence
+          ? '<button type="button" class="tool tool-icon" disabled aria-label="至少保留一句" title="至少保留一句"><svg aria-hidden="true"><use href="/icons.svg#i-trash"/></svg></button>'
+          : `<button type="button" class="tool tool-icon tool-danger" data-act="delete" data-seg-id="${esc(seg.id)}" aria-label="删除此句" title="删除此句"><svg aria-hidden="true"><use href="/icons.svg#i-trash"/></svg></button>`}
       </div>
       ${expanded ? editAreaHtml(state, seg) : ''}
     </div>`
@@ -359,10 +365,23 @@ function dirtyBarHtml(state: EditState): string {
     </div>`
 }
 
+/** 删除确认条：与未保存确认条同一位置；guardDirty 保证两者不会同时出现。 */
+function deleteConfirmBarHtml(state: EditState): string {
+  if (!state.confirmDelete) return ''
+  return `
+    <div class="dirty-bar delete-bar" role="alert">
+      <b>删除第 ${state.confirmDelete.index + 1} 句？该句的听写记录会一并删除。</b>
+      <div class="dirty-actions">
+        <button type="button" class="btn btn-ghost btn-40 delete-danger" data-act="delete-confirm">删除</button>
+        <button type="button" class="btn btn-ghost btn-40" data-act="delete-cancel">取消</button>
+      </div>
+    </div>`
+}
+
 /** .edit 内容：未保存确认条 + 状态提示 + 时间轴 + 句单 + 确认栏；视频区由 controller 挂在 .edit 外 */
 export function screenHtml(state: EditState): string {
   if (!state.course?.set) return emptyHtml()
-  return dirtyBarHtml(state) + statusLineHtml(state) + timelineHtml(state) + listHtml(state) + confirmBarHtml(state)
+  return dirtyBarHtml(state) + deleteConfirmBarHtml(state) + statusLineHtml(state) + timelineHtml(state) + listHtml(state) + confirmBarHtml(state)
 }
 
 /** 壳 app-bar 内容：返回键在 lead 槽；导出是轻操作，主操作留在页面底部 */

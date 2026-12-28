@@ -133,6 +133,7 @@ class JobArgsGuardTest(unittest.TestCase):
         self.assertEqual(a.pad_start_ms, 150)
         self.assertIsNone(a.initial_prompt)
         self.assertIsNone(a.hotwords)
+        self.assertEqual(a.vad, "auto")
 
     def test_create_rejects_bad_params_without_tmp_file(self):
         for params in ({"maxWords": "0"}, {"maxSec": "0"}, {"maxWords": "abc"},
@@ -145,6 +146,19 @@ class JobArgsGuardTest(unittest.TestCase):
         """serve parse 表单 pauseSplitMs → job args → 停顿优先断句参数（默认 900）。"""
         job = self.mgr.create("b.mp4", b"\x00data", {"pauseSplitMs": "1200"})
         self.assertEqual(job.args.pause_split_ms, 1200)
+
+    def test_vad_form_param_mapping_and_invalid(self):
+        """serve 表单 vad: 空/缺字段=auto；on/off 原样；非法值入口即拒。"""
+        self.assertEqual(self.mgr._job_args({}).vad, "auto")
+        self.assertEqual(self.mgr._job_args({"vad": ""}).vad, "auto")
+        self.assertEqual(self.mgr._job_args({"vad": "  "}).vad, "auto")
+        self.assertEqual(self.mgr._job_args({"vad": "on"}).vad, "on")
+        self.assertEqual(self.mgr._job_args({"vad": " OFF "}).vad, "off")
+        for bad in ("maybe", "true", "1"):
+            with self.assertRaises(ValueError):
+                self.mgr._job_args({"vad": bad})
+        job = self.mgr.create("vad.mp4", b"\x00data", {"vad": "on"})
+        self.assertEqual(job.args.vad, "on")
 
     def test_pad_start_prompt_hotwords_form_passthrough(self):
         """serve 表单 padStartMs/initialPrompt/hotwords 透传；空串/纯空白按缺省不传。"""

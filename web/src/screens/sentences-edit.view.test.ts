@@ -62,6 +62,7 @@ const state = (over: Partial<EditState> = {}): EditState => ({
   editError: null,
   saving: false,
   leave: null,
+  confirmDelete: null,
   splitId: null,
   splitWordIndex: 1,
   splitMs: null,
@@ -172,6 +173,26 @@ describe('句单核对页 · 显式保存面板（IMP-008）', () => {
     expect(html).toContain('data-act="split-audition"')
     expect(html).toContain('data-act="split-confirm"')
     expect(html).toContain('data-act="split-close"')
+  })
+
+  it('每句渲染删除入口；只剩一句时禁用并说明至少保留一句（IMP-017）', () => {
+    const html = screenHtml(selected())
+    expect(html).toContain('data-act="delete"')
+    expect(html).toContain('aria-label="删除此句"')
+    expect(html).toContain('title="删除此句"')
+    expect(html).toContain('/icons.svg#i-trash')
+
+    const only = screenHtml(state({ course: course(segments(1)) }))
+    expect(only).toContain('title="至少保留一句"')
+    expect(only).not.toContain('data-act="delete"')
+  })
+
+  it('删除确认条渲染说明与 danger 删除 / 取消动作', () => {
+    const html = screenHtml(selected({ confirmDelete: { id: 'set-1:0', index: 0 } }))
+    expect(html).toContain('class="dirty-bar delete-bar" role="alert"')
+    expect(html).toContain('删除第 1 句？该句的听写记录会一并删除。')
+    expect(html).toContain('class="btn btn-ghost btn-40 delete-danger" data-act="delete-confirm"')
+    expect(html).toContain('data-act="delete-cancel"')
   })
 })
 
