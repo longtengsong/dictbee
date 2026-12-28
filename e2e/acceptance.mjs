@@ -2441,11 +2441,48 @@ try {
       ?? document.querySelector('main.import-page')?.dataset.state;
   `);
   await reloadNav('#/import', 1200);
+  // 页内布局探针（F′-2c 用）：预览舞台 / 视频 rect、页面高度、解析进度区（aside.spine-progress）、
+  // 解析中 phase list + 进度条、完成态操作区。元素不存在时对应字段为 null（idle 态没有舞台）。
+  await evl(`(() => {
+    window.__e2eImportLayout = () => {
+      const TOL = 1;
+      const de = document.documentElement;
+      const r = el => {
+        if (!el) return null;
+        const b = el.getBoundingClientRect();
+        return { top: b.top, left: b.left, right: b.right, bottom: b.bottom, width: b.width, height: b.height };
+      };
+      const zone = document.querySelector('[data-ref="player"] .video-zone');
+      const sr = r(document.querySelector('.video-zone[data-media="video"] .video-stage'));
+      const vr = r(document.querySelector('[data-ref="player"] video'));
+      const actions = document.querySelector('.import-sheet [data-act="sentences"]')?.closest('.action-row') ?? null;
+      return {
+        state: document.querySelector('[data-ref="card"]')?.dataset.state ?? null,
+        media: zone?.dataset.media ?? null,
+        stage: sr,
+        video: vr,
+        inside: !!sr && !!vr && vr.width > 0 && vr.height > 0
+          && vr.left >= sr.left - TOL && vr.top >= sr.top - TOL
+          && vr.right <= sr.right + TOL && vr.bottom <= sr.bottom + TOL,
+        sh: de.scrollHeight,
+        ih: window.innerHeight,
+        iw: window.innerWidth,
+        spine: r(document.querySelector('aside.spine-progress[aria-label="解析进度"]')),
+        phaseList: r(document.querySelector('[data-progress-list]')),
+        meter: r(document.querySelector('[data-progress]')),
+        actions: r(actions),
+      };
+    };
+  })()`);
   const fPrimeIdle = await query(`
+    const de = document.documentElement;
     return {
       state: document.querySelector('main.import-page')?.dataset.state,
       dropZone: !!document.querySelector('.drop-zone[data-act="pick"]'),
       overlay: !!document.querySelector('.fwin,.mask-dialog,.settings-panel.open,[data-act="mask"]'),
+      // 无视频态基线：F′-2c 用它对照「有视频后页面是否多出滚动」
+      sh: de.scrollHeight,
+      ih: window.innerHeight,
     };
   `);
   T('F′-1 idle 入口无遮挡',
@@ -2474,6 +2511,7 @@ try {
         phase: document.querySelector('.phase.run')?.dataset.phase,
         pct: document.querySelector('[data-meter]')?.textContent,
         zone: !!document.querySelector('[data-ref="player"] .video-zone'),
+        layout: window.__e2eImportLayout?.() ?? null,
       };
     `));
     if (fPhases.at(-1)?.state === 'done') break;
@@ -2499,11 +2537,44 @@ try {
       videoWidth: video?.videoWidth ?? 0,
       sw: de.scrollWidth,
       iw: window.innerWidth,
+      ...window.__e2eImportLayout(),
     };
   `);
   T('F′-2b 预览已加载源且有画面',
     fPrimeDoneLayout?.currentSrc !== '' && fPrimeDoneLayout?.videoWidth > 0,
     JSON.stringify(fPrimeDoneLayout));
+  // F′-2c 预览限高：舞台 height 必须 = clamp(260px, 40vh, 400px) 生效（上限取 400 与 40vh 较小者），
+  // 画面落在舞台内、页面无竖向滚动、解析进度区在视口内。解析中（用户现场：视频撑满全宽把进度挤出屏幕）
+  // 与完成态各测一次。E2E 视口 1180×820；F′-1 idle 基线 sh = ih（A07-1180 import idle 实测 820/820），
+  // 故用绝对口径 sh ≤ ih + 2，并同时要求不比 idle 基线多出滚动。
+  const fPrimeClampOk = layout => !!layout?.stage && layout.stage.height >= 260 - 1
+    && layout.stage.height <= 400 + 1 && layout.stage.height <= Math.round(layout.ih * 0.4) + 1;
+  const fPrimeNoScroll = layout => !!layout && layout.sh <= layout.ih + 2 && layout.sh <= fPrimeIdle.sh + 2;
+  const fPrimeRectVisible = (rect, ih) => !!rect && rect.width > 0 && rect.height > 0 && rect.top < ih;
+  const fPrimeDoneProgressVisible = !!fPrimeDoneLayout
+    && fPrimeRectVisible(fPrimeDoneLayout.spine, fPrimeDoneLayout.ih)
+    && fPrimeRectVisible(fPrimeDoneLayout.actions, fPrimeDoneLayout.ih);
+  const fPrimeParsingLayout = [...fPhases].reverse().find(p => p?.state === 'parsing' && p?.zone === true)?.layout ?? null;
+  const fPrimeParsingProgressVisible = !!fPrimeParsingLayout
+    && fPrimeRectVisible(fPrimeParsingLayout.spine, fPrimeParsingLayout.ih)
+    && fPrimeRectVisible(fPrimeParsingLayout.phaseList, fPrimeParsingLayout.ih)
+    && fPrimeRectVisible(fPrimeParsingLayout.meter, fPrimeParsingLayout.ih);
+  const fPrimeLayoutBrief = (layout, progressVisible) => layout && {
+    media: layout.media, stage: layout.stage, video: layout.video, inside: layout.inside,
+    sh: layout.sh, ih: layout.ih, spine: layout.spine, phaseList: layout.phaseList, meter: layout.meter,
+    actions: layout.actions, clampOk: fPrimeClampOk(layout), noScroll: fPrimeNoScroll(layout), progressVisible,
+  };
+  T('F′-2c 导入页预览限高、画面落在舞台内、无页面滚动',
+    fPrimeDoneLayout?.media === 'video' && fPrimeClampOk(fPrimeDoneLayout) && fPrimeDoneLayout?.inside === true
+      && fPrimeNoScroll(fPrimeDoneLayout) && fPrimeDoneProgressVisible === true
+      && fPrimeParsingLayout?.media === 'video' && fPrimeClampOk(fPrimeParsingLayout) && fPrimeParsingLayout?.inside === true
+      && fPrimeNoScroll(fPrimeParsingLayout) && fPrimeParsingProgressVisible === true,
+    JSON.stringify({
+      idle: { sh: fPrimeIdle.sh, ih: fPrimeIdle.ih },
+      done: fPrimeLayoutBrief(fPrimeDoneLayout, fPrimeDoneProgressVisible),
+      parsing: fPrimeLayoutBrief(fPrimeParsingLayout, fPrimeParsingProgressVisible),
+      parsingSamples: fPhases.map(p => ({ state: p?.state, zone: p?.zone, hasStage: !!p?.layout?.stage })),
+    }));
   const mainMedia = (await readRows('media')).find(m => m.fileName === 'e2e-import-main.webm');
   const fPrimeDoneDom = await query(`
     return {

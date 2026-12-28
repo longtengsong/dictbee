@@ -62,6 +62,12 @@
 
 .media-zone .video-zone { width: 100%; }
 
+/* 宿主必须给舞台确定高度：<video> 的 height:100% 否则失效，画面会按固有比例撑满全宽（用户 1080p 素材 ≈ 1000px）把解析进度挤出视口。 */
+.media-zone .video-zone[data-media="video"] .video-stage {
+  flex: none;
+  height: clamp(260px, 40vh, 400px);
+}
+
 .probe-hint {
   margin: 0;
   padding: var(--sp-6) 0;

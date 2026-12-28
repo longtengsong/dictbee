@@ -94,6 +94,19 @@ describe('redesign CSS 契约', () => {
     expect(importCss).toContain('.probe-hint')
   })
 
+  it('import 视频舞台由宿主给确定高度，避免固有尺寸视频撑出视口', () => {
+    const stageStart = importCss.indexOf('.media-zone .video-zone[data-media="video"] .video-stage {')
+    const stage = stageStart >= 0 ? importCss.slice(stageStart, importCss.indexOf('}', stageStart)) : ''
+    expect(stageStart).toBeGreaterThanOrEqual(0)
+    expect(stage).toContain('flex: none;')
+    expect(stage).toContain('height: clamp(')
+
+    // video-zone 组件依赖 stage 的确定高度，让 <video> 的 height:100% 能映射到舞台。
+    const stageVideoStart = videoZone.indexOf('.video-zone[data-media="video"] .video-stage video {')
+    const stageVideo = stageVideoStart >= 0 ? videoZone.slice(stageVideoStart, videoZone.indexOf('}', stageVideoStart)) : ''
+    expect(stageVideo).toContain('height: 100%;')
+  })
+
   it('遮挡弹窗舞台完整接管搬入 video 的呈现', () => {
     const stageVideoStart = appCss.indexOf('.mask-dialog-stage video {')
     const stageVideo = stageVideoStart >= 0 ? appCss.slice(stageVideoStart, appCss.indexOf('}', stageVideoStart)) : ''
