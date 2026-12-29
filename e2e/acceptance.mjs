@@ -1107,16 +1107,19 @@ try {
   await sleep(350);
   const check1 = await query(`
     const banner = document.querySelector('[data-ref="result-banner"]');
+    const missedAnswers = [...document.querySelectorAll('.slot-miss .ans')].map(node => node.textContent?.trim() ?? '');
     return {
       state: document.querySelector('main.dict-page')?.dataset.state,
       bannerHidden: banner?.hidden, bannerText: banner?.textContent?.replace(/\\s+/g, ' ').trim(),
       undoHidden: document.querySelector('[data-act="undo-judge"]')?.hidden,
+      missedAnswers,
       typingBar: getComputedStyle(document.querySelector('.shortcuts--typing')).display,
       checkedBar: getComputedStyle(document.querySelector('.shortcuts--checked')).display,
     };
   `);
   T('C1-3 回车 = 判分，页面进入 checking', check1?.state === 'checking', JSON.stringify(check1));
-  T('C1-4 检查态键位提示条切换', check1?.typingBar === 'none' && check1?.checkedBar !== 'none', JSON.stringify(check1));
+  T('C1-4 检查态键位提示条切换', check1?.typingBar === 'none' && check1?.checkedBar !== 'none' && JSON.stringify(check1?.missedAnswers) === JSON.stringify(['brown', 'fox', 'jumps']), JSON.stringify(check1));
+  await shot('D-miss-answer');
   await shot('C1-checking');
   const beforeUndoJudge = await query(`
     const banner = document.querySelector('[data-ref="result-banner"]');

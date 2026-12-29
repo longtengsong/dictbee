@@ -474,7 +474,7 @@ describe('SlotInput（L6：input.value 是 state.typing 的镜像）', () => {
     key(checking.c, 'Enter')
     const checkingHtml = slotsRow(checking.c).innerHTML
     expect(/<span class="slot slot--filled slot-bad"[^>]*role="button"[^>]*\btabindex="0"[^>]*aria-label="回改第 2 词：写成 two"/.test(checkingHtml)).toBe(true)
-    expect(/<span class="slot slot-miss"[^>]*role="button"[^>]*\btabindex="0"[^>]*aria-label="回改第 3 词"/.test(checkingHtml)).toBe(true)
+    expect(/<span class="slot slot-miss"[^>]*role="button"[^>]*\btabindex="0"[^>]*aria-label="回改第 3 词：漏词，答案是 three"/.test(checkingHtml)).toBe(true)
 
     const typing = mount()
     typing.c.load('one two three')
@@ -496,6 +496,27 @@ describe('SlotInput（L6：input.value 是 state.typing 的镜像）', () => {
     const skippedHtml = slotsRow(skipped.c).innerHTML
     expect(/<span class="slot slot--skip"[^>]*role="button"[^>]*\btabindex="0"[^>]*aria-label="回改第 1 词"/.test(skippedHtml)).toBe(true)
 
+  })
+
+  it('检查态漏槽显示正确拼写；打字态跳过槽仍不显示答案', () => {
+    const { c } = mount()
+    c.load('one two three')
+    const input = c.input as unknown as StubEl
+    input.value = 'one bad'
+    input.fire('input')
+    key(c, ' ')
+    key(c, 'Enter')
+    const checkingHtml = slotsRow(c).innerHTML
+    expect(/<span class="slot slot-miss" data-act="slot-rewrite" role="button" tabindex="0" aria-label="回改第 3 词：漏词，答案是 three"/.test(checkingHtml)).toBe(true)
+    expect(checkingHtml).toContain('<span class="ans">three</span>')
+    expect(checkingHtml).toContain('<i class="mark">漏</i>')
+
+    const typing = mount()
+    typing.c.load('one two three')
+    key(typing.c, ' ')
+    const typingHtml = slotsRow(typing.c).innerHTML
+    expect(/<span class="slot slot--skip"/.test(typingHtml)).toBe(true)
+    expect(typingHtml).not.toContain('three')
   })
 
   it('KEY-008：打字态已填槽 Enter / Space 触发回改并同步 input.value', () => {

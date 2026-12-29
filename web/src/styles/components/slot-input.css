@@ -171,3 +171,8 @@
   color: var(--miss);
   font-style: normal;
 }
+.slot-input .slot-miss .ans {
+  display: block;
+  font-style: italic;
+  opacity: .9;
+}

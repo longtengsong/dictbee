@@ -271,7 +271,7 @@ export class SlotInput {
       if (final === 'wrong') {
         return `<span class="slot slot--filled slot-bad" data-act="slot-rewrite" role="button" tabindex="0" aria-label="回改第 ${index + 1} 词：写成 ${this.esc(answer)}"${attrs}><span class="word">${this.esc(text)}</span><i class="mark">→ ${this.esc(answer)}</i><svg class="mark-icon" aria-hidden="true"><use href="/icons.svg#i-x"/></svg></span>`
       }
-      return `<span class="slot slot-miss" data-act="slot-rewrite" role="button" tabindex="0" aria-label="回改第 ${index + 1} 词"${attrs}><i class="mark">漏</i></span>`
+      return `<span class="slot slot-miss" data-act="slot-rewrite" role="button" tabindex="0" aria-label="回改第 ${index + 1} 词：漏词，答案是 ${this.esc(answer)}"${attrs}><span class="ans">${this.esc(answer)}</span><i class="mark">漏</i></span>`
     }
 
     if (index === st.cur) {
