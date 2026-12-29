@@ -36,10 +36,6 @@ node_modules/
 dist/
 .DS_Store
 .pnpm-store/
-
-# 评估素材视频（大文件不入库；句单/脚本/报告入库，golden 备份在 cli/tests/fixtures/）
-eval/*.mp4
-
 # 验证产物（截图 / 模型缓存 / 测试输出，每次走查重新生成）
 .verify/
 .pipcache/

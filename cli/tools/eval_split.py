@@ -1,17 +1,17 @@
 #!/usr/bin/env python
-"""断句回归基准脚本：fresh payload vs 用户校对 golden 句单（可复算、可当回归闸门）。
+"""断句回归基准脚本：fresh payload vs golden 句单（可复算、可当回归闸门）。
 
-由一次性评估产物 eval/_eval.py 提升而来：口径不变（IoU 贪心配对、规范化 token、
+由一次性评估脚本提升而来：口径不变（IoU 贪心配对、规范化 token、
 SequenceMatcher 词级 diff、偏差 = fresh − golden），输出收敛为回归摘要；头部内嵌
-1.mp4 基线常量并逐项对比，--check 时任一指标越过验收红线 → 退出码 1。
+一段 4 分 47 秒测试素材的基线常量并逐项对比，--check 时任一指标越过验收红线 → 退出码 1。
 
-用法（仓库根目录，golden 夹具备份在 cli/tests/fixtures/golden-1mp4.sentences.json）：
+用法（评估产物不入库，自行指定本地路径）：
     cd cli && .venv/bin/python tools/eval_split.py \
-        --fresh ../eval/_fresh.json --golden ../eval/1.sentences.json
+        --fresh <fresh.json> --golden <golden.json>
     cd cli && .venv/bin/python tools/eval_split.py \
-        --fresh ../eval/_fresh-defense.json --golden ../eval/1.sentences.json --check
+        --fresh <fresh.json> --golden <golden.json> --check
 
-基线（2026-12-22，eval/eval-report.md：1.mp4，faster-whisper-small int8/cpu、
+基线（2026-12-22，本地评估记录：一段 4 分 47 秒素材，faster-whisper-small int8/cpu、
 默认参数、防线开启前的一次真实解析）：全局词级相似度 **0.993**（fresh 133 词 vs
 GT 135 词）、干净子集 start 中位|偏差| **250ms** / end 中位|·| **75ms**、
 fresh **33** 句（IoU 配对 30 对）。
@@ -24,7 +24,7 @@ fresh **33** 句（IoU 配对 30 对）。
 - 偏差 = fresh − golden（负 = 解析早于校对）；「干净子集」= 文本规范化一致的配对
   （剔除识别层词错位/漏词造成的结构性离群），基线中位数字出自干净子集。
 - 幻觉段扫描：fresh 中「词数==1 且 confidence < LOW_CONF_MAX_PROB(0.3)」的句，
-  低置信孤立词段防线开启后应为 0（见 split.py 防线与 eval-report.md「防线后复测」）。
+  低置信孤立词段防线开启后应为 0（见 split.py 防线与本地评估记录「防线后复测」）。
 """
 
 from __future__ import annotations
@@ -39,7 +39,7 @@ from pathlib import Path
 
 LOW_CONF_MAX_PROB = 0.3  # 与 split.py 防线阈值一致（幻觉段扫描用）
 
-# 1.mp4 基线（2026-12-22，防线开启前那次真实解析，见 eval/eval-report.md 基线一节）
+# 一段 4 分 47 秒测试素材基线（2026-12-22，防线开启前那次真实解析，见本地评估记录基线一节）
 BASELINE = {
     "fresh_sentences": 33,        # fresh 句数（防线前，含 2 个 "Then" 幻觉段）
     "paired": 30,                 # IoU 配对数（GT 30 句全覆盖）
@@ -47,7 +47,7 @@ BASELINE = {
     "clean_start_median_ms": 250,  # 干净子集 start 中位|偏差|
     "clean_end_median_ms": 75,    # 干净子集 end 中位|偏差|
 }
-# 防线后复测验收红线（eval-report.md「防线后复测」）：句数 33→≤31（幻觉段消除）、
+# 防线后复测验收红线（本地评估记录「防线后复测」）：句数 33→≤31（幻觉段消除）、
 # 相似度不退、边界中位不劣化
 EXPECTATIONS = {
     "max_fresh_sentences": 31,
@@ -234,7 +234,7 @@ def print_report(r: dict, fresh_path: Path, gold_path: Path) -> None:
          verdict(len(r["halluc"]) <= EXPECTATIONS["max_low_conf_single_word"], "期望 0")),
     ]
     print(line)
-    print("[基线对比] 基线 = 2026-12-22 防线开启前（eval-report.md）")
+    print("[基线对比] 基线 = 2026-12-22 防线开启前（本地评估记录）")
     print(f"  {'指标':<14}  {'基线':>6}  {'本次':>6}  判定")
     for name, base, cur, v in rows:
         print(f"  {name:<14}  {base:>6}  {cur:>6}  {v}")

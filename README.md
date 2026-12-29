@@ -49,7 +49,6 @@ serve 默认只监听本机 `127.0.0.1`。浏览器打开 <http://localhost:5180
 ├── web/        Vite + TypeScript 零框架前端；media 可播放探测、core 选句计划、components / storage / screens 分层
 ├── design/     design/redesign/direction-b 视觉事实源；direction-a 保留作对比稿
 ├── docs/       PRD、docs/design/interaction-spec.md、docs/design/redesign/ 实施计划（architecture-plan.md）
-├── eval/       解析质量评估（样例素材、评估脚本与报告）
 ├── scripts/    preflight.sh（端口预检与残留进程拦截）
 └── dev.sh      一键开发编排（并行启动 web + serve）
 ```
@@ -64,7 +63,7 @@ cd web && pnpm test                 # 前端单测（vitest run）
 cd web && pnpm typecheck            # 前端类型检查（tsc --noEmit）
 cd web && pnpm build                # 前端类型检查 + 产物构建（dist/）
 cd cli && .venv/bin/python -m unittest discover -s tests    # CLI 单测
-cd cli && ./prep.sh ../eval/1.mp4   # 命令行解析视频 → 句单 JSON
+cd cli && ./prep.sh /path/to/your.mp4   # 命令行解析视频 → 句单 JSON
 node e2e/acceptance.mjs             # E2E 验收（前置：web:5180 + serve:8765 常驻）
 ```
 
@@ -86,8 +85,6 @@ node e2e/acceptance.mjs             # E2E 验收（前置：web:5180 + serve:876
 | `design/redesign/direction-b/` | 选定视觉方向与六屏设计稿（视觉事实源） |
 | `docs/design/redesign/` | 实施计划与架构裁决（architecture-plan.md） |
 | `cli/README.md` | CLI 详细用法、参数、监听地址（安全默认）与故障排查 |
-| `eval/eval-report.md` | 解析质量评估报告 |
-
 ## 明确不做（当前承诺外）
 
 - 不做内容库 / 素材分发。

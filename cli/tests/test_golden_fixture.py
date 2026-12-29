@@ -1,7 +1,6 @@
-"""golden 基准夹具完整性：用户校对句单原样入库，防手滑改动（回归基准会失真）。
+"""golden 基准夹具完整性：合成句单防手滑改动（回归基准会失真）。
 
-夹具来源一行说明见 tests/fixtures/README.md；内容必须与 eval/1.sentences.json
-逐字节一致（复制时不改内容），这里只校验可加载与基本形状。
+合成夹具说明见 tests/fixtures/README.md；这里只校验可加载与基本形状。
 """
 
 import json

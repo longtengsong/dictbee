@@ -25,7 +25,7 @@ v2「语音停顿优先」的问题：强停顿可以把句子切在语法中间
           强停顿，或与前一词重叠/贴合——幻觉词时间戳被打乱的典型形态）、且与
           后一词的间隙 ≥ pause_split_ms（强停顿）」的段是识别层幻觉残片 → 并入
           前一段（文本追加、区间随之扩到覆盖它）；词流最开头无前段可并 → 直接
-          丢弃。动机与实测数字见 eval/eval-report.md：1.mp4 里 conf≈0.09 的
+          丢弃。动机与实测记录未入库：测试素材里 conf≈0.09 的
           "Then"×2 被 ASR 错位到上一句尾部（与前一词贴合、间隙恰为 0，与后一真词
           隔 9.5s/5.0s 强停顿），各自成段 → 多拆 2 句 + 文本错位 + start 大偏差。
           注意：并入可跨语法句（幻觉词的前一段在词流上就是前一句结尾），这是防线
@@ -202,7 +202,7 @@ def _isolated_by_strong_pauses(w: Word, prev_tail: Optional[list[Word]],
     前侧「不相连」= 词间隙 ≥ pause_split_ms（强停顿）**或** gap ≤ 0（与前一词
     重叠/贴合）：幻觉词常被识别层连同时间戳一起打乱，与前一词毫无间隙、却又与
     后一真词隔着数秒静音是其典型形态（1.mp4 两处 "Then" 实测与前一词 gap=0、
-    与后一词隔 9.5s/5.0s，见 eval-report.md「防线后复测」）；时间上不相连，
+    与后一词隔 9.5s/5.0s，见本地评估记录「防线后复测」）；时间上不相连，
     声学上更不会相连。小正间隙（0, pause_split_ms）说明该词紧跟前面的话音，
     不算孤立，不触发。
     后侧要求强停顿（与后一词间隙 ≥ pause_split_ms）：词流末尾没有后一词 → 不满足，
@@ -222,7 +222,7 @@ def _isolated_by_strong_pauses(w: Word, prev_tail: Optional[list[Word]],
 
 def _absorb_low_conf_isolated(chunk_parts: list[list[list[Word]]],
                               pause_split_ms: int) -> None:
-    """低置信孤立词段防线（原地修改 chunk_parts；动机与实测见 eval/eval-report.md）。
+    """低置信孤立词段防线（原地修改 chunk_parts；动机与实测记录未入库）。
 
     规则：一个「词数==1 且 词概率 < LOW_CONF_MAX_PROB、与前一词不相连（间隙
     ≥ pause_split_ms 的强停顿，或与前一词重叠/贴合）、且与后一词间隙

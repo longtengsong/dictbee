@@ -130,7 +130,7 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
                    help="低置信孤立词段防线（默认开启，--no-drop-low-conf 关闭回到防线前行为）："
                         "「词数==1 且 词概率 < 0.3 且与前/后一词间隙均 ≥ pauseSplitMs（两侧强停顿）」"
                         "的段按识别层幻觉残片处理——并入前一段（词流开头无前段则丢弃）；"
-                        "动机与实测数字见 eval/eval-report.md（1.mp4 的 \"Then\"×2 conf≈0.09 幻觉段）")
+                        "动机与实测记录未入库（测试素材的 \"Next\"×2 conf≈0.09 幻觉段）")
     p.add_argument("--initial-prompt", default=None,
                    help="可选：转写 initial_prompt（提示文本，引导模型输出风格/用语，如课文例句）")
     p.add_argument("--hotwords", default=None,

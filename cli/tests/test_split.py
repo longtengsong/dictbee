@@ -167,14 +167,14 @@ class TwoStage(unittest.TestCase):
     def test_1_pause_inside_sentence_splits_parts_with_group_marks(self):
         """句内强停顿拆段：句边界不动（仍 1 个语法句），段打同组标记。"""
         s = Seq()
-        words = [s.add("He"), s.add("turns"), s.add("right"), s.add("and"),
-                 s.add("Susu"), s.add("stops."),
-                 s.add("Let's", gap=9900),   # 语法句内强停顿：拆出的第 1 段
-                 s.add("go", gap=7680),      # 第二处强停顿：拆出的第 2 段
-                 s.add("there.", gap=200)]
+        words = [s.add("He"), s.add("turns"), s.add("left"), s.add("and"),
+                 s.add("Momo"), s.add("sits."),
+                 s.add("We'll", gap=9900),   # 语法句内强停顿：拆出的第 1 段
+                 s.add("run", gap=7680),     # 第二处强停顿：拆出的第 2 段
+                 s.add("now.", gap=200)]
         out = build_sentences(words, min_words=1)
         self.assertEqual([x["text"] for x in out],
-                         ["He turns right and Susu stops.", "Let's", "go there."])
+                         ["He turns left and Momo sits.", "We'll", "run now."])
         self.assertNotIn("groupId", out[0])  # 前一语法句整段未拆：不设组字段
         self.assertEqual(out[1]["groupId"], out[2]["groupId"])
         self.assertEqual(out[1]["groupId"], "g2")  # 语法句序号 1 起（含未拆句计数）
@@ -234,18 +234,18 @@ class TwoStage(unittest.TestCase):
     def test_6_merge_within_sentence_never_crosses_strong_pause(self):
         """同语法句内短段合并：被强停顿隔开的段不并回（句内静音不回流）。
 
-        合成复现 1.mp4 主回归：语法句内 9.9s 强停顿拆出的段即使只有 1 词也保留。
+        合成主回归场景：语法句内 9.9s 强停顿拆出的段即使只有 1 词也保留。
         """
         s = Seq()
-        words = [s.add("He"), s.add("turns"), s.add("right"), s.add("and"),
-                 s.add("Susu"), s.add("stops."),
-                 s.add("Let's", gap=9900),   # 强停顿拆出的短段
-                 s.add("go", gap=7680), s.add("there.", gap=200)]
+        words = [s.add("He"), s.add("turns"), s.add("left"), s.add("and"),
+                 s.add("Momo"), s.add("sits."),
+                 s.add("We'll", gap=9900),   # 强停顿拆出的短段
+                 s.add("run", gap=7680), s.add("now.", gap=200)]
         out = build_sentences(words)
         self.assertEqual([x["text"] for x in out],
-                         ["He turns right and Susu stops.", "Let's", "go there."])
+                         ["He turns left and Momo sits.", "We'll", "run now."])
         self.assertEqual(out[1]["groupId"], out[2]["groupId"])
-        self.assertEqual(out[1]["text"], "Let's")  # 段文本 = 实际转写，不改写标点
+        self.assertEqual(out[1]["text"], "We'll")  # 段文本 = 实际输入，不改写标点
 
     def test_7_sentence_inner_silence_below_pause_split(self):
         """不变量：任何输出句的句内最长词间隙 < pause_split_ms（强停顿必在段边界）。"""
@@ -477,23 +477,23 @@ class CapOverflowGrouping(unittest.TestCase):
 class LowConfIsolatedDefense(unittest.TestCase):
     """低置信孤立词段防线：「词数==1 且 词概率 < 0.3 且两侧词间隙 ≥ pauseSplitMs」的段。
 
-    动机（1.mp4 实测，见 eval/eval-report.md）：ASR 把 94.3s/240.6s 的句首词 "Then"
+    动机（实测记录未入库）：ASR 把 94.3s/240.6s 的句首词 "Next"
     错位到上一句尾部（conf≈0.086/0.089），两侧 9.5s/5.0s 强停顿使其各自成段
     → 多拆 2 句 + 文本错位。防线默认开启；关闭（drop_low_conf=False）= 防线前行为。
     """
 
     def then_scene(self, start_ms=80000):
-        """合成复刻 1.mp4 "Then" 场景：conf 0.086，与前词间隙 9.5s、与后词 5.0s。"""
+        """合成复刻 "Next" 场景：conf 0.086，与前词间隙 9.5s、与后词 5.0s。"""
         s = Seq(start_ms=start_ms)
-        return s, [s.add("and"), s.add("turn"), s.add("left."),
-                   s.add("Then", gap=9500, dur=1870, p=0.086),  # 错位幻觉词
-                   s.add("Susu", gap=5000), s.add("stops.")]
+        return s, [s.add("and"), s.add("turn"), s.add("back."),
+                   s.add("Next", gap=9500, dur=1870, p=0.086),  # 错位幻觉词
+                   s.add("Momo", gap=5000), s.add("sits.")]
 
     def test_1_then_hallucination_absorbed_into_previous_sentence(self):
         """复刻 "Then" 场景：并入前一句（文本追加、区间扩到覆盖），不再单独成段。"""
-        s, words = self.then_scene()  # "Then" = [91000, 92870]
+        s, words = self.then_scene()  # "Next" = [91000, 92870]
         out = build_sentences(words)
-        self.assertEqual([x["text"] for x in out], ["and turn left. Then", "Susu stops."])
+        self.assertEqual([x["text"] for x in out], ["and turn back. Next", "Momo sits."])
         self.assertEqual(out[0]["endMs"], 92870 + PAD_MS)  # 区间扩到覆盖幻觉词
         self.assertNotIn("groupId", out[0])  # 前句仍是单段语法句
         self.assertNotIn("groupId", out[1])  # 幻觉段被吸收后剩单段 → 组标记消失
@@ -504,19 +504,19 @@ class LowConfIsolatedDefense(unittest.TestCase):
         """--no-drop-low-conf（drop_low_conf=False）：完全回到防线前行为（幻觉段仍在）。"""
         s, words = self.then_scene()
         out = build_sentences(words, drop_low_conf=False)
-        self.assertEqual([x["text"] for x in out], ["and turn left.", "Then", "Susu stops."])
-        self.assertEqual(out[1]["text"], "Then")
+        self.assertEqual([x["text"] for x in out], ["and turn back.", "Next", "Momo sits."])
+        self.assertEqual(out[1]["text"], "Next")
         self.assertEqual(out[1]["groupId"], "g2")
         self.assertEqual((out[1]["partIndex"], out[1]["partCount"]), (1, 2))
         self.assertAlmostEqual(out[1]["confidence"], 0.086, places=4)
 
     def test_3_normal_confidence_then_not_killed(self):
-        """反例：句首 "Then" 词概率 0.9（正常词），即使两侧强停顿也不触发。"""
+        """反例：句首 "Next" 词概率 0.9（正常词），即使两侧强停顿也不触发。"""
         s = Seq()
-        words = [s.add("Go."), s.add("Then", gap=1200, p=0.9),
-                 s.add("turn", gap=1100), s.add("left.")]
+        words = [s.add("Run."), s.add("Next", gap=1200, p=0.9),
+                 s.add("turn", gap=1100), s.add("back.")]
         out = build_sentences(words, min_words=1)
-        self.assertEqual([x["text"] for x in out], ["Go.", "Then", "turn left."])
+        self.assertEqual([x["text"] for x in out], ["Run.", "Next", "turn back."])
 
     def test_4_low_conf_without_strong_pauses_no_trigger(self):
         """反例：词概率 < 0.3 但两侧间隙 < pauseSplitMs（非孤立）→ 不触发，走原流水线。"""
@@ -528,10 +528,10 @@ class LowConfIsolatedDefense(unittest.TestCase):
     def test_5_stream_head_without_previous_dropped(self):
         """句首无前段：词流最开头的低置信孤立段直接丢弃，后续句不受影响。"""
         s = Seq()
-        words = [s.add("Then", p=0.086), s.add("Susu", gap=5000), s.add("stops."),
+        words = [s.add("Next", p=0.086), s.add("Momo", gap=5000), s.add("sits."),
                  s.add("Next", gap=200), s.add("one", gap=200), s.add("here.", gap=200)]
         out = build_sentences(words, min_words=1)
-        self.assertEqual([x["text"] for x in out], ["Susu stops.", "Next one here."])
+        self.assertEqual([x["text"] for x in out], ["Momo sits.", "Next one here."])
         self.assertEqual([x["index"] for x in out], [0, 1])  # 序号连续，不留空洞
 
     def test_6_fully_dropped_chunk_leaves_no_group_id_hole(self):
@@ -584,27 +584,27 @@ class LowConfIsolatedDefense(unittest.TestCase):
         out = build_sentences(words, min_words=1, drop_low_conf=False)
         self.assertEqual([x["text"] for x in out], ["one", "um", "two three."])
 
-    def test_11_real_1mp4_shape_abutting_then_absorbed(self):
-        """复刻 1.mp4 真实词流形态：幻觉词与前一词贴合（gap=0，非强停顿）、
+    def test_11_real_1mp4_shape_abutting_next_absorbed(self):
+        """复刻合成词流形态：幻觉词与前一词贴合（gap=0，非强停顿）、
         与后一真词隔 9.5s 强停顿 → 仍触发并入（时间戳被打乱也是「不相连」）。
 
-        数字取自 1.mp4 复测词流：right. 末词 end=84130，Then [84130,85550]
-        conf=0.0855（与前一词 gap=0），Susu start=95040（后侧间隙 9490ms）。
+        数字取自实测复测词流的同构场景：left. 末词 end=84130，Next [84130,85550]
+        conf=0.0855（与前一词 gap=0），Momo start=95040（后侧间隙 9490ms）。
         """
         s = Seq(start_ms=80000)
-        words = [s.add("At"), s.add("the"), s.add("hospital,"), s.add("she"),
-                 s.add("turns"), s.add("right.", gap=200, dur=1430),
-                 s.add("Then", gap=0, dur=1420, p=0.0855),  # 与前一词贴合（gap=0）
-                 s.add("Susu", gap=9490), s.add("stops.", gap=200)]
+        words = [s.add("By"), s.add("the"), s.add("river,"), s.add("it"),
+                 s.add("turns"), s.add("left.", gap=200, dur=1430),
+                 s.add("Next", gap=0, dur=1420, p=0.0855),  # 与前一词贴合（gap=0）
+                 s.add("Momo", gap=9490), s.add("sits.", gap=200)]
         out = build_sentences(words)
         self.assertEqual([x["text"] for x in out],
-                         ["At the hospital, she turns right. Then", "Susu stops."])
+                         ["By the river, it turns left. Next", "Momo sits."])
         self.assertEqual(out[0]["endMs"], 85550 + PAD_MS)  # 区间扩到覆盖幻觉词（=85850）
         self.assertNotIn("groupId", out[0])
         self.assertNotIn("groupId", out[1])
         out_off = build_sentences(words, drop_low_conf=False)
         self.assertEqual([x["text"] for x in out_off],
-                         ["At the hospital, she turns right.", "Then", "Susu stops."])
+                         ["By the river, it turns left.", "Next", "Momo sits."])
         self.assertEqual(out_off[1]["groupId"], "g2")  # 关闭防线：幻觉段仍在
 
     def test_12_small_positive_gap_low_conf_word_kept(self):

@@ -1,0 +1,286 @@
+{
+  "format": "dictbee.sentences",
+  "version": 2,
+  "generator": {
+    "tool": "dictbee-web",
+    "toolVersion": "0.1.0",
+    "engine": "faster-whisper",
+    "model": "small",
+    "language": "en",
+    "device": "cpu",
+    "computeType": "int8"
+  },
+  "media": {
+    "fileName": "1.mp4",
+    "durationMs": 286998,
+    "sizeBytes": 6906826
+  },
+  "options": {
+    "pauseSplitMs": 900,
+    "padStartMs": 150,
+    "maxWords": 30,
+    "maxSec": 20,
+    "minWords": 3,
+    "dropLowConf": true
+  },
+  "sentences": [
+    {
+      "index": 0,
+      "startMs": 110,
+      "endMs": 2190,
+      "text": "Where does it run?",
+      "confidence": 0.8634,
+      "source": "asr"
+    },
+    {
+      "index": 1,
+      "startMs": 11420,
+      "endMs": 15120,
+      "text": "Momo walks home each evening.",
+      "confidence": 0.869,
+      "source": "asr"
+    },
+    {
+      "index": 2,
+      "startMs": 26160,
+      "endMs": 28180,
+      "text": "Where does it run?",
+      "confidence": 0.9829,
+      "source": "asr"
+    },
+    {
+      "index": 3,
+      "startMs": 34960,
+      "endMs": 36800,
+      "text": "We can't say.",
+      "confidence": 0.8865,
+      "source": "asr"
+    },
+    {
+      "index": 4,
+      "startMs": 43300,
+      "endMs": 46220,
+      "text": "We'll check again tomorrow.",
+      "confidence": 0.9739,
+      "source": "asr"
+    },
+    {
+      "index": 5,
+      "startMs": 53260,
+      "endMs": 58040,
+      "text": "Momo walks right down to the garden.",
+      "confidence": 0.9653,
+      "source": "asr"
+    },
+    {
+      "index": 6,
+      "startMs": 68860,
+      "endMs": 72520,
+      "text": "It turns back soon.",
+      "confidence": 0.8802,
+      "source": "user"
+    },
+    {
+      "index": 7,
+      "startMs": 80040,
+      "endMs": 85620,
+      "text": "By the river, It turns left.",
+      "confidence": 0.9951,
+      "source": "user"
+    },
+    {
+      "index": 8,
+      "startMs": 94310,
+      "endMs": 97550,
+      "text": "Next Momo sits.",
+      "confidence": 0.9913,
+      "source": "user"
+    },
+    {
+      "index": 9,
+      "startMs": 104650,
+      "endMs": 106730,
+      "text": "We'll run now!",
+      "confidence": 0.7261,
+      "source": "user"
+    },
+    {
+      "index": 10,
+      "startMs": 112710,
+      "endMs": 116890,
+      "text": "Run right down to the garden.",
+      "confidence": 0.9278,
+      "source": "user"
+    },
+    {
+      "index": 11,
+      "startMs": 126340,
+      "endMs": 128960,
+      "text": "Next turn back.",
+      "confidence": 0.9218,
+      "groupId": "g11",
+      "partIndex": 1,
+      "partCount": 2,
+      "source": "user"
+    },
+    {
+      "index": 12,
+      "startMs": 136700,
+      "endMs": 140600,
+      "text": "Turn left by the river.",
+      "confidence": 0.9312,
+      "groupId": "g11",
+      "partIndex": 2,
+      "partCount": 2,
+      "source": "user"
+    },
+    {
+      "index": 13,
+      "startMs": 162490,
+      "endMs": 166490,
+      "text": "My dog sees us each week.",
+      "confidence": 0.9514,
+      "source": "asr"
+    },
+    {
+      "index": 14,
+      "startMs": 175210,
+      "endMs": 178410,
+      "text": "It's our kind neighbor!",
+      "confidence": 0.9591,
+      "source": "user"
+    },
+    {
+      "index": 15,
+      "startMs": 186910,
+      "endMs": 189130,
+      "text": "Where does it run?",
+      "confidence": 0.9382,
+      "source": "asr"
+    },
+    {
+      "index": 16,
+      "startMs": 189890,
+      "endMs": 195070,
+      "text": "Our dog Momo walks home each evening!",
+      "confidence": 0.934,
+      "source": "user"
+    },
+    {
+      "index": 17,
+      "startMs": 196070,
+      "endMs": 198690,
+      "text": "Where does it run?",
+      "confidence": 0.7512,
+      "source": "asr"
+    },
+    {
+      "index": 18,
+      "startMs": 200160,
+      "endMs": 201960,
+      "text": "We can't say.",
+      "confidence": 0.9456,
+      "source": "asr"
+    },
+    {
+      "index": 19,
+      "startMs": 204460,
+      "endMs": 207660,
+      "text": "We'll check again tomorrow.",
+      "confidence": 0.9257,
+      "source": "asr"
+    },
+    {
+      "index": 20,
+      "startMs": 218920,
+      "endMs": 222620,
+      "text": "Run right down to the garden.",
+      "confidence": 0.9294,
+      "source": "asr"
+    },
+    {
+      "index": 21,
+      "startMs": 222960,
+      "endMs": 227460,
+      "text": "It turns back soon.",
+      "confidence": 0.8491,
+      "groupId": "g20",
+      "partIndex": 1,
+      "partCount": 2,
+      "source": "user"
+    },
+    {
+      "index": 22,
+      "startMs": 229730,
+      "endMs": 231830,
+      "text": "By the river.",
+      "confidence": 0.9927,
+      "groupId": "g20",
+      "partIndex": 2,
+      "partCount": 2,
+      "source": "user"
+    },
+    {
+      "index": 23,
+      "startMs": 234010,
+      "endMs": 236810,
+      "text": "It turns left.",
+      "confidence": 0.7605,
+      "groupId": "g21",
+      "partIndex": 1,
+      "partCount": 2,
+      "source": "user"
+    },
+    {
+      "index": 24,
+      "startMs": 240560,
+      "endMs": 243360,
+      "text": "Next Momo sits.",
+      "confidence": 0.8298,
+      "groupId": "g21",
+      "partIndex": 2,
+      "partCount": 2,
+      "source": "user"
+    },
+    {
+      "index": 25,
+      "startMs": 244220,
+      "endMs": 246420,
+      "text": "We'll run now!",
+      "confidence": 0.9429,
+      "source": "user"
+    },
+    {
+      "index": 26,
+      "startMs": 251160,
+      "endMs": 255120,
+      "text": "Run right down to the garden.",
+      "confidence": 0.7985,
+      "source": "user"
+    },
+    {
+      "index": 27,
+      "startMs": 256520,
+      "endMs": 263860,
+      "text": "Next turn back. Turn left by the river.",
+      "confidence": 0.8484,
+      "source": "user"
+    },
+    {
+      "index": 28,
+      "startMs": 274350,
+      "endMs": 278510,
+      "text": "My dog sees us each week.",
+      "confidence": 0.8541,
+      "source": "user"
+    },
+    {
+      "index": 29,
+      "startMs": 279010,
+      "endMs": 282110,
+      "text": "It's our kind neighbor!",
+      "confidence": 0.9831,
+      "source": "user"
+    }
+  ]
+}
