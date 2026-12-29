@@ -98,11 +98,13 @@ uv run dictbee-prep ~/Desktop/1.mp4          # 产出 ~/Desktop/1.sentences.json
 
 ```bash
 cd cli && .venv/bin/python -m dictbee_cli serve            # http://127.0.0.1:8765，model=small
-# 或：.venv/bin/dictbee-serve --model small --port 8765 [--model-dir 本地模型目录]
+# 或：.venv/bin/dictbee-serve --model small --port 8765 [--model-dir 本地模型目录] [--web-dir 目录]
 ```
 
 | 端点 | 语义 |
 |---|---|
+| `GET /` | 同源托管的 `index.html`（仅在静态目录可用时） |
+| `GET /<静态路径>` | 同源托管静态文件；目录、越界与未知路径返回 4xx，不列表 |
 | `GET /api/ping` | 探活 `{"tool":"dictbee-cli","version":…,"model":…}` |
 | `POST /api/parse` | multipart 上传（字段名 `file`，可选 `pauseSplitMs/maxWords/maxSec/minWords/padStartMs/initialPrompt/hotwords`）→ `{"jobId":"j1"}` |
 | `GET /api/jobs/<id>` | 进度 `{"phase":"queued\|decode\|transcribe\|build\|done\|error\|cancelled","pct":0-100,"etaSec":…,"error":null}` |
@@ -111,6 +113,22 @@ cd cli && .venv/bin/python -m dictbee_cli serve            # http://127.0.0.1:87
 | `GET /api/jobs` | 未完成 job 列表（home「解析中」卡片轮询） |
 
 浏览器来源经 Origin 白名单校验（本地 dev 回环 / 局域网 http / GitHub Pages），响应按来源回显 `Access-Control-Allow-Origin` 并带 `Vary: Origin`。单 job 串行执行（同一时刻最多 1 个转写，其余排队）；job 在内存（serve 重启即失，前端 ping 失败→重连后引导重传）；临时文件在结果被取走或 24h 后清理；进度同时打在 stderr（`[serve] job=j1 phase=… pct=…`）。
+
+### 同源托管 web/dist
+
+serve 启动时自动查找静态目录：显式 `--web-dir` → PyInstaller 冻结包 `sys._MEIPASS/web/dist` → 仓库 `web/dist`；都找不到时仅提供 API，并打印一行 `[serve] 未找到 web/dist…`。目录命中与显式 `--web-dir` 都要求存在 `index.html`；显式路径不是目录或缺它时立即以参数错误退出（码 2）。**只把 `--web-dir` 指向构建产物目录**：指向 `/` 或 `~` 会把该目录下所有常规文件暴露给本机（配 `--host 0.0.0.0`/`::` 则对局域网暴露）。静态目录可用时，`GET /` 返回 `index.html`；普通文件按显式 MIME 表回显，带 `Cache-Control: no-cache`、`X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`CSP frame-ancestors 'none'` 与 `Referrer-Policy: no-referrer`，且不回显 CORS 头。目录、目录尾斜杠、`..`、控制字符和越界符号链接返回 4xx，不列目录。
+
+**同源 dist 必须以 base `/` 构建**：`cd web && VITE_BASE=/ pnpm build`（不要带 `GITHUB_REPOSITORY`）。Pages 产物引用 `/dictbee/…`，由 serve 根路径访问会 404；Pages 站本身行为不变。桌面式地址是 `http://127.0.0.1:<port>/?cliPort=<port>`；只要端口不是 8765，**必须**带 `?cliPort=`。
+
+桌面端（M1/M2）编程接入：
+
+```python
+manager = JobManager(model="tiny", model_dir="models/faster-whisper-tiny")
+threading.Thread(target=manager.worker_loop, daemon=True).start()
+srv = make_server(manager, "127.0.0.1", 0, web_dir=resolve_web_dir())
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+port = srv.server_address[1]
+```
 
 curl 走一遍：
 
@@ -229,4 +247,7 @@ VAD 完全没检出语音块（或块全为数字静音）时，改用全音频 
 
 ```bash
 cd cli && .venv/bin/python -m unittest discover -s tests -v
+cd ..
+# 同源托管 E2E：先 `cd web && VITE_BASE=/ pnpm build`，本机有 Chromium（可用 CHROME_BIN 指定）
+node e2e/same-origin.mjs
 ```

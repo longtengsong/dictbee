@@ -75,6 +75,8 @@ class VadVerdict:
 
 
 def eprint(msg: str) -> None:
+    if sys.stderr is None:  # PyInstaller --windowed：显式 no-op，别让 print 回落到 stdout
+        return
     print(msg, file=sys.stderr, flush=True)
 
 

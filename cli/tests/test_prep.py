@@ -6,6 +6,7 @@
 
 import contextlib
 import io
+import sys
 import unittest.mock as mock
 import unittest
 import numpy as np
@@ -21,9 +22,11 @@ from dictbee_cli.dictbee_prep import (
     VadVerdict,
     assess_vad,
     build_payload_with_pause,
+    eprint,
     parse_args,
     transcribe_words,
 )
+from dictbee_cli.server import joblog
 from dictbee_cli.split import Word
 
 
@@ -41,6 +44,31 @@ def run_fake_transcribe(fake, args, verdict=None, log=None):
         for patch in patches:
             stack.enter_context(patch)
         return transcribe_words(fake, args, Path("a.mp4"), log=log)
+
+
+class EprintTest(unittest.TestCase):
+    """stderr 缺失时进度输出必须静默退化，不写 stdout、不抛异常。"""
+
+    def test_eprint_is_noop_when_stderr_is_none(self):
+        stdout = io.StringIO()
+        with mock.patch.object(sys, "stderr", None), \
+             contextlib.redirect_stdout(stdout):
+            eprint("x")
+        self.assertEqual(stdout.getvalue(), "")
+
+    def test_eprint_writes_normal_stderr_line(self):
+        stderr = io.StringIO()
+        with mock.patch.object(sys, "stderr", stderr):
+            eprint("x")
+        self.assertEqual(stderr.getvalue(), "x\n")
+
+    def test_joblog_is_noop_when_stderr_is_none(self):
+        job = mock.Mock(id="j1", phase="queued", pct=0.0)
+        stdout = io.StringIO()
+        with mock.patch.object(sys, "stderr", None), \
+             contextlib.redirect_stdout(stdout):
+            joblog(job)
+        self.assertEqual(stdout.getvalue(), "")
 
 
 class ArgFloorTest(unittest.TestCase):

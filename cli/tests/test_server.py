@@ -5,7 +5,11 @@
 
 import inspect
 import http.client
+import contextlib
+import io
 import json
+import os
+import signal
 import socket
 import tempfile
 import threading
@@ -182,6 +186,537 @@ class JobArgsGuardTest(unittest.TestCase):
         """v2 不读 gapMs；旧客户端若仍发送该字段，忽略而非入兼容分支。"""
         job = self.mgr.create("gap.mp4", b"\x00data", {"gapMs": "600"})
         self.assertFalse(hasattr(job.args, "gap_ms"))
+
+
+class ResolveWebDirTest(unittest.TestCase):
+    """静态站点目录解析：explicit --web-dir 优先，冻结包与仓库 dist 依次兜底。"""
+
+    def test_explicit_dir_wins_over_frozen_bundle(self):
+        with tempfile.TemporaryDirectory() as bundle, \
+             tempfile.TemporaryDirectory() as repo:
+            explicit = Path(bundle) / "a"
+            explicit.mkdir()
+            (explicit / "index.html").write_bytes(b"<html></html>")
+            (Path(bundle) / "web" / "dist").mkdir(parents=True)
+            with mock.patch.object(server.sys, "frozen", True, create=True), \
+                 mock.patch.object(server.sys, "_MEIPASS", bundle, create=True), \
+                 mock.patch.object(server, "__file__", str(Path(repo) / "cli" / "dictbee_cli" / "server.py")):
+                self.assertEqual(server.resolve_web_dir(str(explicit)), explicit.resolve())
+
+    def test_explicit_missing_or_file_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            file_path = Path(tmp) / "not-a-dir.html"
+            file_path.write_bytes(b"")
+            for explicit in (Path(tmp) / "missing", file_path):
+                with self.assertRaises(ValueError) as cm:
+                    server.resolve_web_dir(str(explicit))
+                self.assertIn("--web-dir 不是目录：", str(cm.exception))
+
+    def test_frozen_bundle_candidate_preferred_when_repo_missing(self):
+        with tempfile.TemporaryDirectory() as bundle, \
+             tempfile.TemporaryDirectory() as repo:
+            bundled = Path(bundle) / "web" / "dist"
+            bundled.mkdir(parents=True)
+            (bundled / "index.html").write_bytes(b"<html></html>")
+            with mock.patch.object(server.sys, "frozen", True, create=True), \
+                 mock.patch.object(server.sys, "_MEIPASS", bundle, create=True), \
+                 mock.patch.object(server, "__file__", str(Path(repo) / "cli" / "dictbee_cli" / "server.py")):
+                self.assertEqual(server.resolve_web_dir(), bundled.resolve())
+
+    def test_repo_dist_candidate_resolved(self):
+        with tempfile.TemporaryDirectory() as repo:
+            repo_dist = Path(repo) / "web" / "dist"
+            repo_dist.mkdir(parents=True)
+            (repo_dist / "index.html").write_bytes(b"<html></html>")
+            with mock.patch.object(server.sys, "frozen", False, create=True), \
+                 mock.patch.object(server, "__file__", str(Path(repo) / "cli" / "dictbee_cli" / "server.py")):
+                self.assertEqual(server.resolve_web_dir(), repo_dist.resolve())
+
+    def test_returns_none_when_no_candidate_exists(self):
+        with tempfile.TemporaryDirectory() as bundle, \
+             tempfile.TemporaryDirectory() as repo:
+            with mock.patch.object(server.sys, "frozen", True, create=True), \
+                 mock.patch.object(server.sys, "_MEIPASS", bundle, create=True), \
+                 mock.patch.object(server, "__file__", str(Path(repo) / "cli" / "dictbee_cli" / "server.py")):
+                self.assertIsNone(server.resolve_web_dir())
+
+    def test_explicit_dir_without_index_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            noindex = Path(tmp) / "noindex"
+            noindex.mkdir()
+            with self.assertRaises(ValueError):
+                server.resolve_web_dir(str(noindex))
+
+    def test_auto_detection_skips_dist_without_index(self):
+        with tempfile.TemporaryDirectory() as repo:
+            repo_dist = Path(repo) / "web" / "dist"
+            repo_dist.mkdir(parents=True)
+            with mock.patch.object(server.sys, "frozen", False, create=True), \
+                 mock.patch.object(server, "__file__", str(Path(repo) / "cli" / "dictbee_cli" / "server.py")):
+                self.assertIsNone(server.resolve_web_dir())
+
+    def test_unresolvable_home_is_value_error_and_main_exits_2(self):
+        with self.assertRaises(ValueError):
+            server.resolve_web_dir("~no-such-user-xyz/dist")
+        with mock.patch.object(server, "make_server") as make_server_mock, \
+             mock.patch.object(server, "JobManager") as job_manager_mock, \
+             mock.patch.object(server.threading, "Thread"), \
+             contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as cm:
+                server.main(["--web-dir", "~no-such-user-xyz/dist"])
+        self.assertEqual(cm.exception.code, 2)
+        make_server_mock.assert_not_called()
+        job_manager_mock.assert_not_called()
+
+
+class StaticHostingTest(unittest.TestCase):
+    """同源静态托管：MIME、安全拒绝、CORS 退化与 no-web-dir API 兼容。"""
+
+    def setUp(self):
+        self.mgr = JobManager(tmp_root=Path(self.enterContext(
+            tempfile.TemporaryDirectory())))
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.dist = self.root / "dist"
+        self.index = b"<!doctype html><title>dictbee</title>"
+        self.app_js = b"console.log('app');\n"
+        self.nested = b"nested text\n"
+        self.secret = b"top-secret\n"
+        (self.dist / "assets").mkdir(parents=True)
+        (self.dist / "sub").mkdir()
+        (self.dist / "index.html").write_bytes(self.index)
+        (self.dist / "assets" / "app.js").write_bytes(self.app_js)
+        (self.dist / "assets" / "app.mjs").write_bytes(self.app_js)
+        (self.dist / "style.css").write_bytes(b"body{color:#000}\n")
+        (self.dist / "icon.svg").write_bytes(b"<svg/>")
+        (self.dist / "f.woff2").write_bytes(b"woff2")
+        (self.dist / "data.json").write_bytes(b'{"ok":true}')
+        (self.dist / "bin.dat").write_bytes(b"\x00\x01binary\xff")
+        (self.dist / "sub" / "nested.txt").write_bytes(self.nested)
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "secret.txt").write_bytes(self.secret)
+        try:
+            (self.dist / "assets" / "out.js").symlink_to(outside / "secret.txt")
+            (self.dist / "assets" / "in.js").symlink_to(self.dist / "assets" / "app.js")
+        except OSError:
+            self.skipTest("本环境不支持创建符号链接")
+        self.srv = make_server(self.mgr, "127.0.0.1", 0, web_dir=self.dist)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def tearDown(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+        server.Handler.timeout = 30
+
+    def raw_get(self, path, headers=None, srv=None):
+        return self.raw_request("GET", path, headers=headers, srv=srv)
+
+    def raw_request(self, method, path, headers=None, srv=None):
+        target = srv or self.srv
+        conn = http.client.HTTPConnection(
+            "127.0.0.1", target.server_address[1], timeout=5)
+        try:
+            conn.request(method, path, headers=headers or {})
+            response = conn.getresponse()
+            body = response.read()
+            return response.status, dict(response.headers), body
+        finally:
+            conn.close()
+
+    def socket_get(self, path="/", timeout=3.0):
+        request = (
+            f"GET {path} HTTP/1.1\r\n"
+            "Host: 127.0.0.1\r\n"
+            "Connection: close\r\n\r\n"
+        ).encode("ascii")
+        sock = socket.create_connection(
+            ("127.0.0.1", self.srv.server_address[1]), timeout=timeout)
+        out = []
+        closed = False
+        try:
+            sock.sendall(request)
+            sock.settimeout(timeout)
+            while True:
+                try:
+                    chunk = sock.recv(4096)
+                except socket.timeout:
+                    break
+                except (ConnectionResetError, BrokenPipeError):
+                    closed = True
+                    break
+                if not chunk:
+                    closed = True
+                    break
+                out.append(chunk)
+            if not closed:
+                sock.settimeout(0.2)
+                try:
+                    closed = sock.recv(1) == b""
+                except socket.timeout:
+                    closed = False
+        finally:
+            sock.close()
+        return b"".join(out), closed
+
+    def test_root_serves_index_with_static_headers(self):
+        status, headers, body = self.raw_get("/")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["Content-Type"], "text/html; charset=utf-8")
+        self.assertEqual(headers["Cache-Control"], "no-cache")
+        self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
+        self.assertEqual(headers["Content-Length"], str(len(self.index)))
+        self.assertEqual(body, self.index)
+        self.assertNotIn("Access-Control-Allow-Origin", headers)
+        self.assertNotIn("Vary", headers)
+
+    def test_index_html_serves_html(self):
+        status, headers, body = self.raw_get("/index.html")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["Content-Type"], "text/html; charset=utf-8")
+        self.assertEqual(body, self.index)
+
+    def test_js_mime_for_js_and_mjs(self):
+        for path in ("/assets/app.js", "/assets/app.mjs"):
+            with self.subTest(path=path):
+                status, headers, _ = self.raw_get(path)
+                self.assertEqual(status, 200)
+                self.assertEqual(headers["Content-Type"], "text/javascript; charset=utf-8")
+
+    def test_static_mime_types(self):
+        expected = {
+            "/style.css": "text/css; charset=utf-8",
+            "/icon.svg": "image/svg+xml",
+            "/data.json": "application/json; charset=utf-8",
+            "/f.woff2": "font/woff2",
+            "/bin.dat": "application/octet-stream",
+        }
+        for path, content_type in expected.items():
+            with self.subTest(path=path):
+                status, headers, _ = self.raw_get(path)
+                self.assertEqual(status, 200)
+                self.assertEqual(headers["Content-Type"], content_type)
+
+    def test_query_string_is_ignored(self):
+        status, _, body = self.raw_get("/index.html?v=1")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, self.index)
+
+    def test_percent_encoded_path_is_decoded(self):
+        status, headers, body = self.raw_get("/%61ssets/app.js")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["Content-Type"], "text/javascript; charset=utf-8")
+        self.assertEqual(body, self.app_js)
+
+    def test_dot_and_empty_segments_are_filtered(self):
+        for path in ("/./index.html", "//index.html"):
+            with self.subTest(path=path):
+                status, headers, body = self.raw_get(path)
+                self.assertEqual(status, 200)
+                self.assertEqual(headers["Content-Type"], "text/html; charset=utf-8")
+                self.assertEqual(body, self.index)
+
+    def test_missing_file_is_plain_404_no_store(self):
+        status, headers, body = self.raw_get("/nope.js")
+        self.assertEqual(status, 404)
+        self.assertTrue(headers["Content-Type"].startswith("text/plain"))
+        self.assertEqual(headers["Cache-Control"], "no-store")
+        self.assertEqual(body.decode("utf-8"), "未找到")
+        self.assertNotIn("Access-Control-Allow-Origin", headers)
+
+    def test_directory_paths_are_not_listed(self):
+        for path in ("/assets", "/assets/", "/index.html/", "/sub/"):
+            with self.subTest(path=path):
+                status, _, body = self.raw_get(path)
+                self.assertEqual(status, 404)
+                self.assertNotIn("app.js", body.decode("utf-8"))
+                self.assertNotIn("nested.txt", body.decode("utf-8"))
+
+    def test_parent_segments_rejected(self):
+        for path in ("/../outside/secret.txt", "/assets/../index.html"):
+            with self.subTest(path=path):
+                status, _, body = self.raw_get(path)
+                self.assertEqual(status, 400)
+                self.assertEqual(body.decode("utf-8"), "非法路径")
+                self.assertNotIn("secret", body.decode("utf-8"))
+
+    def test_encoded_parent_segments_rejected(self):
+        for path in ("/%2e%2e/outside/secret.txt", "/..%2foutside%2fsecret.txt"):
+            with self.subTest(path=path):
+                status, _, body = self.raw_get(path)
+                self.assertEqual(status, 400)
+                self.assertEqual(body.decode("utf-8"), "非法路径")
+
+    def test_nul_and_control_characters_rejected(self):
+        for path in ("/index.html%00.js", "/%00", "/%0a"):
+            with self.subTest(path=path):
+                status, _, body = self.raw_get(path)
+                self.assertEqual(status, 400)
+                self.assertEqual(body.decode("utf-8"), "非法路径")
+
+    def test_backslash_rejected(self):
+        status, _, body = self.raw_get("/..%5coutside%5csecret.txt")
+        self.assertEqual(status, 400)
+        self.assertEqual(body.decode("utf-8"), "非法路径")
+
+    def test_escaping_symlink_is_not_served(self):
+        status, _, body = self.raw_get("/assets/out.js")
+        self.assertEqual(status, 404)
+        self.assertEqual(body.decode("utf-8"), "未找到")
+        self.assertNotIn("secret", body.decode("utf-8"))
+
+    def test_in_root_symlink_is_served(self):
+        status, headers, body = self.raw_get("/assets/in.js")
+        self.assertEqual(status, 200)
+        self.assertTrue(headers["Content-Type"].startswith("text/javascript"))
+        self.assertEqual(body, self.app_js)
+
+    def test_api_paths_remain_json(self):
+        for path in ("/api/nope", "/api"):
+            with self.subTest(path=path):
+                status, headers, body = self.raw_get(path)
+                payload = json.loads(body)
+                self.assertEqual(status, 404)
+                self.assertIn("application/json", headers["Content-Type"])
+                self.assertTrue(payload["error"].startswith("未知路径："))
+
+    def test_same_loopback_origin_gets_no_cors(self):
+        port = self.srv.server_address[1]
+        status, headers, _ = self.raw_get(
+            "/", headers={"Origin": f"http://127.0.0.1:{port}"})
+        self.assertEqual(status, 200)
+        self.assertNotIn("Access-Control-Allow-Origin", headers)
+        self.assertNotIn("Vary", headers)
+
+    def test_disallowed_origin_rejected_json(self):
+        status, headers, body = self.raw_get(
+            "/", headers={"Origin": "https://evil.example"})
+        self.assertEqual(status, 403)
+        self.assertIn("application/json", headers["Content-Type"])
+        self.assertTrue(json.loads(body)["error"].startswith("Origin 不被允许"))
+
+    def test_without_web_dir_api_fallback_is_preserved(self):
+        fallback = make_server(self.mgr, "127.0.0.1", 0)
+        threading.Thread(target=fallback.serve_forever, daemon=True).start()
+        try:
+            for path in ("/", "/nope"):
+                status, headers, body = self.raw_get(path, srv=fallback)
+                self.assertEqual(status, 404)
+                self.assertIn("application/json", headers["Content-Type"])
+                self.assertEqual(json.loads(body)["error"], f"未知路径：{path}")
+            status, _, body = self.raw_get("/api/ping", srv=fallback)
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(body)["tool"], "dictbee-cli")
+        finally:
+            fallback.shutdown()
+            fallback.server_close()
+
+    def test_post_root_remains_json_when_web_dir_present(self):
+        status, headers, body = self.raw_request("POST", "/")
+        self.assertEqual(status, 404)
+        self.assertIn("application/json", headers["Content-Type"])
+        self.assertTrue(json.loads(body)["error"].startswith("未知路径："))
+
+    def test_make_server_rejects_missing_web_dir(self):
+        with self.assertRaises(ValueError) as cm:
+            make_server(self.mgr, "127.0.0.1", 0, web_dir=Path("/nonexistent"))
+        self.assertIn("web_dir 不是目录：", str(cm.exception))
+
+    def test_make_server_rejects_dist_without_index(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            empty_dist = Path(tmp) / "dist"
+            empty_dist.mkdir()
+            with mock.patch.object(server, "ThreadingHTTPServer") as server_cls:
+                with self.assertRaises(ValueError):
+                    make_server(self.mgr, "127.0.0.1", 0, web_dir=empty_dist)
+            server_cls.assert_not_called()
+
+    def test_main_web_dir_validation_exits_before_server(self):
+        with mock.patch.object(server, "make_server") as make_server_mock, \
+             mock.patch.object(server, "JobManager") as job_manager_mock, \
+             contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as cm:
+                server.main(["--web-dir", "/nonexistent/x"])
+        self.assertEqual(cm.exception.code, 2)
+        make_server_mock.assert_not_called()
+        job_manager_mock.assert_not_called()
+
+    def test_missing_dist_prints_hint_without_same_origin_url(self):
+        logs: list[str] = []
+        fake_server = mock.MagicMock()
+        fake_server.server_address = ("127.0.0.1", 0)
+        with tempfile.TemporaryDirectory() as repo, \
+             mock.patch.object(server.sys, "frozen", False, create=True), \
+             mock.patch.object(server, "__file__",
+                               str(Path(repo) / "cli" / "dictbee_cli" / "server.py")), \
+             mock.patch.object(server, "JobManager") as job_manager_mock, \
+             mock.patch.object(server, "make_server", return_value=fake_server) as make_server_mock, \
+             mock.patch.object(server, "eprint", side_effect=logs.append):
+            self.assertEqual(server.main([]), 0)
+        manager = job_manager_mock.return_value
+        self.assertIn(server.WEB_DIR_MISSING_HINT, logs)
+        # WEB_DIR_MISSING_HINT 本身含「同源页面」说明文字；这里锁定唯一的同源短语
+        # 只能来自提示，而任何监听行都不得带可打开的 cliPort URL。
+        self.assertTrue(all("cliPort" not in line for line in logs))
+        self.assertEqual([line for line in logs if "同源页面" in line],
+                         [server.WEB_DIR_MISSING_HINT])
+        self.assertIsNone(make_server_mock.call_args.kwargs["web_dir"])
+        manager.cleanup_tmp.assert_called_once_with()
+
+    def test_existing_dist_prints_same_origin_and_static_path(self):
+        logs: list[str] = []
+        fake_server = mock.MagicMock()
+        fake_server.server_address = ("127.0.0.1", 0)
+        with tempfile.TemporaryDirectory() as repo:
+            repo_dist = Path(repo) / "web" / "dist"
+            repo_dist.mkdir(parents=True)
+            (repo_dist / "index.html").write_bytes(b"<html></html>")
+            with mock.patch.object(server.sys, "frozen", False, create=True), \
+                 mock.patch.object(server, "__file__",
+                                   str(Path(repo) / "cli" / "dictbee_cli" / "server.py")), \
+                 mock.patch.object(server, "JobManager") as job_manager_mock, \
+                 mock.patch.object(server, "make_server", return_value=fake_server) as make_server_mock, \
+                 mock.patch.object(server.threading, "Thread"), \
+                 mock.patch.object(server, "eprint", side_effect=logs.append):
+                self.assertEqual(server.main([]), 0)
+        manager = job_manager_mock.return_value
+        self.assertNotIn(server.WEB_DIR_MISSING_HINT, logs)
+        self.assertTrue(any("http://127.0.0.1:0/?cliPort=0" in line and
+                            str(repo_dist.resolve()) in line for line in logs))
+        self.assertEqual(make_server_mock.call_args.kwargs["web_dir"],
+                         repo_dist.resolve())
+        manager.cleanup_tmp.assert_called_once_with()
+
+    def test_listen_line_host_follows_server_address(self):
+        expected = {
+            "::1": "http://[::1]:0/?cliPort=0",
+            "192.168.1.5": "http://192.168.1.5:0/?cliPort=0",
+            "0.0.0.0": "http://127.0.0.1:0/?cliPort=0",
+            "": "http://127.0.0.1:0/?cliPort=0",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            dist = Path(tmp) / "dist"
+            dist.mkdir()
+            (dist / "index.html").write_bytes(b"<html></html>")
+            for host, url in expected.items():
+                with self.subTest(host=host):
+                    logs = []
+                    fake_server = mock.MagicMock()
+                    fake_server.server_address = (host, 0)
+                    with mock.patch.object(server, "JobManager"), \
+                         mock.patch.object(server, "make_server", return_value=fake_server), \
+                         mock.patch.object(server.threading, "Thread"), \
+                         mock.patch.object(server, "eprint", side_effect=logs.append):
+                        self.assertEqual(server.main(["--web-dir", str(dist)]), 0)
+                    self.assertTrue(any(url in line for line in logs), logs)
+
+    def test_mid_response_oserror_closes_without_double_write(self):
+        stderr = io.StringIO()
+        with mock.patch.object(server.shutil, "copyfileobj",
+                               side_effect=ConnectionAbortedError()), \
+             contextlib.redirect_stderr(stderr):
+            out, closed = self.socket_get("/")
+        self.assertEqual(out.count(b"HTTP/1.1 "), 1)
+        self.assertTrue(closed)
+        self.assertNotIn("Traceback", stderr.getvalue())
+
+    def test_open_oserror_returns_single_json_404_without_traceback(self):
+        stderr = io.StringIO()
+        with mock.patch("pathlib.Path.open", side_effect=OSError("gone")), \
+             contextlib.redirect_stderr(stderr):
+            out, _ = self.socket_get("/")
+        self.assertEqual(out.count(b"HTTP/1.1 "), 1)
+        self.assertTrue(out.startswith(b"HTTP/1.1 404"))
+        head, _, body = out.partition(b"\r\n\r\n")
+        headers = {}
+        for line in head.split(b"\r\n")[1:]:
+            name, _, value = line.partition(b":")
+            headers[name.strip().lower()] = value.strip()
+        self.assertIn(b"application/json", headers[b"content-type"])
+        self.assertIn("未找到".encode("utf-8"), body)
+        self.assertNotIn("Traceback", stderr.getvalue())
+        self.assertNotIn("UnboundLocalError", stderr.getvalue())
+
+    def test_sigterm_runs_finally_and_exits_143(self):
+        old_int = signal.getsignal(signal.SIGINT)
+        old_term = signal.getsignal(signal.SIGTERM)
+        mgr = mock.MagicMock()
+        fake_server = mock.MagicMock()
+        fake_server.server_address = ("127.0.0.1", 0)
+
+        def trigger_sigterm_safely():
+            if signal.getsignal(signal.SIGTERM) is signal.SIG_DFL:
+                self.fail("SIGTERM handler 未安装：默认处置会杀死测试进程")
+            os.kill(os.getpid(), signal.SIGTERM)
+
+        fake_server.serve_forever.side_effect = trigger_sigterm_safely
+        try:
+            with mock.patch.object(server, "JobManager", return_value=mgr), \
+                 mock.patch.object(server, "make_server", return_value=fake_server), \
+                 mock.patch.object(server.threading, "Thread"), \
+                 mock.patch.object(server, "eprint"):
+                with self.assertRaises(SystemExit) as cm:
+                    server.main([])
+            self.assertEqual(cm.exception.code, 143)
+            mgr.cleanup_tmp.assert_called_once()
+            fake_server.server_close.assert_called_once_with()
+        finally:
+            signal.signal(signal.SIGINT, old_int)
+            signal.signal(signal.SIGTERM, old_term)
+
+    def test_end_headers_broken_pipe_does_not_raise_or_traceback(self):
+        stderr = io.StringIO()
+        with mock.patch.object(server.Handler, "end_headers",
+                               side_effect=BrokenPipeError()), \
+             contextlib.redirect_stderr(stderr):
+            out, closed = self.socket_get("/")
+        self.assertLessEqual(out.count(b"HTTP/1.1 "), 1)
+        self.assertNotIn("Traceback", stderr.getvalue())
+
+    def test_4xx_write_failure_only_closes_connection(self):
+        stderr = io.StringIO()
+        with mock.patch.object(server.Handler, "end_headers",
+                               side_effect=BrokenPipeError()), \
+             contextlib.redirect_stderr(stderr):
+            out, closed = self.socket_get("/nope.js")
+        self.assertLessEqual(out.count(b"HTTP/1.1 "), 1)
+        self.assertNotIn("Traceback", stderr.getvalue())
+
+    def test_server_header_is_dictbee_serve(self):
+        for path in ("/", "/api/ping"):
+            with self.subTest(path=path):
+                _, headers, _ = self.raw_get(path)
+                self.assertEqual(headers["Server"], "dictbee-serve")
+                self.assertNotIn("Python/", headers["Server"])
+
+    def test_static_200_has_frame_protection_headers(self):
+        _, headers, _ = self.raw_get("/")
+        self.assertEqual(headers["X-Frame-Options"], "DENY")
+        self.assertEqual(headers["Content-Security-Policy"],
+                         "frame-ancestors 'none'")
+        self.assertEqual(headers["Referrer-Policy"], "no-referrer")
+
+    def test_idle_connection_is_reclaimed(self):
+        server.Handler.timeout = 0.5
+        idle_srv = make_server(self.mgr, "127.0.0.1", 0)
+        threading.Thread(target=idle_srv.serve_forever, daemon=True).start()
+        sock = socket.create_connection(
+            ("127.0.0.1", idle_srv.server_address[1]), timeout=3)
+        try:
+            sock.settimeout(3)
+            self.assertEqual(sock.recv(1), b"")
+        finally:
+            sock.close()
+            idle_srv.shutdown()
+            idle_srv.server_close()
+
+    def test_head_is_left_as_stdlib_501(self):
+        status, _, _ = self.raw_request("HEAD", "/")
+        self.assertEqual(status, 501)
+
+    def test_static_4xx_has_nosniff(self):
+        status, headers, _ = self.raw_get("/nope.js")
+        self.assertEqual(status, 404)
+        self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
 
 
 class HttpLayerTest(unittest.TestCase):

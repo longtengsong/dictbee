@@ -4,6 +4,7 @@
 响应按来源回显 Access-Control-Allow-Origin 并带 Vary: Origin；
 预检另带 Access-Control-Allow-Private-Network: true（兼容旧 PNA 引擎，非安全边界），
 数据 JSON（UTF-8）；错误返回 {"error": "人话信息"} + 4xx/5xx。
+web_dir 存在时同源托管静态文件（规则见 resolve_static_path）。
 约束：单 job 串行（1 个 worker 线程排队执行）；job 在内存（重启即失，前端以 ping 探测）；
 临时文件在 result 被取走或 24h 后清理；取消为段粒度协作取消（stdlib 无线程 terminate）。
 进度经 stderr 结构化行（[serve] job=<id> phase=… pct=…）供外部轮询，HTTP /api/jobs/<id> 为准。
@@ -15,10 +16,13 @@ from __future__ import annotations
 import argparse
 import atexit
 import json
+import os
 import queue
 import re
 import shutil
+import signal
 import socket
+import sys
 import tempfile
 import threading
 import time
@@ -26,6 +30,7 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Optional
+from urllib.parse import unquote
 
 from . import __version__
 from .contract import validate_payload
@@ -57,6 +62,7 @@ ORIGIN_LAN = re.compile(
     rf"|[A-Za-z0-9-]+)"
     rf"{_PORT}$")
 ORIGIN_PAGES = re.compile(r"^https://[A-Za-z0-9-]+\.github\.io$")
+WEB_DIR_MISSING_HINT = "[serve] 未找到 web/dist：仅提供 API（同源页面需先 cd web && pnpm build）"
 
 
 def origin_allowed(origin: Optional[str]) -> bool:
@@ -75,6 +81,61 @@ class _HttpError(Exception):
         super().__init__(message)
         self.code = code
         self.message = message
+
+
+STATIC_MIME = {
+    ".html": "text/html; charset=utf-8", ".htm": "text/html; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".json": "application/json; charset=utf-8", ".map": "application/json; charset=utf-8",
+    ".txt": "text/plain; charset=utf-8", ".webmanifest": "application/manifest+json",
+    ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+    ".gif": "image/gif", ".webp": "image/webp", ".ico": "image/x-icon", ".avif": "image/avif",
+    ".woff2": "font/woff2", ".woff": "font/woff", ".ttf": "font/ttf", ".otf": "font/otf",
+    ".wasm": "application/wasm",
+}
+
+
+def resolve_web_dir(explicit: Optional[str] = None) -> Optional[Path]:
+    """静态目录优先级：显式 --web-dir（不存在直接 ValueError，不静默降级）
+    → PyInstaller 冻结包 sys._MEIPASS/web/dist → 仓库 web/dist（server.py 上两级）→ None（纯 API）。"""
+    if explicit is not None:
+        try:
+            candidate = Path(explicit).expanduser()
+        except RuntimeError as e:
+            raise ValueError(f"--web-dir 无法解析：{explicit}") from None
+        if not candidate.is_dir():
+            raise ValueError(f"--web-dir 不是目录：{candidate}")
+        if not (candidate / "index.html").is_file():
+            raise ValueError(f"--web-dir 不是静态站点目录（缺 index.html）：{candidate}")
+        return candidate.resolve()
+    candidates: list[Path] = []
+    if getattr(sys, "frozen", False) and getattr(sys, "_MEIPASS", None):
+        candidates.append(Path(sys._MEIPASS) / "web" / "dist")
+    candidates.append(Path(__file__).resolve().parents[2] / "web" / "dist")
+    return next((candidate.resolve() for candidate in candidates
+                 if (candidate / "index.html").is_file()), None)
+
+
+def resolve_static_path(web_dir: Path, path: str) -> Path:
+    """去 query 的 URL path → web_dir 内的常规文件。非法 → _HttpError(400)；不存在 / 目录 / 越界 → _HttpError(404)。web_dir 须已 resolve()。"""
+    decoded = unquote(path)
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in decoded):
+        raise _HttpError(400, "非法路径")
+    if decoded != "/" and decoded.endswith("/"):
+        raise _HttpError(404, "未找到")
+    parts = decoded.split("/")
+    if any(p == ".." or "\\" in p for p in parts):
+        raise _HttpError(400, "非法路径")
+    rel = [p for p in parts if p not in ("", ".")]
+    target = web_dir.joinpath(*(rel or ["index.html"]))
+    try:
+        resolved = target.resolve(strict=True)
+    except (OSError, RuntimeError):
+        raise _HttpError(404, "未找到") from None
+    if not resolved.is_relative_to(web_dir) or not resolved.is_file():
+        raise _HttpError(404, "未找到")
+    return resolved
 
 
 def joblog(job: "Job", msg: str = "") -> None:
@@ -169,7 +230,14 @@ class JobManager:
         self.q: queue.Queue[Job] = queue.Queue()
         self._seq = 0
         self.model = None  # 惰性加载的 WhisperModel
-        self.tmp_root = Path(tmp_root or tempfile.mkdtemp(prefix="dictbee-serve-"))
+        if tmp_root is None:
+            # 先注册路径级 atexit 再建目录：SIGINT 命中初始化窗口也不会留下 dictbee-serve-*。
+            self.tmp_root = Path(tempfile.gettempdir()) / (
+                f"dictbee-serve-{os.getpid()}-{time.time_ns()}")
+            atexit.register(shutil.rmtree, self.tmp_root, True)
+            self.tmp_root.mkdir(mode=0o700)
+        else:
+            self.tmp_root = Path(tmp_root)
         atexit.register(self.cleanup_tmp)
 
     # ---- 入队 / 状态 ----
@@ -347,7 +415,13 @@ def ping_payload(manager: JobManager) -> dict:
 
 class Handler(BaseHTTPRequestHandler):
     manager: JobManager
+    web_dir: Optional[Path] = None
     protocol_version = "HTTP/1.1"
+    timeout = 30
+    server_version = "dictbee-serve"
+
+    def version_string(self) -> str:
+        return self.server_version
 
     def _send(self, code: int, obj: dict | list) -> None:
         data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
@@ -406,8 +480,54 @@ class Handler(BaseHTTPRequestHandler):
         elif m := re.fullmatch(r"/api/jobs/([^/]+)", path):
             st = mgr.status(m.group(1))
             self._send(200, st) if st is not None else self._send(404, {"error": f"job 不存在：{m.group(1)}"})
-        else:
+        elif path == "/api" or path.startswith("/api/"):
             self._send(404, {"error": f"未知路径：{path}"})
+        else:
+            self._serve_static(path)
+
+    def _serve_static(self, path: str) -> None:
+        if self.web_dir is None:
+            self._send(404, {"error": f"未知路径：{path}"})
+            return
+        try:
+            target = resolve_static_path(self.web_dir, path)
+        except _HttpError as e:
+            self._send_static_error(e)
+            return
+        try:
+            f = target.open("rb")
+        except OSError:
+            self._send(404, {"error": "未找到"})
+            return
+
+        with f:
+            try:
+                size = os.fstat(f.fileno()).st_size
+                self.send_response(200)
+                self.send_header("Content-Type", STATIC_MIME.get(target.suffix.lower(), "application/octet-stream"))
+                self.send_header("Content-Length", str(size))
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("X-Frame-Options", "DENY")
+                self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
+                self.send_header("Referrer-Policy", "no-referrer")
+                self.end_headers()
+                shutil.copyfileobj(f, self.wfile)
+            except OSError:  # 响应可能已开始：只能断开，绝不写第二个响应
+                self.close_connection = True
+
+    def _send_static_error(self, e: _HttpError) -> None:
+        body = e.message.encode("utf-8")
+        try:
+            self.send_response(e.code)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(body)
+        except OSError:
+            self.close_connection = True
 
     def do_POST(self) -> None:  # noqa: N802
         if self._reject_origin():
@@ -464,14 +584,19 @@ class DualStackHTTPServer(ThreadingHTTPServer):
 
 
 def make_server(manager: JobManager, host: str = DEFAULT_HOST,
-                port: int = DEFAULT_PORT) -> ThreadingHTTPServer:
+                port: int = DEFAULT_PORT, *, web_dir: Optional[Path] = None) -> ThreadingHTTPServer:
     """按显式 host 建服务；默认 127.0.0.1 仅本机 IPv4 回环。
 
     显式 "::" 走双栈任意接口（::1 与 IPv4 映射 127.0.0.1 皆可达，也对局域网开放）；
     0.0.0.0 是 IPv4 任意接口，保留给可信局域网 / iPad 访问。历史回归里的 localhost→::1
     假阴性已由前端 client.ts 固定 127.0.0.1 字面量解决，localhost 只作备用候选。
     """
+    if web_dir is not None and not Path(web_dir).is_dir():
+        raise ValueError(f"web_dir 不是目录：{web_dir}")
+    if web_dir is not None and not (Path(web_dir) / "index.html").is_file():
+        raise ValueError(f"web_dir 不是静态站点目录（缺 index.html）：{web_dir}")
     Handler.manager = manager
+    Handler.web_dir = Path(web_dir).resolve() if web_dir is not None else None
     srv: ThreadingHTTPServer
     if ":" in host:
         try:
@@ -484,7 +609,20 @@ def make_server(manager: JobManager, host: str = DEFAULT_HOST,
     return srv
 
 
+def _exit_on_term(signum: int, _frame: object) -> None:
+    """SIGTERM → SystemExit(128+signum)：让 main() 的 finally / atexit 正常跑 cleanup_tmp。"""
+    raise SystemExit(128 + signum)
+
+
 def main(argv: Optional[list[str]] = None) -> int:
+    """CLI 入口；安装 SIGINT/SIGTERM 处置，须在主线程调用。
+
+    编程接入（M1）直接用 make_server()，不会安装这些处置，不受影响。
+    """
+    # 无 job-control 的编排器会 spawn 出继承 SIGINT=SIG_IGN 的 serve；CLI 需要可靠走
+    # KeyboardInterrupt → finally → cleanup_tmp，所以入口恢复 Python 默认语义。
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    signal.signal(signal.SIGTERM, _exit_on_term)
     p = argparse.ArgumentParser(prog="dictbee-serve",
                                 description="DictBee serve：本机 HTTP 解析服务（§4.5），供网页导入页调用。")
     p.add_argument("--host", default=DEFAULT_HOST,
@@ -494,15 +632,31 @@ def main(argv: Optional[list[str]] = None) -> int:
     p.add_argument("--model", choices=["tiny", "base", "small", "medium"], default="small",
                    help="本服务固定使用的模型档位（默认 small；ping 会回显）")
     p.add_argument("--model-dir", help="本地模型目录（离线预置，跳过下载）")
+    p.add_argument("--web-dir", help="静态站点目录；默认按冻结包 web/dist → 仓库 web/dist 查找")
     args = p.parse_args(argv)
+    try:
+        web_dir = resolve_web_dir(args.web_dir)
+    except ValueError as e:
+        p.error(str(e))
+    if web_dir is None:
+        eprint(WEB_DIR_MISSING_HINT)
     warning = host_warning(args.host)
     if warning:
         eprint(warning)
     manager = JobManager(model=args.model, model_dir=args.model_dir)
     threading.Thread(target=manager.worker_loop, daemon=True).start()
-    srv = make_server(manager, args.host, args.port)
-    shown = listening_urls(args.host, args.port)
-    eprint(f"[serve] listening {shown}（model={args.model}，Ctrl-C 退出）")
+    srv = make_server(manager, args.host, args.port, web_dir=web_dir)
+    port = srv.server_address[1]
+    bind_host = srv.server_address[0]
+    same_origin_host = ("127.0.0.1" if bind_host in ("", "0.0.0.0", "::")
+                        else f"[{bind_host}]" if ":" in bind_host else bind_host)
+    if web_dir is not None:
+        eprint(f"[serve] listening {listening_urls(args.host, port)}"
+               f"（model={args.model}，同源页面 http://{same_origin_host}:{port}/?cliPort={port}，"
+               f"静态 {web_dir}，Ctrl-C 退出）")
+    else:
+        eprint(f"[serve] listening {listening_urls(args.host, port)}"
+               f"（model={args.model}，Ctrl-C 退出）")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

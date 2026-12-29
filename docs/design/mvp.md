@@ -52,6 +52,7 @@
 未知路由由 `web/src/router.ts:63`–`:92` 重定向到 `/home`。
 - 构建：`pnpm build` 执行 TypeScript 检查与 Vite 构建。
 - 前端只访问静态资源和本机/局域网 CLI serve；业务数据不出设备。
+- serve 可同源托管 `web/dist`；桌面端（PyInstaller onedir + pywebview）加载 `http://127.0.0.1:<port>/?cliPort=<port>`。GitHub Pages 站保留为 demo + 下载入口，行为不变。
 
 ## 2. 模块与依赖方向
 
@@ -266,7 +267,7 @@ DB 名 `dictbee`，版本 `2`。打开升级时先删除全部旧 object store�
 
 ```
 cd cli && .venv/bin/dictbee-prep <media> [-o out.json] [one-shot options]
-cd cli && .venv/bin/dictbee-serve [--host 127.0.0.1] [--port 8765] [--model small] [--model-dir dir]
+cd cli && .venv/bin/dictbee-serve [--host 127.0.0.1] [--port 8765] [--model small] [--model-dir dir] [--web-dir dir]
 ```
 
 one-shot 参数（`cli/dictbee_cli/dictbee_prep.py:99`–`:140`）：
@@ -290,7 +291,7 @@ one-shot 参数（`cli/dictbee_cli/dictbee_prep.py:99`–`:140`）：
 | `--model-dir` | — | 本地模型目录 |
 | `--overwrite` | 关 | 覆盖输出文件 |
 
-serve 启动参数（`cli/dictbee_cli/server.py:487`–`:496`）只有 `--host`、`--port`、`--model`、`--model-dir`。`--host` 默认 `127.0.0.1`，仅本机 IPv4 回环（无鉴权，不对局域网开放）；显式 `::` 为双栈任意接口、`0.0.0.0` 为 IPv4 任意接口，均对局域网开放，仅供可信网络下的 iPad / 局域网访问，启动时 stderr 警告（`server.py:449`–`:513`）。
+serve 启动参数（`cli/dictbee_cli/server.py:617`–`:635`）只有 `--host`、`--port`、`--model`、`--model-dir`、`--web-dir`。`--host` 默认 `127.0.0.1`，仅本机 IPv4 回环（无鉴权，不对局域网开放）；显式 `::` 为双栈任意接口、`0.0.0.0` 为 IPv4 任意接口，均对局域网开放，仅供可信网络下的 iPad / 局域网访问，启动时 stderr 警告（`server.py:617`–`:667`）。
 
 退出码：`0` 成功；`2` 参数或文件错误；`3` 解码失败；`4` 模型加载或下载失败（`dictbee_prep.py:29`）。
 
@@ -324,24 +325,25 @@ serve 启动参数（`cli/dictbee_cli/server.py:487`–`:496`）只有 `--host`�
 
 ### 4.5 serve HTTP API
 
-实现事实源：`cli/dictbee_cli/server.py`。默认端口 `8765`；浏览器来源经 Origin 白名单校验——本地 dev 回环（任意端口）、局域网 http（RFC1918 / 链路本地 / `*.local` / `*.home.arpa`）与 `https://<user>.github.io` 放行并回显 `Access-Control-Allow-Origin` + `Vary: Origin`，其余（含 `null`）403 且不带 CORS 头；无 Origin 的非浏览器请求放行（`origin_allowed`，`:62`–`:70`）。预检另带 `Access-Control-Allow-Private-Network: true`（兼容旧 PNA 引擎，非安全边界）。JSON 错误形如 `{"error": "人话信息"}`（docstring `:1`–`:11`；`_send` / `_body` / `_reject_origin` / `do_OPTIONS` `:352`–`:392`）。白名单是纵深防御而非鉴权：放行所有 `*.github.io`（含他人站点），同账号项目站同源不受 CORS 约束；真正边界是浏览器本地网络权限提示，Safari 无此提示。
+实现事实源：`cli/dictbee_cli/server.py`。默认端口 `8765`；浏览器来源经 Origin 白名单校验——本地 dev 回环（任意端口）、局域网 http（RFC1918 / 链路本地 / `*.local` / `*.home.arpa`）与 `https://<user>.github.io` 放行并回显 `Access-Control-Allow-Origin` + `Vary: Origin`，其余（含 `null`）403 且不带 CORS 头；无 Origin 的非浏览器请求放行（`origin_allowed`，`:68`–`:76`）。预检另带 `Access-Control-Allow-Private-Network: true`（兼容旧 PNA 引擎，非安全边界）。JSON 错误形如 `{"error": "人话信息"}`（docstring `:1`–`:12`；`_send` / `_body` / `_reject_origin` / `do_OPTIONS` `:426`–`:466`）。所有响应标识 `Server: dictbee-serve`，空闲连接 30 秒超时（Handler `:416`–`:424`）。`web_dir` 由 `resolve_web_dir` 解析：显式站点目录 → 冻结包 `sys._MEIPASS/web/dist` → 仓库 `web/dist` → None（纯 API）；命中都要求 `index.html`，存在时由 `resolve_static_path` 安全映射并同源托管（`:99`–`:138`，响应见 `_serve_static` `:488`–`:530`）。静态 200 带安全头且无 CORS 头；错误边界保证响应开始后若遇 I/O 错误只断连，不写第二个响应。白名单是纵深防御而非鉴权：放行所有 `*.github.io`（含他人站点），同账号项目站同源不受 CORS 约束；真正边界是浏览器本地网络权限提示，Safari 无此提示。
 
 | 方法与路径 | 语义 |
 |---|---|
-| `OPTIONS` | CORS 预检：Origin 白名单外 → 403（无 CORS 头）；白名单内 → 204，回显 ACAO + `Vary: Origin` + PNA 兼容头（`:352`–`:392`） |
-| `GET /api/ping` | 返回 `{"tool","version","model"}`（`:344`–`:345`、`:399`–`:400`） |
-| `POST /api/parse` | multipart 上传；必须提供字段 `file`。可选字段：`vad`、`pauseSplitMs`、`maxWords`、`maxSec`、`minWords`、`padStartMs`、`initialPrompt`、`hotwords`；`vad` 仅接受空串/`auto`/`on`/`off`，空串按 `auto`。`dropLowConf` 是服务端固定默认开，不作为表单字段。成功返回 `{"jobId"}`；单文件 >2 GiB → 413，等待队列 >4 → 429（参数校验 `:195`–`:224`；上限落点 `create()` `:176`–`:191`、`_body()` `:367`–`:371`、`do_POST` 捕获 `:412`–`:443`；常量 `:46`–`:47`） |
-| `GET /api/jobs` | 列出未完成 job：`jobId, fileName, phase, pct`（`:263`–`:267`） |
-| `GET /api/jobs/<id>` | 返回 `phase, pct, etaSec, error`；不存在返回 404（`:226`–`:233`、`:406`–`:408`） |
-| `GET /api/jobs/<id>/result` | `done` 返回句单 JSON v2；`error/cancelled` 或未完成返回 409；不存在返回 404（`:235`–`:248`） |
-| `POST /api/jobs/<id>/cancel` | 请求取消；已结束返回 409；`queued` 直接转 `cancelled`；运行中设置协作取消标志（`:250`–`:261`） |
+| `OPTIONS` | CORS 预检：Origin 白名单外 → 403（无 CORS 头）；白名单内 → 204，回显 ACAO + `Vary: Origin` + PNA 兼容头（`:426`–`:466`） |
+| `GET /` / `GET /<静态路径>` | 仅 `web_dir` 存在时进入：`/` → `index.html`，普通文件按显式 MIME 表回显 `no-cache`、`X-Frame-Options: DENY`、`CSP frame-ancestors 'none'`、`Referrer-Policy: no-referrer`、`nosniff` 且无 CORS 头；目录/目录尾斜杠/越界/控制字符 4xx，不列表（`:120`–`:138`、`:468`–`:530`） |
+| `GET /api/ping` | 返回 `{"tool","version","model"}`（`:412`–`:413`） |
+| `POST /api/parse` | multipart 上传；必须提供字段 `file`。可选字段：`vad`、`pauseSplitMs`、`maxWords`、`maxSec`、`minWords`、`padStartMs`、`initialPrompt`、`hotwords`；`vad` 仅接受空串/`auto`/`on`/`off`，空串按 `auto`。`dropLowConf` 是服务端固定默认开，不作为表单字段。成功返回 `{"jobId"}`；单文件 >2 GiB → 413，等待队列 >4 → 429（参数校验 `:263`–`:292`；上限落点 `create()` `:244`–`:261`、`_body()` `:441`–`:445`、`do_POST` 捕获 `:532`–`:563`；常量 `:51`–`:52`） |
+| `GET /api/jobs` | 列出未完成 job：`jobId, fileName, phase, pct`（`:331`–`:335`） |
+| `GET /api/jobs/<id>` | 返回 `phase, pct, etaSec, error`；不存在返回 404（`:294`–`:301`、`:480`–`:484`） |
+| `GET /api/jobs/<id>/result` | `done` 返回句单 JSON v2；`error/cancelled` 或未完成返回 409；不存在返回 404（`:303`–`:316`） |
+| `POST /api/jobs/<id>/cancel` | 请求取消；已结束返回 409；`queued` 直接转 `cancelled`；运行中设置协作取消标志（`:318`–`:329`） |
 
-phase 枚举是 `queued | decode | transcribe | build | done | error | cancelled`；前四个未终态可进入 `GET /api/jobs`（`:44`、`:116`–`:132`）。
+phase 枚举是 `queued | decode | transcribe | build | done | error | cancelled`；前四个未终态可进入 `GET /api/jobs`（`:49`、`:170`–`:193`）。
 
-- 单 worker 串行消费；模型惰性加载并被所有 job 复用（`:161`–`:173`、`:311`–`:341`）。
-- 进度按已转写音频秒数 / 总时长估算；`etaSec` 由进度外推（`:285`–`:293`）。
-- 取消是段粒度协作取消：`transcribe_words` 在每个 segment 前检查标志，命中后抛出取消异常并标记 `cancelled`（`dictbee_prep.py:193`–`:223`；`server.py:327`、`:334`–`:335`）。
-- job 与临时文件在内存/临时目录管理。结果第一次被成功取走时删除临时文件；每 24 小时兜底清理；serve 退出时清理临时根；进程重启后内存 job 丢失（`:7`–`:9`、`:241`–`:244`、`:269`–`:277`、`:510`–`:512`）。
+- 单 worker 串行消费；模型惰性加载并被所有 job 复用（`:225`–`:232`、`:380`–`:409`）。
+- 进度按已转写音频秒数 / 总时长估算；`etaSec` 由进度外推（`:353`–`:361`）。
+- 取消是段粒度协作取消：`transcribe_words` 在每个 segment 前检查标志，命中后抛出取消异常并标记 `cancelled`（`dictbee_prep.py:233`–`:240`、`:297`–`:299`；`server.py:374`–`:377`、`:402`–`:403`）。
+- job 与临时文件在内存/临时目录管理。结果第一次被成功取走时删除临时文件；每 24 小时兜底清理；serve 退出时清理临时根；进程重启后内存 job 丢失（`:7`–`:10`、`:303`–`:313`、`:337`–`:345`、`:665`–`:666`）。
 - 前端探针超时 800ms；CLI 不可达时每 5 秒重试；解析进度轮询 1 秒（`web/src/cli/client.ts:18`–`:25`）。
 
 ## 5. 归一化、会话与检查

@@ -20,6 +20,17 @@ node e2e/acceptance.mjs
 
 完整验收以运行 summary 为准；本表 15 组对应最近一次全量 `Ran 183 cases`。回归命令见项目 `AGENTS.md`。退出码 `1` = 存在失败用例，`2` = 未找到 Chromium（见上）。
 
+## 同源托管
+
+`same-origin.mjs` 验证 `dictbee-serve` 托管 `web/dist` 后导入页可同源连接 CLI；`cdp.mjs` 是它复用的 Chromium/CDP harness（`acceptance.mjs` 仍保持独立）。
+
+```bash
+cd web && VITE_BASE=/ pnpm build
+cd .. && node e2e/same-origin.mjs
+```
+
+前置：base `/` 构建产物（Pages `/dictbee/` 产物会前置失败）、本机 Chromium（定位规则同上）、`cli/.venv/bin/python`。脚本自起 serve 与 Chromium，使用两个随机空闲 TCP 端口；不占用 acceptance 的 CDP :9223，也不依赖 :5180 / :8765 常驻。退出码：`0` 全部通过，`1` 存在失败或子进程启动失败，`2` 前置不满足。收到 `SIGINT` / `SIGTERM` 会走同一个幂等清理：serve 先收 `SIGINT` 以触发 `cleanup_tmp`，Chrome 收 `SIGTERM`，随后关闭 WebSocket 并删除临时浏览器目录。
+
 ## 覆盖范围
 
 | 组 | 用例数 | 测什么 |
