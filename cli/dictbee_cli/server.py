@@ -5,6 +5,7 @@
 约束：单 job 串行（1 个 worker 线程排队执行）；job 在内存（重启即失，前端以 ping 探测）；
 临时文件在 result 被取走或 24h 后清理；取消为段粒度协作取消（stdlib 无线程 terminate）。
 进度经 stderr 结构化行（[serve] job=<id> phase=… pct=…）供外部轮询，HTTP /api/jobs/<id> 为准。
+默认只监听 IPv4 回环（本服务无鉴权，不对局域网开放）；局域网 / 双栈需显式 opt-in。
 """
 
 from __future__ import annotations
@@ -36,6 +37,7 @@ from .dictbee_prep import (
     transcribe_words,
 )
 
+DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
 UNFINISHED_PHASES = ("queued", "decode", "transcribe", "build")
 JOB_TTL_S = 24 * 3600
@@ -44,6 +46,30 @@ JOB_TTL_S = 24 * 3600
 def joblog(job: "Job", msg: str = "") -> None:
     extra = f" {msg}" if msg else ""
     eprint(f"[serve] job={job.id} phase={job.phase} pct={job.pct:.0f}{extra}")
+
+
+def is_loopback_host(host: str) -> bool:
+    """只把明确的回环地址视为安全默认；:: 与 0.0.0.0 都是任意接口，必须显式 opt-in。"""
+    return host.casefold() in {"127.0.0.1", "::1", "localhost"}
+
+
+def host_warning(host: str) -> Optional[str]:
+    """非回环监听必须显式提示局域网风险；:: 额外说明它不只是回环。"""
+    if is_loopback_host(host):
+        return None
+    warning = f"[serve] 警告：监听 {host} 已对局域网开放且本服务无鉴权，仅在可信网络使用"
+    if host == "::":
+        warning += "（:: = 任意接口，不只是回环）"
+    return warning
+
+
+def listening_urls(host: str, port: int) -> str:
+    """按实际可达路径生成人话地址；:: 的 IPv4 映射路径固定显示 127.0.0.1。"""
+    if host == "::":
+        return f"http://127.0.0.1:{port} 与 http://[::1]:{port}"
+    if ":" in host:
+        return f"http://[{host}]:{port}"
+    return f"http://{host}:{port}"
 
 
 @dataclass
@@ -350,11 +376,10 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class DualStackHTTPServer(ThreadingHTTPServer):
-    """AF_INET6 + IPV6_V6ONLY=0：同一条 socket 同时接 ::1 与 127.0.0.1（macOS/主流 Linux 默认支持）。
+    """AF_INET6 + IPV6_V6ONLY=0：同一条 socket 监听任意接口（macOS/主流 Linux 默认支持）。
 
-    背景（用户环境实测回归）：默认 ThreadingHTTPServer 只绑 IPv4 127.0.0.1，而浏览器把 localhost
-    解析成 ::1（macOS 解析序 ::1 优先）时探针一律拒连（curl -6 → ECONNREFUSED），
-    导入页永远「CLI 未运行 · 每 5s 自动重试中」。双栈绑定后两条回环路径皆可达。
+    "::" 不是回环地址，而是 IPv6 any；IPV6_V6ONLY=0 还会接受 IPv4 映射地址，因此同时覆盖
+    ::1 与 127.0.0.1 两条回环路径，也对局域网开放。本服务无鉴权，所以默认不使用它。
     """
 
     address_family = socket.AF_INET6
@@ -367,9 +392,14 @@ class DualStackHTTPServer(ThreadingHTTPServer):
         super().server_bind()
 
 
-def make_server(manager: JobManager, host: str = "::", port: int = DEFAULT_PORT) -> ThreadingHTTPServer:
-    """默认 "::" 双栈监听：::1 与 127.0.0.1 同端口皆可达（探针/数据不再依赖 localhost 的解析方向）；
-    显式 IPv4 地址（如 0.0.0.0 供 iPad 局域网访问）仍走 IPv4 单栈；无 IPv6 栈的机器回落 127.0.0.1。"""
+def make_server(manager: JobManager, host: str = DEFAULT_HOST,
+                port: int = DEFAULT_PORT) -> ThreadingHTTPServer:
+    """按显式 host 建服务；默认 127.0.0.1 仅本机 IPv4 回环。
+
+    显式 "::" 走双栈任意接口（::1 与 IPv4 映射 127.0.0.1 皆可达，也对局域网开放）；
+    0.0.0.0 是 IPv4 任意接口，保留给可信局域网 / iPad 访问。历史回归里的 localhost→::1
+    假阴性已由前端 client.ts 固定 127.0.0.1 字面量解决，localhost 只作备用候选。
+    """
     Handler.manager = manager
     srv: ThreadingHTTPServer
     if ":" in host:
@@ -386,18 +416,21 @@ def make_server(manager: JobManager, host: str = "::", port: int = DEFAULT_PORT)
 def main(argv: Optional[list[str]] = None) -> int:
     p = argparse.ArgumentParser(prog="dictbee-serve",
                                 description="DictBee serve：本机 HTTP 解析服务（§4.5），供网页导入页调用。")
-    p.add_argument("--host", default="::",
-                   help='监听地址（默认 "::" 双栈：::1 与 127.0.0.1 皆可达；0.0.0.0 供局域网/iPad）')
+    p.add_argument("--host", default=DEFAULT_HOST,
+                   help="监听地址（默认 127.0.0.1 仅本机；:: 为双栈任意接口；"
+                        "0.0.0.0 供局域网/iPad——后两者均对局域网开放且无鉴权）")
     p.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"监听端口（默认 {DEFAULT_PORT}）")
     p.add_argument("--model", choices=["tiny", "base", "small", "medium"], default="small",
                    help="本服务固定使用的模型档位（默认 small；ping 会回显）")
     p.add_argument("--model-dir", help="本地模型目录（离线预置，跳过下载）")
     args = p.parse_args(argv)
+    warning = host_warning(args.host)
+    if warning:
+        eprint(warning)
     manager = JobManager(model=args.model, model_dir=args.model_dir)
     threading.Thread(target=manager.worker_loop, daemon=True).start()
     srv = make_server(manager, args.host, args.port)
-    shown = (f"http://127.0.0.1:{args.port} 与 http://[::1]:{args.port}" if args.host == "::"
-             else f"http://{args.host}:{args.port}")
+    shown = listening_urls(args.host, args.port)
     eprint(f"[serve] listening {shown}（model={args.model}，Ctrl-C 退出）")
     try:
         srv.serve_forever()

@@ -2,6 +2,7 @@
   "name": "dictbee",
   "private": true,
   "version": "0.1.0",
+  "license": "MIT",
   "description": "DictBee 英语听写 MVP · 根清单：在根目录 `pnpm dev` 一键同时起 web dev(:5180) 与 cli serve(:8765)",
   "scripts": {
     "dev": "./dev.sh"

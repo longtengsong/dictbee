@@ -3,6 +3,7 @@
 运行：cd cli && .venv/bin/python -m unittest tests.test_server -v
 """
 
+import inspect
 import json
 import socket
 import tempfile
@@ -13,6 +14,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from dictbee_cli import server
 from dictbee_cli.server import JobManager, make_server, parse_multipart
 
 FAKE_PAYLOAD = {
@@ -255,12 +257,41 @@ class HttpLayerTest(unittest.TestCase):
         self.assertEqual(cm.exception.code, 404)
 
 
-@unittest.skipUnless(socket.has_ipv6, "本机无 IPv6 栈")
-class DualStackBindTest(unittest.TestCase):
-    """默认 make_server 双栈监听（"::" + IPV6_V6ONLY=0）：::1 与 127.0.0.1 同端口 ping 都通。
+class LoopbackDefaultTest(unittest.TestCase):
+    """默认 make_server 只绑 IPv4 回环：::1 必须拒连，证明默认不是任意接口双栈。"""
 
-    回归背景（用户环境）：旧默认只绑 127.0.0.1，浏览器把 localhost 解析成 ::1 时探针一律
-    拒连（curl -6 → ECONNREFUSED）→ 导入页永远「CLI 未运行 · 每 5s 自动重试中」。
+    def setUp(self):
+        self.mgr = JobManager(tmp_root=Path(self.enterContext(
+            tempfile.TemporaryDirectory())))
+        self.srv = make_server(self.mgr, port=0)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def test_default_is_safe_ipv4_loopback(self):
+        self.assertEqual(server.DEFAULT_HOST, "127.0.0.1")
+        self.assertEqual(
+            inspect.signature(make_server).parameters["host"].default,
+            server.DEFAULT_HOST,
+        )
+        self.assertEqual(self.srv.server_address[0], "127.0.0.1")
+        self.assertEqual(self.srv.address_family, socket.AF_INET)
+        port = self.srv.server_address[1]
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/ping", timeout=5) as r:
+            self.assertEqual(r.status, 200)
+            self.assertEqual(json.loads(r.read())["tool"], "dictbee-cli")
+        if socket.has_ipv6:
+            with self.assertRaises((urllib.error.URLError, ConnectionRefusedError)):
+                urllib.request.urlopen(f"http://[::1]:{port}/api/ping", timeout=5)
+
+    def tearDown(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+
+@unittest.skipUnless(socket.has_ipv6, "本机无 IPv6 栈")
+class ExplicitDualStackTest(unittest.TestCase):
+    """显式 --host ::（"::" + IPV6_V6ONLY=0）的双栈行为：::1 与 127.0.0.1 同端口 ping 都通。
+
+    历史回归背景：旧版仅绑 127.0.0.1 时，浏览器把 localhost 解析成 ::1 会造成假阴性。
     """
 
     def setUp(self):
@@ -269,9 +300,11 @@ class DualStackBindTest(unittest.TestCase):
         try:
             # 显式 port=0（注释本意「端口 0 随机」）：本机已有 dictbee-serve 占用默认
             # 8765 时，固定端口会让 IPv6 绑定 EADDRINUSE → 静默回退 IPv4 → 断言假失败
-            self.srv = make_server(self.mgr, port=0)
+            self.srv = make_server(self.mgr, "::", port=0)
         except OSError:
             self.skipTest("本机不支持 IPv6 双栈监听")
+        if self.srv.address_family != socket.AF_INET6:
+            self.skipTest("本机 IPv6 已禁用：make_server 回落 IPv4，无法验证双栈")
         self.port = self.srv.server_address[1]
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
 
@@ -293,6 +326,39 @@ class DualStackBindTest(unittest.TestCase):
                 with urllib.request.urlopen(f"http://{literal}:{self.port}/api/ping", timeout=5) as r:
                     self.assertEqual(r.status, 200)
                     self.assertEqual(json.loads(r.read())["tool"], "dictbee-cli")
+
+
+class IsLoopbackHostTest(unittest.TestCase):
+    def test_loopback_and_non_loopback_hosts(self):
+        for host in ("127.0.0.1", "::1", "localhost", "LOCALHOST"):
+            with self.subTest(loopback=host):
+                self.assertTrue(server.is_loopback_host(host))
+        for host in ("::", "0.0.0.0", "192.168.1.5", "example.local"):
+            with self.subTest(non_loopback=host):
+                self.assertFalse(server.is_loopback_host(host))
+
+    def test_host_warning(self):
+        for host in ("127.0.0.1", "::1", "localhost"):
+            with self.subTest(loopback=host):
+                self.assertIsNone(server.host_warning(host))
+        for host in ("0.0.0.0", "192.168.1.5"):
+            with self.subTest(non_loopback=host):
+                warning = server.host_warning(host)
+                self.assertIn("局域网", warning)
+                self.assertNotIn("任意接口", warning)
+        warning = server.host_warning("::")
+        self.assertIn("任意接口", warning)
+        self.assertIn("不只是回环", warning)
+
+    def test_listening_urls(self):
+        self.assertEqual(server.listening_urls("127.0.0.1", 8765),
+                         "http://127.0.0.1:8765")
+        self.assertEqual(server.listening_urls("::", 8765),
+                         "http://127.0.0.1:8765 与 http://[::1]:8765")
+        self.assertEqual(server.listening_urls("::1", 8765),
+                         "http://[::1]:8765")
+        self.assertEqual(server.listening_urls("0.0.0.0", 8765),
+                         "http://0.0.0.0:8765")
 
 
 if __name__ == "__main__":

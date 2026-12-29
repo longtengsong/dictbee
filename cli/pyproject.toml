@@ -3,6 +3,7 @@ name = "dictbee-cli"
 version = "0.1.0"
 description = "DictBee MVP 句单生成器：faster-whisper 词级转写 + 规则断句 → 句单 JSON v1（dictbee.sentences）"
 readme = "README.md"
+license = "MIT"
 requires-python = ">=3.11,<3.14"  # av<14.3 无 cp314 macOS wheel（av15+ 又移除 metadata_errors），暂不支持 3.14
 dependencies = [
     # 直接依赖 faster-whisper + numpy；ctranslate2/onnxruntime 等为传递依赖

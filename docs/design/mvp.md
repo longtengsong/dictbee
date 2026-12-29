@@ -266,7 +266,7 @@ DB 名 `dictbee`，版本 `2`。打开升级时先删除全部旧 object store�
 
 ```
 cd cli && .venv/bin/dictbee-prep <media> [-o out.json] [one-shot options]
-cd cli && .venv/bin/dictbee-serve [--host ::] [--port 8765] [--model small] [--model-dir dir]
+cd cli && .venv/bin/dictbee-serve [--host 127.0.0.1] [--port 8765] [--model small] [--model-dir dir]
 ```
 
 one-shot 参数（`cli/dictbee_cli/dictbee_prep.py:99`–`:140`）：
@@ -290,7 +290,7 @@ one-shot 参数（`cli/dictbee_cli/dictbee_prep.py:99`–`:140`）：
 | `--model-dir` | — | 本地模型目录 |
 | `--overwrite` | 关 | 覆盖输出文件 |
 
-serve 启动参数（`cli/dictbee_cli/server.py:386`–`:395`）只有 `--host`、`--port`、`--model`、`--model-dir`。`--host` 默认 `::`，双栈监听 IPv6/IPv4 回环；局域网访问时显式使用 `0.0.0.0`（`server.py:370`–`:385`）。
+serve 启动参数（`cli/dictbee_cli/server.py:416`–`:425`）只有 `--host`、`--port`、`--model`、`--model-dir`。`--host` 默认 `127.0.0.1`，仅本机 IPv4 回环（无鉴权，不对局域网开放）；显式 `::` 为双栈任意接口、`0.0.0.0` 为 IPv4 任意接口，均对局域网开放，仅供可信网络下的 iPad / 局域网访问，启动时 stderr 警告（`server.py:378`–`:442`）。
 
 退出码：`0` 成功；`2` 参数或文件错误；`3` 解码失败；`4` 模型加载或下载失败（`dictbee_prep.py:29`）。
 
@@ -324,24 +324,24 @@ serve 启动参数（`cli/dictbee_cli/server.py:386`–`:395`）只有 `--host`�
 
 ### 4.5 serve HTTP API
 
-实现事实源：`cli/dictbee_cli/server.py`。默认端口 `8765`；所有响应带 `Access-Control-Allow-Origin: *`，JSON 错误形如 `{"error": "人话信息"}`（`:1`–`:8`、`:280`–`:299`）。
+实现事实源：`cli/dictbee_cli/server.py`。默认端口 `8765`；所有响应带 `Access-Control-Allow-Origin: *`，JSON 错误形如 `{"error": "人话信息"}`（`:1`–`:9`、`:305`–`:325`）。
 
 | 方法与路径 | 语义 |
 |---|---|
-| `OPTIONS` | CORS 预检，返回 204（`:293`–`:299`） |
-| `GET /api/ping` | 返回 `{"tool","version","model"}`（`:273`–`:274`、`:304`–`:305`） |
-| `POST /api/parse` | multipart 上传；必须提供字段 `file`。可选字段：`vad`、`pauseSplitMs`、`maxWords`、`maxSec`、`minWords`、`padStartMs`、`initialPrompt`、`hotwords`；`vad` 仅接受空串/`auto`/`on`/`off`，空串按 `auto`。`dropLowConf` 是服务端固定默认开，不作为表单字段。成功返回 `{"jobId"}`（`:130`–`:159`、`:323`–`:346`） |
-| `GET /api/jobs` | 列出未完成 job：`jobId, fileName, phase, pct`（`:193`–`:197`） |
-| `GET /api/jobs/<id>` | 返回 `phase, pct, etaSec, error`；不存在返回 404（`:156`–`:163`、`:311`–`:313`） |
-| `GET /api/jobs/<id>/result` | `done` 返回句单 JSON v2；`error/cancelled` 或未完成返回 409；不存在返回 404（`:165`–`:178`） |
-| `POST /api/jobs/<id>/cancel` | 请求取消；已结束返回 409；`queued` 直接转 `cancelled`；运行中设置协作取消标志（`:180`–`:191`） |
+| `OPTIONS` | CORS 预检，返回 204（`:319`–`:325`） |
+| `GET /api/ping` | 返回 `{"tool","version","model"}`（`:305`–`:306`、`:336`–`:337`） |
+| `POST /api/parse` | multipart 上传；必须提供字段 `file`。可选字段：`vad`、`pauseSplitMs`、`maxWords`、`maxSec`、`minWords`、`padStartMs`、`initialPrompt`、`hotwords`；`vad` 仅接受空串/`auto`/`on`/`off`，空串按 `auto`。`dropLowConf` 是服务端固定默认开，不作为表单字段。成功返回 `{"jobId"}`（`:156`–`:185`、`:349`–`:372`） |
+| `GET /api/jobs` | 列出未完成 job：`jobId, fileName, phase, pct`（`:224`–`:228`） |
+| `GET /api/jobs/<id>` | 返回 `phase, pct, etaSec, error`；不存在返回 404（`:187`–`:194`、`:343`–`:345`） |
+| `GET /api/jobs/<id>/result` | `done` 返回句单 JSON v2；`error/cancelled` 或未完成返回 409；不存在返回 404（`:196`–`:209`） |
+| `POST /api/jobs/<id>/cancel` | 请求取消；已结束返回 409；`queued` 直接转 `cancelled`；运行中设置协作取消标志（`:211`–`:222`） |
 
-phase 枚举是 `queued | decode | transcribe | build | done | error | cancelled`；前四个未终态可进入 `GET /api/jobs`（`:40`、`:56`–`:72`）。
+phase 枚举是 `queued | decode | transcribe | build | done | error | cancelled`；前四个未终态可进入 `GET /api/jobs`（`:42`、`:82`–`:98`）。
 
-- 单 worker 串行消费；模型惰性加载并被所有 job 复用（`:101`–`:113`、`:241`–`:270`）。
-- 进度按已转写音频秒数 / 总时长估算；`etaSec` 由进度外推（`:215`–`:223`）。
-- 取消是段粒度协作取消：`transcribe_words` 在每个 segment 前检查标志，命中后抛出取消异常并标记 `cancelled`（`dictbee_prep.py:193`–`:223`；`server.py:263`–`:264`）。
-- job 与临时文件在内存/临时目录管理。结果第一次被成功取走时删除临时文件；每 24 小时兜底清理；serve 退出时清理临时根；进程重启后内存 job 丢失（`:5`–`:7`、`:171`–`:174`、`:199`–`:207`、`:400`–`:402`）。
+- 单 worker 串行消费；模型惰性加载并被所有 job 复用（`:127`–`:139`、`:273`–`:302`）。
+- 进度按已转写音频秒数 / 总时长估算；`etaSec` 由进度外推（`:246`–`:254`）。
+- 取消是段粒度协作取消：`transcribe_words` 在每个 segment 前检查标志，命中后抛出取消异常并标记 `cancelled`（`dictbee_prep.py:193`–`:223`；`server.py:288`、`:295`–`:296`）。
+- job 与临时文件在内存/临时目录管理。结果第一次被成功取走时删除临时文件；每 24 小时兜底清理；serve 退出时清理临时根；进程重启后内存 job 丢失（`:5`–`:7`、`:202`–`:205`、`:230`–`:238`、`:439`–`:441`）。
 - 前端探针超时 800ms；CLI 不可达时每 5 秒重试；解析进度轮询 1 秒（`web/src/cli/client.ts:16`–`:23`）。
 
 ## 5. 归一化、会话与检查

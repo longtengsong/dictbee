@@ -47,7 +47,7 @@ chip 每 5s 自动重探，成功即翻绿「CLI 已连接 · <模型>」。持�
 
 另：8765 被非 DictBee 程序占用时，chip/点击提示会写明「探测到的不是 DictBee CLI」，`lsof -iTCP:8765` 确认占用者后处理。
 
-> **双栈监听（localhost→::1 假阴性回归）**：serve 默认 `--host ::` 双栈（IPV6_V6ONLY=0），同端口同时接 `::1` 与 `127.0.0.1`——浏览器把 localhost 解析成 IPv6 `::1`（macOS 解析序 ::1 优先）时，旧版只绑 `127.0.0.1` 会导致探针一律拒连、导入页永远「CLI 未连接」。自查：`curl -6 http://localhost:8765/api/ping` 与 `curl -4 …` 都应返回 JSON；`lsof -iTCP:8765 -sTCP:LISTEN` 应看到 `*:8765`（或 `[::]:8765`）而不是 `127.0.0.1:8765`。前端探针也做了双保险（`127.0.0.1` 与 `localhost` 各探一次，任一通即在线）。
+> **安全默认（localhost→::1 假阴性回归背景）**：serve 默认 `--host 127.0.0.1`，仅本机 IPv4 回环；本服务无鉴权，不对局域网开放。自查 `lsof -nP -iTCP:8765 -sTCP:LISTEN` 应看到 `127.0.0.1:8765`（不是 `*:8765` 或 `[::]:8765`）。要双栈或局域网访问时显式传 `--host ::` 或 `--host 0.0.0.0`：二者均对局域网开放且无鉴权，只能在可信网络使用，启动时 stderr 会打警告。历史回归里浏览器把 localhost 解析成 `::1` 曾造成假阴性；前端探针已固定 `127.0.0.1` 字面量并把 `localhost` 仅作备用候选，因此默认 IPv4 回环即可。
 
 ## 安装（一条命令）
 
@@ -74,13 +74,13 @@ cd cli && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt -e 
 2. `cli/models/faster-whisper-<model>/`（存在且含 `model.bin` 即采用——`download-model.sh` 的产物）；
 3. HuggingFace 自动下载（需要能访问 HF，国内直连常被拒）。
 
-装模型（默认 small ≈ 461MiB，走 hf-mirror.com，可随时重跑断点续传）：
+装模型（默认 small ≈ 461MiB，默认走官方 huggingface.co，可随时重跑断点续传；国内可先 `export HF_ENDPOINT=https://hf-mirror.com`）：
 
 ```bash
 cd cli && ./download-model.sh          # 或 ./download-model.sh tiny / both（两档都拉）
 ```
 
-装好后 `./serve.sh` **不带参数即离线可用**；`cli/models/` 已 gitignore（模型大，不入库）。端点可覆写：`HF_ENDPOINT=https://huggingface.co ./download-model.sh`。没装模型且网络不通时，one-shot 与 serve 任务都会报人话：
+装好后 `./serve.sh` **不带参数即离线可用**；`cli/models/` 已 gitignore（模型大，不入库）。端点可覆写：`HF_ENDPOINT=https://hf-mirror.com ./download-model.sh`（国内镜像）。没装模型且网络不通时，one-shot 与 serve 任务都会报人话：
 `模型未下载且网络无法访问 HuggingFace。运行 cli/download-model.sh 安装本地模型后重试`（退出码 4）。
 
 ## 解析（一条命令）

@@ -23,6 +23,11 @@ goals
 extensions
 /dictbee-ledger-memory/
 
+# 环境变量 / 密钥（永不入库；样例用 .env.example）
+.env
+.env.*
+!.env.example
+
 # web（Vite + TS 脚手架）
 node_modules/
 dist/

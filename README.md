@@ -30,7 +30,7 @@ cd cli && ./download-model.sh        # 默认拉 small（≈483MB），tiny ≈7
 pnpm dev
 ```
 
-浏览器打开 <http://localhost:5180>。导入页会自动探测本机 8765 上的 serve（每 5 秒重试，就绪后状态自动恢复）。如需从局域网另一台电脑访问，可用 `./cli/serve.sh --host 0.0.0.0` 显式开放，并只用于可信网络。
+serve 默认只监听本机 `127.0.0.1`。浏览器打开 <http://localhost:5180>。导入页会自动探测本机 8765 上的 serve（每 5 秒重试，就绪后状态自动恢复）。如需从局域网另一台电脑访问，可用 `./cli/serve.sh --host 0.0.0.0` 显式开放，并只用于可信网络。
 
 ## 使用流程
 
@@ -77,7 +77,7 @@ node e2e/acceptance.mjs             # E2E 验收（前置：web:5180 + serve:876
 | `docs/design/mvp.md` | MVP 架构契约（接口、规则、数据模型与实现顺序） |
 | `design/redesign/direction-b/` | 选定视觉方向与六屏设计稿（视觉事实源） |
 | `docs/design/redesign/` | 实施计划、侦察报告与开发交接快照 |
-| `cli/README.md` | CLI 详细用法、参数、双栈监听与故障排查 |
+| `cli/README.md` | CLI 详细用法、参数、监听地址（安全默认）与故障排查 |
 | `eval/eval-report.md` | 解析质量评估报告 |
 
 ## 明确不做（当前承诺外）
@@ -87,3 +87,7 @@ node e2e/acceptance.mjs             # E2E 验收（前置：web:5180 + serve:876
 - 不做原生 iOS / macOS App。
 - 不做移动端 / 平板界面（仅 PC 三档视口）。
 - 不做跟读发音评分、通用字幕编辑器。
+
+## 许可证
+
+MIT，见 [LICENSE](LICENSE)。

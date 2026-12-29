@@ -7,9 +7,63 @@
  * CDP Input 通道。批次 2 的导入 / 句单只做加载冒烟，不测编辑交互。
  */
 import { spawn } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import { arch, homedir, platform } from 'node:os';
+import { join } from 'node:path';
 
-const CHROME = process.env.CHROME_BIN ?? '/Users/longtengsong/Library/Caches/ms-playwright/chromium_headless_shell-1223/chrome-headless-shell-mac-arm64/chrome-headless-shell';
+/** 定位 Chromium：CHROME_BIN → playwright 缓存里最新的 chromium_headless_shell-* → 系统 Chrome / Chromium；都没有则报人话并退出码 2。零 npm 依赖，不自动下载。 */
+function resolveChrome() {
+  const envChrome = process.env.CHROME_BIN?.trim();
+  if (envChrome) return envChrome;
+
+  const configuredCacheRoot = process.env.PLAYWRIGHT_BROWSERS_PATH?.trim();
+  const cacheRoots = {
+    darwin: join(homedir(), 'Library', 'Caches', 'ms-playwright'),
+    linux: join(process.env.XDG_CACHE_HOME ?? join(homedir(), '.cache'), 'ms-playwright'),
+    win32: join(process.env.LOCALAPPDATA ?? join(homedir(), 'AppData', 'Local'), 'ms-playwright'),
+  };
+  const cacheRoot = configuredCacheRoot || cacheRoots[platform()];
+  const binaryNames = {
+    'darwin-arm64': ['chrome-headless-shell-mac-arm64', 'chrome-headless-shell'],
+    'darwin-x64': ['chrome-headless-shell-mac-x64', 'chrome-headless-shell'],
+    linux: ['chrome-headless-shell-linux64', 'chrome-headless-shell'],
+    win32: ['chrome-headless-shell-win64', 'chrome-headless-shell.exe'],
+  };
+  const playwrightCandidates = [];
+  if (cacheRoot && existsSync(cacheRoot)) {
+    let versions = [];
+    try {
+      versions = readdirSync(cacheRoot)
+        .map(name => /^chromium_headless_shell-(\d+)$/.exec(name))
+        .filter(Boolean)
+        .map(match => ({ version: Number(match[1]), name: match[0] }))
+        .sort((a, b) => b.version - a.version);
+    } catch {
+      // 缓存目录不可读（如 EACCES）时视为没有 Playwright 候选，继续系统回退。
+    }
+    for (const { name } of versions) {
+      const [directory, binary] = binaryNames[`${platform()}-${arch()}`] ?? binaryNames[platform()];
+      playwrightCandidates.push(join(cacheRoot, name, directory, binary));
+    }
+  }
+
+  const systemCandidates = [
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Chromium.app/Contents/MacOS/Chromium',
+    '/usr/bin/google-chrome',
+    '/usr/bin/google-chrome-stable',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+  ];
+  const chrome = [...playwrightCandidates, ...systemCandidates].find(existsSync);
+  if (!chrome) {
+    console.error('[e2e] 未找到 Chromium：请设置 CHROME_BIN=<可执行文件路径>（可用 npx playwright install chromium 安装 headless-shell）');
+    process.exit(2);
+  }
+  return chrome;
+}
+
+const CHROME = resolveChrome();
 const PORT = 9223;
 const BASE = 'http://127.0.0.1:5180';
 const OUT = new URL('./shots/', import.meta.url).pathname;
@@ -20,6 +74,11 @@ const proc = spawn(CHROME, [
   '--headless', '--no-first-run', '--disable-gpu', '--disable-features=TranslateUI',
   `--remote-debugging-port=${PORT}`, '--window-size=1180,820', 'about:blank',
 ], { stdio: 'ignore' });
+
+proc.on('error', (e) => {
+  console.error(`[e2e] 无法启动 Chromium（${CHROME}）：${e.message}；可用 CHROME_BIN 指定可执行文件`);
+  process.exit(2);
+});
 
 let ready = false;
 for (let i = 0; i < 60 && !ready; i++) {

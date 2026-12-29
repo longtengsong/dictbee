@@ -7,13 +7,13 @@
 #   ./download-model.sh            # 默认拉 small（≈483MB）
 #   ./download-model.sh tiny       # 拉 tiny（≈75MB）
 #   ./download-model.sh both       # tiny + small 都拉
-# 端点：默认国内镜像 https://hf-mirror.com，环境变量 HF_ENDPOINT 可覆写（如官方 https://huggingface.co）。
+# 端点：默认官方 https://huggingface.co，环境变量 HF_ENDPOINT 可覆写（国内镜像 https://hf-mirror.com）。
 # 断点续传：可随时重跑——远端/本地大小一致的文件直接跳过；半截文件用 curl -C - 接着拉；
 # 若远端不给 content-length（罕见），完整文件重拉会因 416 报错，删掉该文件重跑即可。
 set -euo pipefail
 cd "$(dirname "$0")"            # 模型固定落在 <repo>/cli/models/
 
-ENDPOINT="${HF_ENDPOINT:-https://hf-mirror.com}"
+ENDPOINT="${HF_ENDPOINT:-https://huggingface.co}"
 REPO_PREFIX="Systran/faster-whisper"
 REQUIRED=(config.json model.bin tokenizer.json vocabulary.txt)   # CT2 模型目录最小可用集
 OPTIONAL=(preprocessor_config.json)                              # 上游有则拉，没有不碍事
@@ -21,7 +21,7 @@ MIN_MODEL_BIN_BYTES=$((50 * 1024 * 1024))                        # tiny≈75MB /
 
 usage() {
   echo "用法：$(basename "$0") [small|tiny|both]（默认 small）" >&2
-  echo "端点默认 https://hf-mirror.com，可用环境变量 HF_ENDPOINT 覆写" >&2
+  echo "端点默认 https://huggingface.co，国内可用环境变量 HF_ENDPOINT=https://hf-mirror.com 覆写" >&2
 }
 
 human_bytes() {
@@ -69,7 +69,7 @@ fetch_file() {  # fetch_file <tier> <file> [optional:yes|no]
     return 0
   fi
   echo "  ✗ 下载失败：$url" >&2
-  echo "    该端点不可达时可换官方源：export HF_ENDPOINT=https://huggingface.co 后重跑；或检查网络/代理。" >&2
+  echo "    该端点不可达时，国内可换镜像：export HF_ENDPOINT=https://hf-mirror.com 后重跑；或检查网络/代理。" >&2
   return 1
 }
 
