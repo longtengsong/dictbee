@@ -91,6 +91,11 @@ class StubEl {
       this.stages.set(selector, stage)
       return stage
     }
+    if (selector === '.mask-dialog-foot') {
+      const foot = this.stages.get(selector) ?? new StubEl('div')
+      this.stages.set(selector, foot)
+      return foot
+    }
     return null
   }
 
@@ -286,6 +291,26 @@ describe('MSK-011：openMaskDialog 播放控制', () => {
     expect(stage?.after).toHaveBeenCalledWith(playbackHost)
     promise.close('cancel')
     await expect(promise).resolves.toBe('cancelled')
+  })
+
+  it('底部操作栏挂在 .mask-dialog-foot，不在舞台内', async () => {
+    const { promise } = await run()
+    try {
+      const mount = (await import('../media/mask-editor')).mountMaskEditor as Mock
+      const editorOptions = mount.mock.calls.at(-1)?.[0] as { barHost?: StubEl }
+      const created = ((document.createElement as unknown as Mock).mock.results
+        .map((result) => result.value as StubEl))
+      const stage = created[1]?.querySelector('.mask-dialog-stage') as StubEl
+      const playbackHost = created[2] as StubEl
+      const foot = created[3] as StubEl
+      expect(editorOptions.barHost).toBe(foot)
+      expect(foot.className).toBe('mask-dialog-foot')
+      expect(playbackHost?.after).toHaveBeenCalledWith(foot)
+      expect(stage.children).not.toContain(editorOptions.barHost)
+    } finally {
+      promise.close('cancel')
+      await expect(promise).resolves.toBe('cancelled')
+    }
   })
 
   it('readyState >= 1 立即 seek；seekToMs 优先；非有限 duration 不 seek', async () => {

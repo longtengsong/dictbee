@@ -645,7 +645,7 @@ svg { display: block; }
   box-shadow: var(--shadow-2);
   scrollbar-width: thin;
 }
-.paper-dialog::before {
+.paper-dialog[data-tab]::before {
   content: attr(data-tab);
   position: sticky;
   top: 0;
@@ -771,6 +771,14 @@ svg { display: block; }
   background: transparent;
   opacity: 1;
   pointer-events: auto;
+}
+.mask-dialog-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: var(--sp-4);
+  padding-top: var(--sp-4);
+  border-top: 1px solid var(--hairline);
 }
 
 [data-static] *, [data-static] *::before, [data-static] *::after {

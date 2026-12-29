@@ -26,6 +26,9 @@ class EditorEl {
   }
 
   appendChild<T extends EditorEl>(child: T): T {
+    if (child.parent) {
+      child.parent.children = child.parent.children.filter((item) => item !== child)
+    }
     child.parent = this
     this.children.push(child)
     return child
@@ -66,19 +69,23 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-function mount(options: { initial?: MaskRect | null } = {}) {
+function mount(options: { initial?: MaskRect | null; barHost?: EditorEl } = {}) {
   const root = new EditorEl('div')
   root.getBoundingClientRect = () => ({ left: 0, top: 0, width: 320, height: 180 } as DOMRect)
   const rect = new EditorEl('div')
   const hint = new EditorEl('div')
   const bar = new EditorEl('div')
+  bar.className = 'mask-editor-bar'
   const cancel = new EditorEl('button')
   const clear = new EditorEl('button')
   const save = new EditorEl('button')
   bar.appendChild(cancel)
   bar.appendChild(clear)
   bar.appendChild(save)
-  root.children.push(rect, hint, bar)
+  for (const child of [rect, hint, bar]) {
+    child.parent = root
+    root.children.push(child)
+  }
   Object.assign(root, {
     querySelector(selector: string): EditorEl | null {
       if (selector === '.mask-editor-rect') return rect
@@ -124,6 +131,7 @@ function mount(options: { initial?: MaskRect | null } = {}) {
     onClear: vi.fn(),
     onCancel: vi.fn(),
     layerMode: 'embedded',
+    ...(options.barHost ? { barHost: options.barHost as unknown as HTMLElement } : {}),
   })
   return { handle, root, rect, hint, cancel, clear, save, body, documentEvents }
 }
@@ -249,5 +257,21 @@ describe('MaskEditor blank-point gestures', () => {
     expect(second.body.dataset.maskGesture).toBeUndefined()
     expect(body.dataset.maskGesture).toBeUndefined()
     expect(body.dataset.maskGesture).toBeUndefined()
+  })
+})
+
+describe('MaskEditor barHost', () => {
+  it('传 barHost 时操作栏挂在外部宿主，destroy 后无残留', () => {
+    const { handle, root } = mount()
+    expect(root.children.some((child) => child.className === 'mask-editor-bar')).toBe(true)
+    handle.destroy()
+
+    const barHost = new EditorEl('div')
+    const external = mount({ barHost })
+    expect(root.children.some((child) => child.className === 'mask-editor-bar')).toBe(false)
+    expect(external.root.children.some((child) => child.className === 'mask-editor-bar')).toBe(false)
+    expect(barHost.children.some((child) => child.className === 'mask-editor-bar')).toBe(true)
+    external.handle.destroy()
+    expect(barHost.children.some((child) => child.className === 'mask-editor-bar')).toBe(false)
   })
 })

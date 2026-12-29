@@ -124,6 +124,11 @@ describe('redesign CSS 契约', () => {
     expect(cardVideo).toContain('opacity: 0;')
   })
 
+  it('无 data-tab 纸页弹窗不渲染黑色书签标签', () => {
+    expect(appCss).toContain('.paper-dialog[data-tab]::before')
+    expect(appCss).not.toMatch(/(?:^|[^\w-])\.paper-dialog::before/)
+  })
+
   it('遮挡区使用专属深色底和毛玻璃，不支持模糊时用更深实色兜底', () => {
     const maskStart = videoZone.indexOf('.mask-region {')
     const mask = maskStart >= 0 ? videoZone.slice(maskStart, videoZone.indexOf('}', maskStart)) : ''

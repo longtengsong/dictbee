@@ -125,6 +125,9 @@ async function openMaskDialogOnce(
   const playbackHost = document.createElement('div')
   ;(stage as HTMLElement).after(playbackHost)
   const playbackHandle = mountMaskPlayback(playbackHost, video, playback)
+  const foot = document.createElement('div')
+  foot.className = 'mask-dialog-foot'
+  playbackHost.after(foot)
 
   const seekAbort = new AbortController()
   const showNoFrameNotice = (): void => {
@@ -156,6 +159,7 @@ async function openMaskDialogOnce(
     host: stage as HTMLElement,
     initial: options.initial,
     layerMode: 'embedded',
+    barHost: foot,
     onSave(rect) {
       result = 'saved'
       return Promise.resolve(options.save(rect)).then(() => {

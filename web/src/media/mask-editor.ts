@@ -42,6 +42,8 @@ export interface MaskEditorOptions {
   onCancel: () => void
   /** standalone（导入页）自带焦点陷阱；embedded（遮挡弹窗）由外层弹窗接管。 */
   layerMode?: 'standalone' | 'embedded'
+  /** 外部操作栏宿主；缺省时操作栏留在编辑层内。 */
+  barHost?: HTMLElement
   labels?: Partial<MaskEditorLabels>
 }
 
@@ -136,6 +138,7 @@ export function mountMaskEditor(o: MaskEditorOptions): MaskEditorHandle {
   clearBtn.hidden = !o.onClear // 无 onClear 不显示清除
 
   host.appendChild(root)
+  if (o.barHost) o.barHost.appendChild(barEl)
 
   // ---------- 坐标 ----------
 
@@ -453,6 +456,7 @@ export function mountMaskEditor(o: MaskEditorOptions): MaskEditorHandle {
     cancelBtn.removeEventListener('click', onCancelClick)
     clearBtn.removeEventListener('click', onClearClick)
     saveBtn.removeEventListener('click', onSaveClick)
+    barEl.remove()
     root.remove()
   }
 

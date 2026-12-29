@@ -1660,7 +1660,20 @@ try {
     const video = document.querySelector('.mask-dialog video');
     return { ready: !!editor, saveDisabled: save?.disabled, vw: video?.videoWidth ?? 0 };
   `);
-  T('I′-2 素材卡入口打开同一弹窗且编辑器就绪', cardMask?.dialog === true && editorReady?.ready === true && editorReady.saveDisabled === false && editorReady.vw > 0, JSON.stringify({ cardMask, editorReady }));
+  // 操作栏已在画面区外；无 data-tab 的纸页弹窗不再渲染左上角书签伪元素。
+  const footBar = await query(`
+    const stage = document.querySelector('.mask-dialog-stage');
+    const save = document.querySelector('.mask-dialog [data-mask="save"]');
+    const card = document.querySelector('.paper-dialog.mask-dialog-card');
+    if (!stage || !save || !card) return { ready: false };
+    const sr = stage.getBoundingClientRect();
+    const br = save.getBoundingClientRect();
+    return { ready: true, saveBelowStage: br.top >= sr.bottom, bookmark: getComputedStyle(card, '::before').content };
+  `);
+  await shot('I-prime-foot-bar');
+  T('I′-2 素材卡入口打开同一弹窗且编辑器就绪', cardMask?.dialog === true && editorReady?.ready === true && editorReady.saveDisabled === false && editorReady.vw > 0
+    && footBar?.ready === true && footBar.saveBelowStage === true
+    && (footBar.bookmark === 'none' || footBar.bookmark === 'normal'), JSON.stringify({ cardMask, editorReady, footBar }));
   const maskSeekState = await query(`
     const video = document.querySelector('.mask-dialog video');
     const seek = document.querySelector('.mask-dialog [data-mp="seek"]');

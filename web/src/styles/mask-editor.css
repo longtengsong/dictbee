@@ -48,16 +48,26 @@
 }
 
 .mask-editor-bar {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+/* standalone 模式下操作栏仍属于编辑层；遮挡弹窗把操作栏移到 .mask-dialog-foot。 */
+.mask-editor .mask-editor-bar {
   position: absolute;
   z-index: 3;
   left: 0;
   right: 0;
   bottom: 0;
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
   padding: 10px 12px;
   background: linear-gradient(180deg, transparent, rgba(18, 15, 11, 0.55));
+}
+.mask-dialog-foot .mask-editor-bar {
+  position: static;
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  background: none;
 }
 .mask-editor-bar .btn { min-height: 40px; }
 
