@@ -12,7 +12,9 @@
   background: rgba(18, 15, 11, 0.72);
   border: 1.5px dashed var(--honey-2);
   box-shadow: 0 0 0 9999px rgba(18, 15, 11, 0.35);
+  cursor: move;
 }
+.mask-editor .mask-editor-rect { cursor: move; }
 
 .mask-editor-handle {
   position: absolute;
@@ -81,3 +83,12 @@
   margin-right: auto;
   align-self: center;
 }
+
+body[data-mask-gesture="move"],
+body[data-mask-gesture="move"] * { cursor: move !important; }
+body[data-mask-gesture="resize-nwse"],
+body[data-mask-gesture="resize-nwse"] * { cursor: nwse-resize !important; }
+body[data-mask-gesture="resize-nesw"],
+body[data-mask-gesture="resize-nesw"] * { cursor: nesw-resize !important; }
+body[data-mask-gesture="draw"],
+body[data-mask-gesture="draw"] * { cursor: crosshair !important; }

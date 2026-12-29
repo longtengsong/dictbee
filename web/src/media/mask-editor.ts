@@ -25,6 +25,7 @@ import '../styles/mask-editor.css'
 
 export interface MaskEditorLabels {
   hint: string
+  hintWithRect?: string
   save: string
   clear: string
   cancel: string
@@ -59,6 +60,8 @@ const DEFAULT_LABELS: MaskEditorLabels = {
   cancel: '取消',
 }
 
+const DEFAULT_HINT_WITH_RECT = '拖动框移动位置 · 拖四角调整大小 · 轻点空白处把框移过去'
+
 const META_LOADING_TEXT = '视频信息读取中…'
 const TOO_SMALL_TEXT = '遮挡区太小，请拖大一点'
 
@@ -69,12 +72,15 @@ interface Point {
 
 type Gesture =
   | { kind: 'draw'; pointerId: number; start: Point; startDraft: MaskRect | null }
-  | { kind: 'move'; pointerId: number; start: Point; startDraft: MaskRect }
+  | { kind: 'move'; pointerId: number; start: Point; startDraft: MaskRect; restoreDraft?: MaskRect }
   | { kind: 'resize'; pointerId: number; anchor: Point; startDraft: MaskRect }
+
+type GestureCursor = 'move' | 'resize-nwse' | 'resize-nesw' | 'draw'
 
 export function mountMaskEditor(o: MaskEditorOptions): MaskEditorHandle {
   const labels: MaskEditorLabels = {
     hint: o.labels?.hint ?? DEFAULT_LABELS.hint,
+    hintWithRect: o.labels?.hintWithRect ?? DEFAULT_HINT_WITH_RECT,
     save: o.labels?.save ?? DEFAULT_LABELS.save,
     clear: o.labels?.clear ?? DEFAULT_LABELS.clear,
     cancel: o.labels?.cancel ?? DEFAULT_LABELS.cancel,
@@ -189,6 +195,7 @@ export function mountMaskEditor(o: MaskEditorOptions): MaskEditorHandle {
     if (destroyed) return
     rectEl.hidden = !writable
     hintEl.hidden = !writable
+    syncHint()
     if (!metaReady || !draft) {
       rectEl.style.display = 'none'
       return
@@ -209,11 +216,21 @@ export function mountMaskEditor(o: MaskEditorOptions): MaskEditorHandle {
     root.setAttribute('aria-busy', busy ? 'true' : 'false')
   }
 
+  function syncHint(): void {
+    hintEl.textContent = !metaReady
+      ? META_LOADING_TEXT
+      : draft
+        ? labels.hintWithRect ?? DEFAULT_HINT_WITH_RECT
+        : labels.hint
+  }
+
   function syncMeta(): void {
     const meta = metaSize()
     const ready = meta.width > 0 && meta.height > 0
     metaReady = ready
-    hintEl.textContent = ready ? labels.hint : META_LOADING_TEXT
+    if (!ready) hintEl.textContent = META_LOADING_TEXT
+    else if (draft) hintEl.textContent = labels.hintWithRect ?? DEFAULT_HINT_WITH_RECT
+    else hintEl.textContent = labels.hint
     syncButtons()
   }
 
@@ -291,15 +308,24 @@ export function mountMaskEditor(o: MaskEditorOptions): MaskEditorHandle {
     endGesture(true)
   }
 
+  function setGestureCursor(kind: GestureCursor): void {
+    document.body.dataset.maskGesture = kind
+  }
+
+  function clearGestureCursor(): void {
+    delete document.body.dataset.maskGesture
+  }
+
   function endGesture(cancelled: boolean): void {
     const g = gesture
     gesture = null
     document.removeEventListener('pointermove', onPointerMove)
     document.removeEventListener('pointerup', onPointerUp)
     document.removeEventListener('pointercancel', onPointerCancel)
+    clearGestureCursor()
     if (!g) return
     if (cancelled) {
-      draft = g.startDraft
+      draft = g.kind === 'move' ? (g.restoreDraft ?? g.startDraft) : g.startDraft
     } else if (g.kind === 'draw') {
       // 轻点 / 过小拖拽 → 默认字幕带（起点所在高度）
       if (!draft || draft.w < MASK_RECT_MIN || draft.h < MASK_RECT_MIN) {
@@ -325,12 +351,34 @@ export function mountMaskEditor(o: MaskEditorOptions): MaskEditorHandle {
         anchor: oppositeCorner(draft, handle.dataset.handle ?? 'se'),
         startDraft: draft,
       }
+      const handleName = handle.dataset.handle ?? 'se'
+      setGestureCursor(handleName === 'nw' || handleName === 'se' ? 'resize-nwse' : 'resize-nesw')
     } else if (target?.closest('.mask-editor-rect') && draft) {
       gesture = { kind: 'move', pointerId: ev.pointerId, start: point, startDraft: draft }
+      setGestureCursor('move')
+    } else if (draft) {
+      // 空白处不再是“丢框重画”：立即把当前框中心对齐指针，后续拖动连续移动。
+      const restoreDraft = draft
+      const moved = clampMaskRect({
+        ...draft,
+        x: point.x - draft.w / 2,
+        y: point.y - draft.h / 2,
+      })
+      draft = moved
+      gesture = {
+        kind: 'move',
+        pointerId: ev.pointerId,
+        start: point,
+        startDraft: moved,
+        restoreDraft,
+      }
+      setGestureCursor('move')
+      render()
     } else {
       gesture = { kind: 'draw', pointerId: ev.pointerId, start: clampPoint(point), startDraft: draft }
       draft = null
       render()
+      setGestureCursor('draw')
     }
     document.addEventListener('pointermove', onPointerMove)
     document.addEventListener('pointerup', onPointerUp)

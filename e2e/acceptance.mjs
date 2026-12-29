@@ -1729,6 +1729,57 @@ try {
         && maskFrosted.alpha >= 0.73
         && maskFrosted.rgb.length === 3 && maskFrosted.rgb.every(Number.isFinite) && Math.max(...maskFrosted.rgb) <= 80,
       JSON.stringify(maskFrosted));
+
+    // I′-9 已有遮挡区时，空白点击语义是“搬过去”，不是丢框重画。
+    await query(`document.querySelector('[data-control="mask"]')?.click()`);
+    await sleep(700);
+    const blankMoveBefore = await queryAsync(`
+      const editor = document.querySelector('.mask-dialog .mask-editor');
+      const rect = document.querySelector('.mask-dialog .mask-editor-rect');
+      if (!editor || !rect) return { ready: false };
+      const er = editor.getBoundingClientRect();
+      const rr = rect.getBoundingClientRect();
+      const point = { x: Math.round(er.left + er.width / 2), y: Math.round(er.top + er.height * 0.2) };
+      return {
+        ready: true,
+        point,
+        before: {
+          left: rr.left, top: rr.top, width: rr.width, height: rr.height,
+          centerX: rr.left + rr.width / 2,
+          centerY: rr.top + rr.height / 2,
+          cursor: getComputedStyle(rect).cursor,
+        },
+      };
+    `);
+    if (blankMoveBefore?.ready) {
+      await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: blankMoveBefore.point.x, y: blankMoveBefore.point.y, button: 'left', clickCount: 1 });
+      await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: blankMoveBefore.point.x, y: blankMoveBefore.point.y, button: 'left', clickCount: 1 });
+      await sleep(250);
+    }
+    const blankMoveAfter = await query(`
+      const rect = document.querySelector('.mask-dialog .mask-editor-rect');
+      if (!rect) return { exists: false };
+      const r = rect.getBoundingClientRect();
+      return {
+        exists: true,
+        left: r.left, top: r.top, width: r.width, height: r.height,
+        centerX: r.left + r.width / 2,
+        centerY: r.top + r.height / 2,
+        cursor: getComputedStyle(rect).cursor,
+      };
+    `);
+    await shot('I-prime-blank-move');
+    T('I′-9 已有遮挡区点空白移动且光标为 move',
+      blankMoveBefore?.ready === true && blankMoveAfter?.exists === true
+        && Math.abs(blankMoveAfter.centerX - blankMoveBefore.point.x) <= 2
+        && Math.abs(blankMoveAfter.centerY - blankMoveBefore.point.y) <= 2
+        && Math.abs(blankMoveAfter.width - blankMoveBefore.before.width) <= 1
+        && Math.abs(blankMoveAfter.height - blankMoveBefore.before.height) <= 1
+        && blankMoveBefore.before.cursor === 'move' && blankMoveAfter.cursor === 'move',
+      JSON.stringify({ before: blankMoveBefore, after: blankMoveAfter }));
+    await realClick('.mask-dialog [data-mask="cancel"]');
+    await sleep(500);
+
     await query(`document.querySelector('[data-control="mask"]')?.click()`);
     await sleep(600);
     await query(`document.querySelector('.mask-dialog [data-mask="clear"]')?.click()`);
