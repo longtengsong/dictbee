@@ -22,6 +22,7 @@ import { buildReviewModel, wrongWordsCsv } from './review-model'
 import type { ReviewModel } from './review-model'
 import { barHtml, emptyHtml, screenHtml } from './review-view'
 import type { StorageInfo } from './review-view'
+import { iconHref } from '../components/icons'
 
 const fmtBytes = (bytes: number): string =>
   bytes >= 1_073_741_824
@@ -214,7 +215,7 @@ function syncSelection(): void {
   const candidates = state.model.retryIds
   const selectedCount = candidates.filter((id) => state.selectedIds.has(id)).length
   dictateButton.disabled = selectedCount === 0
-  dictateButton.innerHTML = `<svg aria-hidden="true"><use href="/icons.svg#i-replay"/></svg>听写选中（${selectedCount}）`
+  dictateButton.innerHTML = `<svg aria-hidden="true"><use href="${iconHref('i-replay')}"/></svg>听写选中（${selectedCount}）`
   if (selectAll) {
     selectAll.checked = candidates.length > 0 && selectedCount === candidates.length
     selectAll.indeterminate = selectedCount > 0 && selectedCount < candidates.length

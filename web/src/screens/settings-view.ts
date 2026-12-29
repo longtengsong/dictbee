@@ -6,6 +6,7 @@ import { resolveRules } from '../core/normalize'
 import { LOOP_GAP_MS, LOOP_TIMES, RATES } from '../core/settings'
 import type { NormRules } from '../core/types'
 import type { SettingsRecord } from '../storage/settings'
+import { iconHref } from '../components/icons'
 
 /** 检查四开关元数据：UI 标签按设计稿；N2 是撇号/引号等价。 */
 export const RULE_META: ReadonlyArray<{ key: keyof NormRules; name: string; example: string }> = [
@@ -59,8 +60,8 @@ export function panelHtml(rec: SettingsRecord): string {
   const rules = resolveRules(rec.normRules)
   return `
     <header class="set-head">
-      <h2 id="settings-title"><svg><use href="/icons.svg#i-gear"/></svg>设置</h2>
-      <button type="button" class="icon-btn" data-set-act="close" aria-label="关闭设置"><svg><use href="/icons.svg#i-x"/></svg></button>
+      <h2 id="settings-title"><svg><use href="${iconHref('i-gear')}"/></svg>设置</h2>
+      <button type="button" class="icon-btn" data-set-act="close" aria-label="关闭设置"><svg><use href="${iconHref('i-x')}"/></svg></button>
     </header>
     <p class="dialog-subhead"><b>改动即时保存并生效。</b>听写中调整口径与播放参数时，当前句保持原样，<b>下一句生效</b>。</p>
     <div class="set-body">
@@ -90,7 +91,7 @@ export function panelHtml(rec: SettingsRecord): string {
           <div class="set-txt"><b>严格模式</b><small>关闭全部容错等价；大小写、标点、撇号与连字符都必须逐字一致。</small></div>
           ${switchHtml('strictNorm', rec.strictNorm === true, false, '严格模式')}
         </div>
-        <p class="effect-note"><svg><use href="/icons.svg#i-clock"/></svg>规则变更下一句生效 · 答案与输入走同一口径</p>
+        <p class="effect-note"><svg><use href="${iconHref('i-clock')}"/></svg>规则变更下一句生效 · 答案与输入走同一口径</p>
       </section>
       <section class="set-sec" aria-labelledby="data-title">
         <h3 id="data-title">数据</h3>

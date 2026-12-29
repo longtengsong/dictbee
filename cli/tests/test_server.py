@@ -4,12 +4,14 @@
 """
 
 import inspect
+import http.client
 import json
 import socket
 import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -200,11 +202,42 @@ class HttpLayerTest(unittest.TestCase):
         with urllib.request.urlopen(self.base + path, timeout=5) as r:
             return r.status, dict(r.headers), json.loads(r.read())
 
-    def test_ping(self):
+    def test_ping_without_origin_has_no_cors_header(self):
         status, headers, body = self.get("/api/ping")
         self.assertEqual(status, 200)
-        self.assertEqual(headers["Access-Control-Allow-Origin"], "*")
+        self.assertNotIn("Access-Control-Allow-Origin", headers)
+        self.assertNotIn("Vary", headers)
         self.assertEqual(body, {"tool": "dictbee-cli", "version": "0.1.0", "model": "small"})
+
+    def test_ping_allowed_origin_is_echoed(self):
+        req = urllib.request.Request(self.base + "/api/ping",
+                                     headers={"Origin": "http://127.0.0.1:5180"})
+        with urllib.request.urlopen(req, timeout=5) as response:
+            headers = dict(response.headers)
+        self.assertEqual(response.status, 200)
+        self.assertEqual(headers["Access-Control-Allow-Origin"], "http://127.0.0.1:5180")
+        self.assertIn("Origin", headers["Vary"])
+
+    def test_options_preflight_allows_private_network(self):
+        request = urllib.request.Request(self.base + "/api/parse", method="OPTIONS",
+                                         headers={"Origin": "https://longtengsong.github.io"})
+        with urllib.request.urlopen(request, timeout=5) as response:
+            self.assertEqual(response.status, 204)
+            headers = dict(response.headers)
+        self.assertEqual(headers["Access-Control-Allow-Origin"], "https://longtengsong.github.io")
+        self.assertIn("Origin", headers["Vary"])
+        self.assertEqual(headers["Access-Control-Allow-Methods"], "GET, POST, OPTIONS")
+        self.assertEqual(headers["Access-Control-Allow-Headers"], "Content-Type")
+        self.assertEqual(headers["Access-Control-Allow-Private-Network"], "true")
+        self.assertEqual(headers["Content-Length"], "0")
+
+    def test_options_without_origin_has_no_cors_header(self):
+        request = urllib.request.Request(self.base + "/api/parse", method="OPTIONS")
+        with urllib.request.urlopen(request, timeout=5) as response:
+            self.assertEqual(response.status, 204)
+            headers = dict(response.headers)
+        self.assertNotIn("Access-Control-Allow-Origin", headers)
+        self.assertNotIn("Vary", headers)
 
     def test_jobs_list_empty_and_unknown_404(self):
         self.assertEqual(self.get("/api/jobs")[2], [])
@@ -255,6 +288,159 @@ class HttpLayerTest(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as cm:
             self.get("/api/nope")
         self.assertEqual(cm.exception.code, 404)
+
+
+class OriginAllowlistTest(unittest.TestCase):
+    """Origin 白名单：纯函数覆盖各允许 / 拒绝形态，HTTP 层证明拒绝不落 job 且无 CORS 头。"""
+
+    def setUp(self):
+        self.mgr = JobManager(tmp_root=Path(self.enterContext(
+            tempfile.TemporaryDirectory())))
+        self.srv = make_server(self.mgr, "127.0.0.1", 0)
+        self.base = f"http://127.0.0.1:{self.srv.server_address[1]}"
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def tearDown(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+    def request(self, path, method="GET", headers=None):
+        req = urllib.request.Request(self.base + path, method=method, headers=headers or {})
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                raw = r.read()
+                return r.status, dict(r.headers), json.loads(raw) if raw else None
+        except urllib.error.HTTPError as e:
+            raw = e.read()
+            return e.code, dict(e.headers), json.loads(raw) if raw else None
+
+    def test_origin_allowed_values(self):
+        allowed = (
+            None, "http://localhost:5180", "http://127.0.0.1:5180", "http://[::1]:5173",
+            "http://192.168.1.10:5180", "http://10.0.0.3:5180", "http://172.20.1.5:5180",
+            "http://mac.local:5180", "http://nas.home.arpa:5180",
+            "http://nas:5180", "http://127.0.0.2:5180", "http://[fc00::1]:5180",
+            "http://[fe80::1]:5180", "http://[FD12::1]:5180",
+            "https://longtengsong.github.io", "https://someone-else.github.io",
+        )
+        for origin in allowed:
+            with self.subTest(origin=origin):
+                self.assertTrue(server.origin_allowed(origin))
+
+    def test_origin_denied_values(self):
+        denied = (
+            "https://evil.com", "http://127.0.0.1.evil.com:5180", "http://172.32.0.1:5180",
+            "http://8.8.8.8:5180", "null", "", "https://longtengsong.github.io:8443",
+            "http://longtengsong.github.io", "https://evil.com/?x=http://127.0.0.1:5180",
+            "http://[2001:db8::1]:5180", "http://nas.evil.com:5180",
+            "http://127.0.0.1.evil.com:5180", "https://nas",
+        )
+        for origin in denied:
+            with self.subTest(origin=origin):
+                self.assertFalse(server.origin_allowed(origin))
+
+    def test_preflight_denied_origin_403_without_cors(self):
+        code, headers, body = self.request("/api/parse", "OPTIONS", {"Origin": "https://evil.com"})
+        self.assertEqual(code, 403)
+        self.assertNotIn("Access-Control-Allow-Origin", headers)
+        self.assertIn("Origin 不被允许", body["error"])
+
+    def test_get_denied_origin_403_without_cors(self):
+        code, headers, body = self.request("/api/ping", headers={"Origin": "https://evil.com"})
+        self.assertEqual(code, 403)
+        self.assertNotIn("Access-Control-Allow-Origin", headers)
+        self.assertEqual(headers.get("Connection"), "close")
+        self.assertIn("Origin 不被允许", body["error"])
+
+    def test_get_without_origin_200_without_cors(self):
+        code, headers, _ = self.request("/api/ping")
+        self.assertEqual(code, 200)
+        self.assertNotIn("Access-Control-Allow-Origin", headers)
+
+    def test_parse_denied_origin_does_not_create_job(self):
+        body = (
+            b"--B\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.mp4\"\r\n\r\n"
+            b"data\r\n--B--\r\n"
+        )
+        code, headers, _ = self.request("/api/parse", "POST", {
+            "Origin": "https://evil.com",
+            "Content-Type": "multipart/form-data; boundary=B",
+        })
+        self.assertEqual(code, 403)
+        self.assertNotIn("Access-Control-Allow-Origin", headers)
+        self.assertEqual(self.mgr.list_unfinished(), [])
+
+
+class LimitsTest(unittest.TestCase):
+    """请求体 / 等待队列上限：413 / 429 都是人话错误，且不留下 job 或临时文件。"""
+
+    def setUp(self):
+        self.mgr = JobManager(tmp_root=Path(self.enterContext(
+            tempfile.TemporaryDirectory())))
+        self.srv = make_server(self.mgr, "127.0.0.1", 0)
+        self.base = f"http://127.0.0.1:{self.srv.server_address[1]}"
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def parse_http_connection_request(self, data: bytes):
+        conn = http.client.HTTPConnection("127.0.0.1", self.srv.server_address[1], timeout=5)
+        try:
+            conn.request("POST", "/api/parse", body=data, headers={
+                "Content-Type": "multipart/form-data; boundary=B",
+            })
+            response = conn.getresponse()
+            body_json = json.loads(response.read())
+            return response.status, dict(response.headers), body_json, conn
+        except Exception:
+            conn.close()
+            raise
+
+    def test_413_closes_connection(self):
+        with mock.patch.object(server, "MAX_BODY_BYTES", 16):
+            status, headers, body, conn = self.parse_http_connection_request(b"x" * 32)
+        try:
+            self.assertEqual(status, 413)
+            self.assertEqual(headers.get("Connection"), "close")
+            self.assertIn("文件过大", body["error"])
+            # stdlib 客户端已按响应释放旧 socket；禁止自动重开后才能证明同一对象无可用连接。
+            self.assertIsNone(conn.sock)
+            conn.auto_open = False
+            with self.assertRaises(http.client.NotConnected):
+                conn.request("GET", "/api/ping")
+        finally:
+            conn.close()
+
+    def tearDown(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+    def parse_request(self, data: bytes) -> tuple[int, dict, dict]:
+        body = (
+            b"--B\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.mp4\"\r\n\r\n"
+            + data + b"\r\n--B--\r\n"
+        )
+        req = urllib.request.Request(self.base + "/api/parse", data=body, method="POST",
+                                     headers={"Content-Type": "multipart/form-data; boundary=B"})
+        try:
+            urllib.request.urlopen(req, timeout=5)
+            self.fail("限额请求应当失败")
+        except urllib.error.HTTPError as e:
+            return e.code, dict(e.headers), json.loads(e.read())
+
+    def test_body_limit_returns_413_without_job(self):
+        with mock.patch.object(server, "MAX_BODY_BYTES", 16):
+            code, _, body = self.parse_request(b"x" * 32)
+        self.assertEqual(code, 413)
+        self.assertIn("文件过大", body["error"])
+        self.assertEqual(self.mgr.list_unfinished(), [])
+
+    def test_queue_limit_returns_429_and_cleans_tmp(self):
+        with mock.patch.object(server, "MAX_QUEUED_JOBS", 0):
+            code, _, body = self.parse_request(b"media bytes")
+        self.assertEqual(code, 429)
+        self.assertIn("队列已满", body["error"])
+        self.assertEqual(self.mgr.list_unfinished(), [])
+        self.assertEqual(self.mgr.q.qsize(), 0)
+        self.assertEqual(list(self.mgr.tmp_root.iterdir()), [])
 
 
 class LoopbackDefaultTest(unittest.TestCase):

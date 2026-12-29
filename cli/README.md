@@ -110,7 +110,7 @@ cd cli && .venv/bin/python -m dictbee_cli serve            # http://127.0.0.1:87
 | `POST /api/jobs/<id>/cancel` | 取消（段粒度协作取消，转 cancelled） |
 | `GET /api/jobs` | 未完成 job 列表（home「解析中」卡片轮询） |
 
-所有响应带 `Access-Control-Allow-Origin: *`（设计文档 §4.5 口径，覆盖本地 dev origin）。单 job 串行执行（同一时刻最多 1 个转写，其余排队）；job 在内存（serve 重启即失，前端 ping 失败→重连后引导重传）；临时文件在结果被取走或 24h 后清理；进度同时打在 stderr（`[serve] job=j1 phase=… pct=…`）。
+浏览器来源经 Origin 白名单校验（本地 dev 回环 / 局域网 http / GitHub Pages），响应按来源回显 `Access-Control-Allow-Origin` 并带 `Vary: Origin`。单 job 串行执行（同一时刻最多 1 个转写，其余排队）；job 在内存（serve 重启即失，前端 ping 失败→重连后引导重传）；临时文件在结果被取走或 24h 后清理；进度同时打在 stderr（`[serve] job=j1 phase=… pct=…`）。
 
 curl 走一遍：
 

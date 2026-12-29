@@ -17,6 +17,8 @@
  * 默认态由 resetBar 写入一个 .bar-grow 把齿轮推到最右（与原型 home.html 一致）。
  */
 
+import { iconHref } from '../components/icons'
+
 const LEAD_ID = 'bar-lead'
 const SLOT_ID = 'bar-slot'
 
@@ -32,7 +34,7 @@ export const DEFAULT_BAR_CONTENT = '<span class="bar-grow"></span>'
 
 /** 返回键（NAV-004）：屏放进 #bar-lead；点击由壳层统一委托（有历史 back，无历史回 home）。 */
 export function backHtml(label = '返回上一页'): string {
-  return `<a class="icon-btn" data-act="back" role="button" tabindex="0" aria-label="${esc(label)}"><svg aria-hidden="true"><use href="/icons.svg#i-arrow-l" /></svg></a>`
+  return `<a class="icon-btn" data-act="back" role="button" tabindex="0" aria-label="${esc(label)}"><svg aria-hidden="true"><use href="${iconHref('i-arrow-l')}" /></svg></a>`
 }
 
 export function setBarLead(html: string): void {

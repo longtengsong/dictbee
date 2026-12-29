@@ -1,6 +1,8 @@
 """serve HTTP API（mvp.md §4.5）：stdlib ThreadingHTTPServer，零新增依赖。
 
-所有响应带 Access-Control-Allow-Origin: *（设计文档口径，覆盖本地 dev origin），
+浏览器来源经 Origin 白名单校验（本地 dev 回环 / 局域网 http / GitHub Pages），
+响应按来源回显 Access-Control-Allow-Origin 并带 Vary: Origin；
+预检另带 Access-Control-Allow-Private-Network: true（兼容旧 PNA 引擎，非安全边界），
 数据 JSON（UTF-8）；错误返回 {"error": "人话信息"} + 4xx/5xx。
 约束：单 job 串行（1 个 worker 线程排队执行）；job 在内存（重启即失，前端以 ping 探测）；
 临时文件在 result 被取走或 24h 后清理；取消为段粒度协作取消（stdlib 无线程 terminate）。
@@ -41,6 +43,38 @@ DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
 UNFINISHED_PHASES = ("queued", "decode", "transcribe", "build")
 JOB_TTL_S = 24 * 3600
+MAX_BODY_BYTES = 2 * 1024 ** 3      # /api/parse 单文件上限（2 GiB），超过直接 413
+MAX_QUEUED_JOBS = 4                # 等待队列上限，超过 429（防本机 CPU / 磁盘被盲打）
+_PORT = r"(?::\d{1,5})?"
+_OCT = r"\d{1,3}"
+ORIGIN_LOOPBACK = re.compile(rf"^http://(?:localhost|127(?:\.{_OCT}){{3}}|\[::1\]){_PORT}$")
+ORIGIN_LAN = re.compile(
+    rf"^http://(?:(?:10\.{_OCT}|192\.168)\.{_OCT}\.{_OCT}"
+    rf"|172\.(?:1[6-9]|2\d|3[01])\.{_OCT}\.{_OCT}"
+    rf"|169\.254\.{_OCT}\.{_OCT}"
+    rf"|\[(?:[fF][cCdD][0-9A-Fa-f:]*|[fF][eE][89abAB][0-9A-Fa-f:]*)\]"
+    rf"|[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.(?:local|home\.arpa)"
+    rf"|[A-Za-z0-9-]+)"
+    rf"{_PORT}$")
+ORIGIN_PAGES = re.compile(r"^https://[A-Za-z0-9-]+\.github\.io$")
+
+
+def origin_allowed(origin: Optional[str]) -> bool:
+    """CORS Origin 白名单：无 Origin（curl / 同源 GET）放行；浏览器来源只认本地 dev 回环、
+    局域网 http（iPad 用法，含单标签主机名与 ULA / 链路本地 IPv6）与 GitHub Pages 项目站
+    （fork 自部署）。`null` 与其他一律拒绝。"""
+    if origin is None:
+        return True
+    return (ORIGIN_LOOPBACK.match(origin) is not None
+            or ORIGIN_LAN.match(origin) is not None
+            or ORIGIN_PAGES.match(origin) is not None)
+
+
+class _HttpError(Exception):
+    def __init__(self, code: int, message: str):
+        super().__init__(message)
+        self.code = code
+        self.message = message
 
 
 def joblog(job: "Job", msg: str = "") -> None:
@@ -141,15 +175,20 @@ class JobManager:
     # ---- 入队 / 状态 ----
     def create(self, file_name: str, data: bytes, params: dict[str, str]) -> Job:
         job_args = self._job_args(params)  # 参数先校验，避免留孤儿临时文件
+        if len(data) > MAX_BODY_BYTES:
+            raise _HttpError(413, f"文件过大：{len(data)} 字节超过上限 {MAX_BODY_BYTES}")
         safe = re.sub(r"[^\w.\- ]+", "_", Path(file_name or "media").name) or "media"
         path = self.tmp_root / f"{int(time.time() * 1000)}_{safe}"
         path.write_bytes(data)
         with self.lock:
             self.prune()
+            if self.q.qsize() >= MAX_QUEUED_JOBS:
+                path.unlink(missing_ok=True)
+                raise _HttpError(429, f"等待队列已满（最多 {MAX_QUEUED_JOBS} 个），请稍后重试")
             self._seq += 1
             job = Job(id=f"j{self._seq}", file_name=safe, path=path, args=job_args)
             self.jobs[job.id] = job
-        self.q.put(job)
+            self.q.put(job)
         joblog(job, "queued")
         return job
 
@@ -312,25 +351,49 @@ class Handler(BaseHTTPRequestHandler):
 
     def _send(self, code: int, obj: dict | list) -> None:
         data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        origin = self.headers.get("Origin")
         self.send_response(code)
+        if code in (403, 413):
+            # 未读请求体就应答：关闭连接，避免 keep-alive 把残余 body 当作下一个请求解析。
+            self.send_header("Connection", "close")
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
-        self.send_header("Access-Control-Allow-Origin", "*")
+        if origin is not None and origin_allowed(origin):
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
         self.end_headers()
         self.wfile.write(data)
 
     def _body(self) -> bytes:
-        return self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        length = int(self.headers.get("Content-Length", 0))
+        if length > MAX_BODY_BYTES:
+            raise _HttpError(413, f"文件过大：{length} 字节超过上限 {MAX_BODY_BYTES}")
+        return self.rfile.read(length)
+
+    def _reject_origin(self) -> bool:
+        if origin_allowed(self.headers.get("Origin")):
+            return False
+        self._send(403, {"error": "Origin 不被允许：本机 CLI 只接受本地开发页面、局域网页面与 GitHub Pages 页面的请求"})
+        return True
 
     def do_OPTIONS(self) -> None:  # 预检（浏览器跨 origin POST multipart 需要）
+        if self._reject_origin():
+            return
+        origin = self.headers.get("Origin")
         self.send_response(204)
-        self.send_header("Access-Control-Allow-Origin", "*")
+        if origin is not None:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        # 兼容仍按 PNA 预检的引擎；Chrome 现行版本改用本地网络权限提示，此头不是安全边界（安全边界是 Origin 白名单 + 浏览器授权）
+        self.send_header("Access-Control-Allow-Private-Network", "true")
         self.send_header("Content-Length", "0")
         self.end_headers()
 
     def do_GET(self) -> None:  # noqa: N802
+        if self._reject_origin():
+            return
         path = self.path.split("?")[0]
         mgr = self.manager
         if path == "/api/ping":
@@ -347,6 +410,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, {"error": f"未知路径：{path}"})
 
     def do_POST(self) -> None:  # noqa: N802
+        if self._reject_origin():
+            return
         path = self.path.split("?")[0]
         mgr = self.manager
         if m := re.fullmatch(r"/api/jobs/([^/]+)/cancel", path):
@@ -355,6 +420,9 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/parse":
             try:
                 parts = parse_multipart(self.headers.get("Content-Type", ""), self._body())
+            except _HttpError as e:
+                self._send(e.code, {"error": e.message})
+                return
             except ValueError as e:
                 self._send(400, {"error": str(e)})
                 return
@@ -364,6 +432,9 @@ class Handler(BaseHTTPRequestHandler):
             params = {k: (v[1].decode("utf-8", "replace")) for k, v in parts.items() if k != "file"}
             try:
                 job = mgr.create(parts["file"][0] or "media", parts["file"][1], params)
+            except _HttpError as e:
+                self._send(e.code, {"error": e.message})
+                return
             except ValueError as e:  # 断句参数非法
                 self._send(400, {"error": f"参数非法：{e}"})
                 return

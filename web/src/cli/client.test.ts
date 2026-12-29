@@ -4,10 +4,12 @@ import {
   DEFAULT_PORT,
   PROBE_INTERVAL_MS,
   cancelJob,
+  cliHost,
   getJob,
   getJobResult,
   humanizeCliError,
   humanizeJobError,
+  isPrivateHost,
   listJobs,
   phaseToStep,
   probeServe,
@@ -139,6 +141,156 @@ describe('地址推导', () => {
     vi.stubGlobal('location', { hostname: '192.168.1.5' })
     const { serveProbeBases } = await import('./client')
     expect(serveProbeBases('http://192.168.1.5:8765')).toEqual(['http://192.168.1.5:8765'])
+  })
+
+  it('公网 hostname 三级推导回 127.0.0.1', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    for (const hostname of ['longtengsong.github.io', 'example.com', '8.8.8.8']) {
+      stubLocation(hostname)
+      expect(serveBase()).toBe('http://127.0.0.1:8765')
+    }
+    expect(warn).not.toHaveBeenCalled()
+    warn.mockRestore()
+  })
+
+  it('私网 hostname 原样保留', () => {
+    const cases: Array<[string, string]> = [
+      ['10.1.2.3', '10.1.2.3'],
+      ['172.16.0.1', '172.16.0.1'],
+      ['172.31.255.254', '172.31.255.254'],
+      ['192.168.0.1', '192.168.0.1'],
+      ['169.254.1.1', '169.254.1.1'],
+      ['[fc00::1]', '[fc00::1]'],
+      ['[fe80::1]', '[fe80::1]'],
+      ['nas.local', 'nas.local'],
+      ['r.home.arpa', 'r.home.arpa'],
+      ['nas', 'nas'],
+    ]
+    for (const [hostname, host] of cases) {
+      stubLocation(hostname)
+      expect(serveBase()).toBe(`http://${host}:8765`)
+    }
+  })
+
+  it('私网边界外 hostname 回 127.0.0.1', () => {
+    for (const hostname of ['172.15.0.1', '172.32.0.1', '[2001:db8::1]', 'localhost.evil.com', 'foo.github.io']) {
+      stubLocation(hostname)
+      expect(serveBase()).toBe('http://127.0.0.1:8765')
+    }
+  })
+
+  it('isPrivateHost 区分私网与边界外地址', () => {
+    const allowed = ['10.1.2.3', '172.16.0.1', '172.31.255.254', '192.168.0.1', '169.254.1.1', '[fc00::1]', '[fe80::1]', 'nas.local', 'r.home.arpa', 'nas']
+    const rejected = ['172.15.0.1', '172.32.0.1', '[2001:db8::1]', 'localhost.evil.com', 'foo.github.io']
+    for (const host of allowed) expect(isPrivateHost(host)).toBe(true)
+    for (const host of rejected) expect(isPrivateHost(host)).toBe(false)
+  })
+
+  it('isPrivateHost 先归一再分类，堵数字 IPv4 绕过并保留任意层级私网名', () => {
+    // 选择明确拒绝非点分整数形态；017700000001 虽归一为 127.0.0.1，也不接受歧义原文。
+    // mapped 形式一律拒绝，回退 127.0.0.1。
+    const allowed = ['a.b.c.local', 'a.b.home.arpa', '127.0.0.2', '[fc00::1]', '[fe80::1]']
+    const rejected = [
+      '134744072', '0x08080808', '017700000001', '0x7f000001', '1.2.3.4', 'a.b.c.d',
+      '[2001:db8::1]', '[::ffff:127.0.0.1]', '[::ffff:7f00:1]', '[::ffff:192.168.1.1]',
+    ]
+    for (const host of allowed) expect(isPrivateHost(host)).toBe(true)
+    for (const host of rejected) expect(isPrivateHost(host)).toBe(false)
+  })
+
+  it('私网页面 cliHost 覆写 host / port 并影响探针候选', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    stubLocation('192.168.1.5', '?cliHost=10.0.0.9')
+    expect(serveBase()).toBe('http://10.0.0.9:8765')
+    expect(serveProbeBases()).toHaveLength(1)
+
+    stubLocation('192.168.1.5', '?cliHost=10.0.0.9&cliPort=9000')
+    expect(serveBase()).toBe('http://10.0.0.9:9000')
+
+    stubLocation('192.168.1.5', '?cliHost=localhost')
+    expect(cliHost()).toBe('localhost')
+    expect(serveBase()).toBe('http://localhost:8765')
+    expect(serveProbeBases()).toEqual(['http://localhost:8765', 'http://127.0.0.1:8765'])
+    expect(warn).not.toHaveBeenCalled()
+    warn.mockRestore()
+  })
+
+  it('非回环 cliHost 被忽略并告警一次', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    stubLocation('192.168.1.5', '?cliHost=evil.com')
+    expect(serveBase()).toBe('http://192.168.1.5:8765')
+    expect(warn).toHaveBeenCalledTimes(1)
+    warn.mockRestore()
+  })
+
+  it('公网页面完全忽略合法 cliHost 并告警一次', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    stubLocation('longtengsong.github.io', '?cliHost=10.0.0.9')
+    expect(serveBase()).toBe('http://127.0.0.1:8765')
+    expect(warn).toHaveBeenCalledTimes(1)
+    warn.mockRestore()
+  })
+
+  it('非法 cliHost 形态全部忽略且各告警一次', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    for (const value of ['http://10.0.0.9', '10.0.0.9:9000', '10.0.0.9/x', 'u@10.0.0.9', '10.0.0.9 ']) {
+      warn.mockClear()
+      stubLocation('192.168.1.5', `?cliHost=${encodeURIComponent(value)}`)
+      expect(serveBase()).toBe('http://192.168.1.5:8765')
+      expect(warn).toHaveBeenCalledTimes(1)
+    }
+    warn.mockRestore()
+  })
+
+  it('cliHost 接受方括号 IPv6，拒绝裸 IPv6 与端口形态', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    stubLocation('192.168.1.5', '?cliHost=[::1]')
+    expect(cliHost()).toBe('[::1]')
+    expect(serveBase()).toBe('http://[::1]:8765')
+
+    stubLocation('192.168.1.5', '?cliHost=[fc00::1]')
+    expect(cliHost()).toBe('[fc00::1]')
+
+    for (const value of ['[::1]:8765', '::1', 'x]y', '[foo', '-', '[fc00:zz]']) {
+      stubLocation('192.168.1.5', `?cliHost=${encodeURIComponent(value)}`)
+      expect(cliHost()).toBeNull()
+      expect(warn).toHaveBeenCalledTimes(1)
+      warn.mockClear()
+    }
+    warn.mockRestore()
+  })
+
+  it('cliHost 拒绝纯空白且不告警', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    stubLocation('192.168.1.5', '?cliHost=%20')
+    expect(cliHost()).toBeNull()
+    expect(warn).not.toHaveBeenCalled()
+
+    warn.mockRestore()
+  })
+
+  it('cliHost 堵数字 / 十六进制 IPv4 绕过', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    for (const value of ['134744072', '0x08080808']) {
+      stubLocation('192.168.1.5', `?cliHost=${encodeURIComponent(value)}`)
+      expect(cliHost()).toBeNull()
+      expect(warn).toHaveBeenCalledTimes(1)
+      warn.mockClear()
+    }
+    warn.mockRestore()
+  })
+
+  it('cliHost 对同一非法值只告警一次，换值再告警', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    stubLocation('192.168.1.5', '?cliHost=bad-one.test')
+    expect(cliHost()).toBeNull()
+    expect(cliHost()).toBeNull()
+    expect(warn).toHaveBeenCalledTimes(1)
+
+    stubLocation('192.168.1.5', '?cliHost=other-bad.test')
+    expect(cliHost()).toBeNull()
+    expect(warn).toHaveBeenCalledTimes(2)
+    warn.mockRestore()
   })
 
   it('probeServe 超时返回 null，不抛 AbortError', async () => {

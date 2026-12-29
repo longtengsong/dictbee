@@ -2,6 +2,8 @@
 
 DictBee 是本地优先的英语听写训练工具。它把本机素材交给本机 CLI 解析成逐句句单，再按「选素材 → 解析 → 核对句单 → 听写 → 复盘」的流程完成课程：一词一槽输入、整句检查、回改、内联显示结果与 5 秒撤销检查。全部课程、素材和听写记录保存在浏览器 IndexedDB；无后端、无登录、无云端请求。
 
+> 在线 demo：<https://longtengsong.github.io/dictbee/>（仅 web：可用「手动导入句单 JSON」直接听写；视频解析需在本机运行 CLI，见下文「快速开始」）。
+
 ## 快速开始
 
 ### 1. 安装依赖
@@ -46,7 +48,7 @@ serve 默认只监听本机 `127.0.0.1`。浏览器打开 <http://localhost:5180
 ├── cli/        Python CLI（dictbee-prep 句单生成器 / dictbee-serve 本机 HTTP 桥）
 ├── web/        Vite + TypeScript 零框架前端；media 可播放探测、core 选句计划、components / storage / screens 分层
 ├── design/     design/redesign/direction-b 视觉事实源；direction-a 保留作对比稿
-├── docs/       PRD、docs/design/interaction-spec.md、docs/design/redesign/ 实施与交接文档
+├── docs/       PRD、docs/design/interaction-spec.md、docs/design/redesign/ 实施计划（architecture-plan.md）
 ├── eval/       解析质量评估（样例素材、评估脚本与报告）
 ├── scripts/    preflight.sh（端口预检与残留进程拦截）
 └── dev.sh      一键开发编排（并行启动 web + serve）
@@ -68,6 +70,12 @@ node e2e/acceptance.mjs             # E2E 验收（前置：web:5180 + serve:876
 
 回归命令、期望规模与前置条件以仓库根 `AGENTS.md` 为准；E2E 的运行细节见 `e2e/README.md`。
 
+## 在线 demo 与自行部署到 GitHub Pages
+
+在线 demo 由 GitHub Actions 自动构建 `web/`（纯静态站）发布到项目站 `https://longtengsong.github.io/dictbee/`。它只包含 web：访客可用「手动导入句单 JSON」走完听写流程；要解析视频，需按「快速开始」在本机安装并启动 CLI——在线页面会探测访客自己机器上的 `127.0.0.1:8765`，Chrome / Edge / Firefox 151+ 首次会弹出「允许访问本地网络」——这是浏览器授予*本站*访问你本地网络的权限，其他任何站点也会请求同一权限；本机 CLI 当前无鉴权，请只在可信站点上点允许，浏览不可信网站时建议不要开着 `serve`；Safari 目前没有等价提示。局域网用法（iPad 打开 Mac 的 `http://<局域网 IP>:5180`）只在本地 http 页面成立，Pages 站不支持。
+
+自行部署：Fork 后在仓库 Settings → Pages 把 Source 设为 **GitHub Actions**，之后 push 到 `master` 即自动发布到 `https://<你的用户名>.github.io/<仓库名>/`（构建时按仓库名自动推导资源路径；若仓库名本身就是 `<用户名>.github.io`，需在 workflow 里设 `VITE_BASE=/`）。注意同一账号下所有项目站同源，DictBee 的课程数据（IndexedDB）会与你的其他项目站共享同一个 origin。
+
 ## 文档索引
 
 | 文档 | 内容 |
@@ -76,7 +84,7 @@ node e2e/acceptance.mjs             # E2E 验收（前置：web:5180 + serve:876
 | `docs/design/interaction-spec.md` | 交互规范（交互硬约束与验收清单） |
 | `docs/design/mvp.md` | MVP 架构契约（接口、规则、数据模型与实现顺序） |
 | `design/redesign/direction-b/` | 选定视觉方向与六屏设计稿（视觉事实源） |
-| `docs/design/redesign/` | 实施计划、侦察报告与开发交接快照 |
+| `docs/design/redesign/` | 实施计划与架构裁决（architecture-plan.md） |
 | `cli/README.md` | CLI 详细用法、参数、监听地址（安全默认）与故障排查 |
 | `eval/eval-report.md` | 解析质量评估报告 |
 

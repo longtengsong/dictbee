@@ -6,11 +6,13 @@
  *   GET  /api/jobs/:id        {"phase":"queued|decode|transcribe|build|done|error|cancelled","pct","etaSec","error"}
  *   GET  /api/jobs/:id/result 终态句单 JSON（§3.1）；未完成/失败 → 409 {"error": 人话}
  *   POST /api/jobs/:id/cancel 取消 → {"jobId","phase","cancelled"}
- * 地址推导（localhost→::1 假阴性回归）：回环场景（localhost/127.0.0.1/::1）探针与数据固定走
+ * 地址推导三级化（localhost→::1 假阴性回归）：回环场景（localhost/127.0.0.1/::1）探针与数据固定走
  *   127.0.0.1 字面量，不依赖 hostname 解析——浏览器把 localhost 解析成 IPv6 ::1、而 serve 只绑
  *   IPv4 时，探针一律拒连（用户环境实测 curl -6 → ECONNREFUSED → 永远「CLI 未运行」）。
  *   探针另备 localhost 变体各探一次，任一成功即在线（覆盖 serve 单栈监听的两种方向）；
- *   非回环 hostname（iPad Safari = Mac 局域网 IP）原样保留，CLI 需 --host 0.0.0.0。
+ *   私网 hostname（iPad Safari = Mac 局域网 IP）原样保留，CLI 需 --host 0.0.0.0；公网
+ *   hostname（含 *.github.io）回退 127.0.0.1。?cliHost= 仅在本机 / 局域网页面生效，且只接受
+ *   回环 / 私网地址（防恶意公网页把请求指向任意主机）；公网来源一律忽略并告警。
  */
 
 export const DEFAULT_PORT = 8765
@@ -78,6 +80,74 @@ function hostname(): string {
   return typeof location === 'undefined' ? '127.0.0.1' : location.hostname
 }
 
+/** 判断私网主机：先按 WHATWG URL 归一，再分 IP / IPv6 / 受限名称三类。 */
+export function isPrivateHost(host: string): boolean {
+  const value = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host
+  // 单标签整数 / 八进制 / 十六进制是浏览器兼容性陷阱；即使归一成回环，也拒绝歧义原文。
+  if (/^(?:0[xX][0-9a-fA-F]+|0[0-7]+|[0-9]+)$/.test(value)) return false
+  let normalized: string
+  try {
+    normalized = new URL(`http://${host}`).hostname.replace(/^\[|\]$/g, '')
+  } catch {
+    return false
+  }
+  const parts = normalized.split('.')
+  const isDottedIpv4 = parts.length === 4 && parts.every((part) => /^\d+$/.test(part) && Number(part) >= 0 && Number(part) <= 255)
+  if (isDottedIpv4) {
+    return (
+      normalized.startsWith('10.') ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(normalized) ||
+      normalized.startsWith('192.168.') ||
+      normalized.startsWith('169.254.') ||
+      normalized.startsWith('127.')
+    )
+  }
+  if (normalized.includes(':')) {
+    // IPv4-mapped 形式经 URL 归一后为十六进制组，不在此识别（安全回退 127.0.0.1）。
+    const lower = normalized.toLowerCase()
+    return /^(?:f[cd]|fe[89ab])/.test(lower) || lower === '::1'
+  }
+  const lower = normalized.toLowerCase()
+  return lower.endsWith('.local') || lower.endsWith('.home.arpa') || /^[a-z][a-z0-9-]*$/.test(lower)
+}
+
+/** cliHost 覆写：本地 / 局域网页面才允许读；只接受回环 / 私网字面量或受限名称，非法忽略并告警一次。 */
+let warnedCliHost: string | undefined
+
+function warnCliHostOnce(message: string): void {
+  if (message === warnedCliHost) return
+  console.warn(message)
+  warnedCliHost = message
+}
+
+export function cliHost(): string | null {
+  if (typeof location === 'undefined') return null
+  const raw = new URLSearchParams(location.search).get('cliHost')
+  if (raw === null) return null
+  const value = raw.trim()
+  if (value === '') return null
+  const pageHost = hostname()
+  const localPage = LOOPBACK_HOSTNAMES.has(pageHost) || isPrivateHost(pageHost)
+  if (!localPage) {
+    warnCliHostOnce('[cli] 公网页面忽略 cliHost 覆写（只允许在本机 / 局域网页面使用）')
+    return null
+  }
+  const hasPortSuffix = value.startsWith('[') ? value.slice(value.indexOf(']') + 1).includes(':') : value.includes(':')
+  const allowed = /^(?:[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:.]+\])$/.test(raw) && !hasPortSuffix &&
+    (LOOPBACK_HOSTNAMES.has(value) || isPrivateHost(value))
+  if (!allowed || raw !== value) {
+    warnCliHostOnce(`[cli] cliHost 只接受回环 / 私网地址（IPv6 需方括号，如 [::1]；端口请用 cliPort），已忽略：<${value}>`)
+    return null
+  }
+  return value
+}
+
+/** 主机推导：回环统一 127.0.0.1；私网原样；公网 / 未知回退 127.0.0.1。 */
+function deriveHost(host: string): string {
+  if (LOOPBACK_HOSTNAMES.has(host)) return '127.0.0.1'
+  return isPrivateHost(host) ? host : '127.0.0.1'
+}
+
 /** 端口覆写：?cliPort=（RK9；非法值回落默认 8765） */
 export function cliPort(): number {
   if (typeof location === 'undefined') return DEFAULT_PORT
@@ -85,11 +155,11 @@ export function cliPort(): number {
   return Number.isInteger(raw) && raw > 0 && raw < 65536 ? raw : DEFAULT_PORT
 }
 
-/** serve 主地址：回环场景固定 127.0.0.1 字面量（localhost 可能被解析成 ::1，探针会被 IPv4 单栈拒连）；
- * 非回环 hostname（iPad Safari 的 Mac 局域网 IP）原样保留（此时 CLI 需 --host 0.0.0.0）。 */
+/** serve 主地址：?cliHost= 优先；否则回环固定 127.0.0.1 字面量（localhost 可能被解析成 ::1，
+ * 探针会被 IPv4 单栈拒连）、私网 hostname 原样保留（此时 CLI 需 --host 0.0.0.0）、公网回退回环。 */
 export function serveBase(port: number = cliPort()): string {
-  const host = hostname()
-  return `http://${LOOPBACK_HOSTNAMES.has(host) ? '127.0.0.1' : host}:${port}`
+  const host = cliHost() ?? deriveHost(hostname())
+  return `http://${host}:${port}`
 }
 
 /** 探针候选地址：主地址之外补一个回环对端变体（127.0.0.1 ↔ localhost），任一通即在线——

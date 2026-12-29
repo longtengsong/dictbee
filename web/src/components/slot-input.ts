@@ -9,6 +9,7 @@ import type { NormRules, SentenceJudge, SlotFinal } from '../core/types'
 import { createSession, type SessionState, type SlotInputSession, type UndoJudgeMode } from '../core/session'
 import { resolveRules } from '../core/normalize'
 import '../styles/components/slot-input.css'
+import { iconHref } from './icons'
 
 export interface SlotInputCallbacks {
   /** 会话发生变化（交词、回改、撤销）；屏用它刷新页眉与提示条。 */
@@ -266,10 +267,10 @@ export class SlotInput {
       const final: SlotFinal = attempt?.final ?? 'missed'
       const text = st.texts[index] ?? ''
       if (final === 'correct') {
-        return `<span class="slot slot--filled slot-ok" aria-disabled="true"${attrs}>${this.esc(text)}<svg class="mark-icon" aria-hidden="true"><use href="/icons.svg#i-check"/></svg></span>`
+        return `<span class="slot slot--filled slot-ok" aria-disabled="true"${attrs}>${this.esc(text)}<svg class="mark-icon" aria-hidden="true"><use href="${iconHref('i-check')}"/></svg></span>`
       }
       if (final === 'wrong') {
-        return `<span class="slot slot--filled slot-bad" data-act="slot-rewrite" role="button" tabindex="0" aria-label="回改第 ${index + 1} 词：写成 ${this.esc(answer)}"${attrs}><span class="word">${this.esc(text)}</span><i class="mark">→ ${this.esc(answer)}</i><svg class="mark-icon" aria-hidden="true"><use href="/icons.svg#i-x"/></svg></span>`
+        return `<span class="slot slot--filled slot-bad" data-act="slot-rewrite" role="button" tabindex="0" aria-label="回改第 ${index + 1} 词：写成 ${this.esc(answer)}"${attrs}><span class="word">${this.esc(text)}</span><i class="mark">→ ${this.esc(answer)}</i><svg class="mark-icon" aria-hidden="true"><use href="${iconHref('i-x')}"/></svg></span>`
       }
       return `<span class="slot slot-miss" data-act="slot-rewrite" role="button" tabindex="0" aria-label="回改第 ${index + 1} 词：漏词，答案是 ${this.esc(answer)}"${attrs}><span class="ans">${this.esc(answer)}</span><i class="mark">漏</i></span>`
     }

@@ -5,6 +5,7 @@
 import { phaseToStep } from '../cli/client'
 import type { JobPhase, ParseStep, UnfinishedJob } from '../cli/client'
 import type { Course } from '../storage/repo'
+import { iconHref } from '../components/icons'
 
 export type MediaRow = Course['media']
 export type SetRow = NonNullable<Course['set']>
@@ -96,7 +97,7 @@ const phaseText = (job: UnfinishedJob): string => stepLabels[phaseToStep(job.pha
 
 const stateChip = (c: CardModel, cliUp: HomeState['cliUp']): string => {
   if (c.failure === 'lost' || c.failure === 'job') {
-    return '<span class="chip chip-bad"><svg aria-hidden="true"><use href="/icons.svg#i-help"/></svg>解析失败</span>'
+    return `<span class="chip chip-bad"><svg aria-hidden="true"><use href="${iconHref('i-help')}"/></svg>解析失败</span>`
   }
   switch (c.state) {
     case 'waiting':
@@ -108,9 +109,9 @@ const stateChip = (c: CardModel, cliUp: HomeState['cliUp']): string => {
     case 'active':
       return `<span class="chip chip-honey">${dot}进行中</span>`
     case 'failed':
-      return '<span class="chip chip-bad"><svg aria-hidden="true"><use href="/icons.svg#i-help"/></svg>解析失败</span>'
+      return `<span class="chip chip-bad"><svg aria-hidden="true"><use href="${iconHref('i-help')}"/></svg>解析失败</span>`
     case 'done':
-      return '<span class="chip chip-good"><svg aria-hidden="true"><use href="/icons.svg#i-check"/></svg>已完成</span>'
+      return `<span class="chip chip-good"><svg aria-hidden="true"><use href="${iconHref('i-check')}"/></svg>已完成</span>`
   }
 }
 
@@ -168,7 +169,7 @@ const previewHtml = (c: CardModel): string => {
 const goHtml = (c: CardModel): string => {
   if (c.state === 'waiting' || c.state === 'failed') {
     const label = c.state === 'failed' ? '重试解析' : '重新解析'
-    return `<button type="button" class="btn btn-ghost" data-act="retry" data-media-id="${esc(c.media.id)}"><svg aria-hidden="true"><use href="/icons.svg#i-replay"/></svg>${label}</button>`
+    return `<button type="button" class="btn btn-ghost" data-act="retry" data-media-id="${esc(c.media.id)}"><svg aria-hidden="true"><use href="${iconHref('i-replay')}"/></svg>${label}</button>`
   }
   if (c.state === 'parsing') {
     const jobId = c.job?.jobId ?? ''
@@ -177,16 +178,16 @@ const goHtml = (c: CardModel): string => {
   if (c.state === 'pending') {
     const setId = esc(c.set?.id ?? '')
     return `
-      <a class="btn btn-primary" href="#/sentences/${setId}"><svg aria-hidden="true"><use href="/icons.svg#i-list"/></svg>核对句单</a>
+      <a class="btn btn-primary" href="#/sentences/${setId}"><svg aria-hidden="true"><use href="${iconHref('i-list')}"/></svg>核对句单</a>
       <a class="btn btn-ghost" href="#/dictation/${setId}">直接听写</a>`
   }
   if (c.state === 'done') {
     const setId = esc(c.set?.id ?? '')
     return `
-      <a class="btn btn-primary" href="#/review/${setId}"><svg aria-hidden="true"><use href="/icons.svg#i-chart"/></svg>查看复盘</a>
+      <a class="btn btn-primary" href="#/review/${setId}"><svg aria-hidden="true"><use href="${iconHref('i-chart')}"/></svg>查看复盘</a>
       <a class="btn btn-ghost" href="#/dictation/${setId}?scope=all">重新听写</a>`
   }
-  return `<a class="btn btn-primary" href="${esc(c.resumeHref)}"><svg aria-hidden="true"><use href="/icons.svg#i-play"/></svg>继续 · 第 ${c.resumeIndex} 句</a>`
+  return `<a class="btn btn-primary" href="${esc(c.resumeHref)}"><svg aria-hidden="true"><use href="${iconHref('i-play')}"/></svg>继续 · 第 ${c.resumeIndex} 句</a>`
 }
 
 function cardHtml(c: CardModel, cliUp: HomeState['cliUp']): string {
@@ -198,19 +199,19 @@ function cardHtml(c: CardModel, cliUp: HomeState['cliUp']): string {
       ? ''
       : `
           <button type="button" class="tool tool-mask" data-act="mask" data-media-id="${esc(c.media.id)}" data-title="${esc(title)}" data-mask="${maskSet}" aria-haspopup="dialog" aria-label="${esc(maskLabel)}">
-            <svg aria-hidden="true"><use href="/icons.svg#i-mask"/></svg>设置遮挡区<span class="tool-check" aria-hidden="true"><svg><use href="/icons.svg#i-check"/></svg></span>
+            <svg aria-hidden="true"><use href="${iconHref('i-mask')}"/></svg>设置遮挡区<span class="tool-check" aria-hidden="true"><svg><use href="${iconHref('i-check')}"/></svg></span>
           </button>`
   const exportTool =
     c.set
-      ? `<button type="button" class="tool" data-act="export" data-set-id="${esc(c.set.id)}" data-base="${esc(displayTitle(c.media) || 'sentences')}"><svg aria-hidden="true"><use href="/icons.svg#i-download"/></svg>导出</button>`
+      ? `<button type="button" class="tool" data-act="export" data-set-id="${esc(c.set.id)}" data-base="${esc(displayTitle(c.media) || 'sentences')}"><svg aria-hidden="true"><use href="${iconHref('i-download')}"/></svg>导出</button>`
       : ''
   const failedTool =
     c.set && c.failedCount > 0 && (c.state === 'active' || c.state === 'done')
-      ? `<a class="tool" href="#/dictation/${esc(c.set.id)}?scope=failed"><svg aria-hidden="true"><use href="/icons.svg#i-target"/></svg>只听写没听对的</a>`
+      ? `<a class="tool" href="#/dictation/${esc(c.set.id)}?scope=failed"><svg aria-hidden="true"><use href="${iconHref('i-target')}"/></svg>只听写没听对的</a>`
       : ''
   const editTool =
     c.set && (c.state === 'active' || c.state === 'done')
-      ? `<a class="tool" href="#/sentences/${esc(c.set.id)}"><svg aria-hidden="true"><use href="/icons.svg#i-list"/></svg>修改句单</a>`
+      ? `<a class="tool" href="#/sentences/${esc(c.set.id)}"><svg aria-hidden="true"><use href="${iconHref('i-list')}"/></svg>修改句单</a>`
       : ''
   return `
     <article class="course state-${c.state}" data-state="${c.state}" data-media-id="${esc(c.media.id)}">
@@ -232,7 +233,7 @@ function cardHtml(c: CardModel, cliUp: HomeState['cliUp']): string {
           ${editTool}
           ${maskTool}
           <button type="button" class="tool tool-danger" data-act="delete" data-media-id="${esc(c.media.id)}" data-title="${esc(title)}">
-            <svg aria-hidden="true"><use href="/icons.svg#i-trash"/></svg>删除
+            <svg aria-hidden="true"><use href="${iconHref('i-trash')}"/></svg>删除
           </button>
         </div>
       </div>
@@ -245,7 +246,7 @@ function resumeHtml(resume: CardModel | null): string {
   const pct = Math.round((resume.doneCount / Math.max(1, resume.total)) * 100)
   return `
     <section class="resume" aria-label="接着上次">
-      <div class="resume-mark"><svg aria-hidden="true"><use href="/icons.svg#i-bee"/></svg></div>
+      <div class="resume-mark"><svg aria-hidden="true"><use href="${iconHref('i-bee')}"/></svg></div>
       <div class="resume-body">
         <div class="eyebrow">接着上次</div>
         <h2>${esc(displayTitle(resume.media))}</h2>
@@ -255,7 +256,7 @@ function resumeHtml(resume: CardModel | null): string {
         <div class="progress"><i style="width:${pct}%"></i></div>
         <span>${resume.doneCount} / ${resume.total} 句</span>
       </div>
-      <a class="btn btn-primary btn-lg" href="${esc(resume.resumeHref)}">继续 · 第 ${no} 句<svg aria-hidden="true"><use href="/icons.svg#i-arrow-r"/></svg></a>
+      <a class="btn btn-primary btn-lg" href="${esc(resume.resumeHref)}">继续 · 第 ${no} 句<svg aria-hidden="true"><use href="${iconHref('i-arrow-r')}"/></svg></a>
     </section>`
 }
 
@@ -269,16 +270,16 @@ function storageHtml(storage: HomeState['storage']): string {
     return `
       <div class="side-storage" role="alert">
         <div class="storage-title">版权页 · 本地存储</div>
-        <div class="storage-row is-bad"><svg><use href="/icons.svg#i-x"/></svg><span>${esc(storage.usage)}</span></div>
-        <div class="storage-row"><svg><use href="/icons.svg#i-help"/></svg><span>可退出无痕模式后刷新</span></div>
+        <div class="storage-row is-bad"><svg><use href="${iconHref('i-x')}"/></svg><span>${esc(storage.usage)}</span></div>
+        <div class="storage-row"><svg><use href="${iconHref('i-help')}"/></svg><span>可退出无痕模式后刷新</span></div>
       </div>`
   }
   return `
     <div class="side-storage">
       <div class="storage-title">版权页 · 本地存储</div>
-      <div class="storage-row"><svg><use href="/icons.svg#i-check"/></svg><span>正常 · 数据全在本机浏览器</span></div>
-      <div class="storage-row"><svg><use href="/icons.svg#i-lock"/></svg><span>${storage.persisted ? 'persistent storage 已开启' : storage.persisted === false ? '持久化未开启' : 'persistent storage 检测中'}</span></div>
-      <div class="storage-row"><svg><use href="/icons.svg#i-clock"/></svg><span>${esc(storage.usage)}</span></div>
+      <div class="storage-row"><svg><use href="${iconHref('i-check')}"/></svg><span>正常 · 数据全在本机浏览器</span></div>
+      <div class="storage-row"><svg><use href="${iconHref('i-lock')}"/></svg><span>${storage.persisted ? 'persistent storage 已开启' : storage.persisted === false ? '持久化未开启' : 'persistent storage 检测中'}</span></div>
+      <div class="storage-row"><svg><use href="${iconHref('i-clock')}"/></svg><span>${esc(storage.usage)}</span></div>
     </div>`
 }
 
@@ -287,10 +288,10 @@ function sideHtml(storage: HomeState['storage']): string {
   return `
     <nav class="side" aria-label="主导航">
       <div class="side-eyebrow">目录 · CONTENTS</div>
-      <a class="nav-item on" href="#/home" aria-current="page"><span class="nav-no">01</span><svg aria-hidden="true"><use href="/icons.svg#i-book"/></svg>课程库</a>
-      <span class="nav-item is-disabled"><span class="nav-no">02</span><svg aria-hidden="true"><use href="/icons.svg#i-target"/></svg>错词本${soon}</span>
-      <span class="nav-item is-disabled"><span class="nav-no">03</span><svg aria-hidden="true"><use href="/icons.svg#i-chart"/></svg>统计${soon}</span>
-      <span class="nav-item is-disabled"><span class="nav-no">04</span><svg aria-hidden="true"><use href="/icons.svg#i-download"/></svg>备份导出${soon}</span>
+      <a class="nav-item on" href="#/home" aria-current="page"><span class="nav-no">01</span><svg aria-hidden="true"><use href="${iconHref('i-book')}"/></svg>课程库</a>
+      <span class="nav-item is-disabled"><span class="nav-no">02</span><svg aria-hidden="true"><use href="${iconHref('i-target')}"/></svg>错词本${soon}</span>
+      <span class="nav-item is-disabled"><span class="nav-no">03</span><svg aria-hidden="true"><use href="${iconHref('i-chart')}"/></svg>统计${soon}</span>
+      <span class="nav-item is-disabled"><span class="nav-no">04</span><svg aria-hidden="true"><use href="${iconHref('i-download')}"/></svg>备份导出${soon}</span>
       ${storageHtml(storage)}
     </nav>`
 }
@@ -299,7 +300,7 @@ function loadErrorHtml(loadError: string): string {
   return `
     <div class="load-error" role="alert">
       <span>${esc(loadError)}</span>
-      <button type="button" class="tool" data-act="retry-load"><svg aria-hidden="true"><use href="/icons.svg#i-replay"/></svg>重试</button>
+      <button type="button" class="tool" data-act="retry-load"><svg aria-hidden="true"><use href="${iconHref('i-replay')}"/></svg>重试</button>
     </div>`
 }
 
@@ -330,10 +331,10 @@ export function template(s: HomeState): string {
       : n === 0
       ? `
       <div class="empty">
-        <svg aria-hidden="true"><use href="/icons.svg#i-film"/></svg>
+        <svg aria-hidden="true"><use href="${iconHref('i-film')}"/></svg>
         <h2>还没有课程</h2>
         <p>选一段教材朗读视频，DictBee 在本机自动解析成句单，然后逐句听写。</p>
-        <a class="btn btn-primary" href="#/import"><svg aria-hidden="true"><use href="/icons.svg#i-plus"/></svg>新建课程</a>
+        <a class="btn btn-primary" href="#/import"><svg aria-hidden="true"><use href="${iconHref('i-plus')}"/></svg>新建课程</a>
         <p class="cli-note">需要本机 CLI：<code>cd cli && ./serve.sh</code></p>
       </div>`
       : `
@@ -351,12 +352,12 @@ export function template(s: HomeState): string {
       <div class="grid">
         ${visible.map((c) => cardHtml(c, s.cliUp)).join('')}
         <a class="new-card" href="#/import">
-          <svg aria-hidden="true"><use href="/icons.svg#i-film"/></svg>
+          <svg aria-hidden="true"><use href="${iconHref('i-film')}"/></svg>
           <span>选素材新建课程<br>自动解析成句单</span>
         </a>
       </div>
       <p class="colophon">
-        <svg aria-hidden="true"><use href="/icons.svg#i-help"/></svg>
+        <svg aria-hidden="true"><use href="${iconHref('i-help')}"/></svg>
         <span><b>编者注</b>　CLI 不可达时可手动导入句单 JSON，仍可完成一门课程 → <a class="inline-link" href="#/import">去手动导入</a>。</span>
         <span class="grow"></span>
         <span>数据全在本机浏览器</span>
@@ -372,7 +373,7 @@ export function template(s: HomeState): string {
               <h1>课程库</h1>
               <p class="lede">${n} 门课程 · ${counts.ongoing} 门进行中 · 数据全在本机浏览器</p>
             </div>
-            <a class="btn ${n === 0 ? 'btn-ghost' : 'btn-primary'}" href="#/import"><svg aria-hidden="true"><use href="/icons.svg#i-plus"/></svg>新建课程</a>
+            <a class="btn ${n === 0 ? 'btn-ghost' : 'btn-primary'}" href="#/import"><svg aria-hidden="true"><use href="${iconHref('i-plus')}"/></svg>新建课程</a>
           </header>
           ${body}
         </div>

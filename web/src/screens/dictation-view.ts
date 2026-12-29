@@ -3,6 +3,8 @@
  * controller 负责 app-bar、video-zone、slot-input 与状态更新。
  */
 
+import { iconHref } from '../components/icons'
+
 export const esc = (v: string): string =>
   v.replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch] ?? ch)
 
@@ -45,8 +47,8 @@ export function barHtml(o: DictationBarOptions): string {
       <span>已听</span><b data-ref="bar-done">${o.done}</b><span>/ ${o.total}</span>
       <span class="track"><i data-ref="prog" style="width:${pct}%"></i></span>
     </div>
-    <a class="chip chip-honey" data-ref="badge" href="#/sentences/${esc(o.setId)}" ${o.badgeHidden ? 'hidden' : ''}><svg><use href="/icons.svg#i-list"/></svg>待核对 · 核对句单</a>
-    <a class="chip chip-btn" href="#/review/${esc(o.setId)}"><svg><use href="/icons.svg#i-chart"/></svg>结束并复盘</a>`
+    <a class="chip chip-honey" data-ref="badge" href="#/sentences/${esc(o.setId)}" ${o.badgeHidden ? 'hidden' : ''}><svg><use href="${iconHref('i-list')}"/></svg>待核对 · 核对句单</a>
+    <a class="chip chip-btn" href="#/review/${esc(o.setId)}"><svg><use href="${iconHref('i-chart')}"/></svg>结束并复盘</a>`
 }
 
 export function template(o: DictationTemplateOptions): string {
@@ -70,7 +72,7 @@ export function template(o: DictationTemplateOptions): string {
 
       <section class="answer-sheet" aria-label="听写输入区">
         <div class="media-error" data-ref="media-error" role="alert" hidden>
-          <svg aria-hidden="true"><use href="/icons.svg#i-x"/></svg>
+          <svg aria-hidden="true"><use href="${iconHref('i-x')}"/></svg>
           <span data-ref="media-error-text"></span>
           <button class="btn btn-sm btn-ghost" type="button" data-act="dismiss-media-error" data-nofocus>关闭</button>
         </div>
@@ -103,7 +105,7 @@ export function template(o: DictationTemplateOptions): string {
             </div>
           </div>
           <div class="submit-error" data-ref="submit-error" role="alert" hidden>
-            <svg aria-hidden="true"><use href="/icons.svg#i-x"/></svg>
+            <svg aria-hidden="true"><use href="${iconHref('i-x')}"/></svg>
             <span data-ref="submit-error-text"></span>
             <button class="btn btn-sm btn-ghost" type="button" data-act="retry-submit" data-nofocus>重试保存</button>
             <button class="btn btn-sm btn-ghost" type="button" data-act="dismiss-submit-err" data-nofocus>先不保存</button>

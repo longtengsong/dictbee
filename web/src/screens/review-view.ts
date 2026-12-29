@@ -4,6 +4,7 @@
  * 聚合口径在 ./review-model，事件接线在 ./review.ts。
  */
 import type { ReviewModel, RetryItem, WordBookEntry } from './review-model'
+import { iconHref } from '../components/icons'
 
 export const esc = (value: string): string =>
   value.replace(/[&<>"]/g, (ch) =>
@@ -61,7 +62,7 @@ export function emptyHtml(message: string, sub = ''): string {
         <h2>${esc(message)}</h2>
         ${sub ? `<p>${esc(sub)}</p>` : ''}
         <div class="review-empty-actions">
-          <a class="btn btn-primary" href="#/home"><svg aria-hidden="true"><use href="/icons.svg#i-back"/></svg>回课程库</a>
+          <a class="btn btn-primary" href="#/home"><svg aria-hidden="true"><use href="${iconHref('i-back')}"/></svg>回课程库</a>
         </div>
       </section>
     </div>`
@@ -72,21 +73,21 @@ export function barHtml(model: ReviewModel, options: ReviewTemplateOptions = {})
     <div class="bar-crumb"><span>复盘</span><span class="sep">/</span><b>${esc(model.title)}</b></div>
     ${
       options.error
-        ? `<span class="chip chip-bad"><svg aria-hidden="true"><use href="/icons.svg#i-trash"/></svg>${esc(options.error)}</span>`
+        ? `<span class="chip chip-bad"><svg aria-hidden="true"><use href="${iconHref('i-trash')}"/></svg>${esc(options.error)}</span>`
         : ''
     }
     ${
       options.notice
-        ? `<span class="chip chip-good"><svg aria-hidden="true"><use href="/icons.svg#i-check"/></svg>${esc(options.notice)}</span>`
+        ? `<span class="chip chip-good"><svg aria-hidden="true"><use href="${iconHref('i-check')}"/></svg>${esc(options.notice)}</span>`
         : ''
     }
     <span class="bar-grow"></span>
     <div class="bar-actions">
-      <button type="button" class="chip" data-act="export-json"><svg aria-hidden="true"><use href="/icons.svg#i-download"/></svg>导出听写记录 JSON</button>
+      <button type="button" class="chip" data-act="export-json"><svg aria-hidden="true"><use href="${iconHref('i-download')}"/></svg>导出听写记录 JSON</button>
       ${
         model.resumeIndex !== null
-          ? `<a class="btn btn-primary${options.busy ? ' is-busy' : ''}" href="${esc(model.resumeHref ?? '#')}"><svg aria-hidden="true"><use href="/icons.svg#i-arrow-r"/></svg>继续 · 第 ${model.resumeIndex} 句</a>`
-          : '<span class="chip chip-good"><svg aria-hidden="true"><use href="/icons.svg#i-check"/></svg>全部句已听写</span>'
+          ? `<a class="btn btn-primary${options.busy ? ' is-busy' : ''}" href="${esc(model.resumeHref ?? '#')}"><svg aria-hidden="true"><use href="${iconHref('i-arrow-r')}"/></svg>继续 · 第 ${model.resumeIndex} 句</a>`
+          : `<span class="chip chip-good"><svg aria-hidden="true"><use href="${iconHref('i-check')}"/></svg>全部句已听写</span>`
       }
     </div>`
 }
@@ -102,7 +103,7 @@ function wordRowHtml(model: ReviewModel, word: WordBookEntry): string {
        data-seg-id="${esc(word.segId)}" data-word="${esc(word.word)}" data-segment-no="${word.segIndex + 1}">
       <span class="word">${esc(word.word)}</span>
       <span class="form">${formText}${mixed}${missedText}</span>
-      <span class="src">×${word.count}<i aria-hidden="true"></i>句 ${segNo(word.segIndex)}${partLabel(word.partIndex, word.partCount)}<svg aria-hidden="true"><use href="/icons.svg#i-external"/></svg></span>
+      <span class="src">×${word.count}<i aria-hidden="true"></i>句 ${segNo(word.segIndex)}${partLabel(word.partIndex, word.partCount)}<svg aria-hidden="true"><use href="${iconHref('i-external')}"/></svg></span>
     </a>`
 }
 
@@ -138,14 +139,14 @@ function storageRowsHtml(storage: StorageInfo): string {
         : '持久化存储状态未知'
   return `
     <div class="paper-row data-row">
-      <svg aria-hidden="true"><use href="/icons.svg#i-lock"/></svg>
+      <svg aria-hidden="true"><use href="${iconHref('i-lock')}"/></svg>
       <div>
         <div class="title">本地存储 · ${storage.ok ? '正常' : '不可用'}</div>
         <div class="desc">${esc(storage.ok ? `已用 ${storage.usage}${storage.quota ? ` · 配额约 ${storage.quota}` : ''}` : storage.usage)}</div>
       </div>
     </div>
     <div class="paper-row data-row">
-      <svg aria-hidden="true"><use href="/icons.svg#i-check"/></svg>
+      <svg aria-hidden="true"><use href="${iconHref('i-check')}"/></svg>
       <div>
         <div class="title">${persistedText}</div>
         <div class="desc">数据仅保存在本机浏览器，没有后端。</div>
@@ -221,7 +222,7 @@ export function screenHtml(
             }
           </div>
           <div class="card-foot">
-            <button class="btn btn-ghost" type="button" data-act="export-csv"><svg aria-hidden="true"><use href="/icons.svg#i-download"/></svg>导出错词 CSV</button>
+            <button class="btn btn-ghost" type="button" data-act="export-csv"><svg aria-hidden="true"><use href="${iconHref('i-download')}"/></svg>导出错词 CSV</button>
           </div>
         </section>
 
@@ -242,7 +243,7 @@ export function screenHtml(
           </div>
           <div class="card-foot">
             <button class="btn btn-primary" type="button" data-act="dictate-selected" data-ref="dictate-selected"${selectedCount === 0 || options.busy ? ' disabled' : ''}>
-              <svg aria-hidden="true"><use href="/icons.svg#i-replay"/></svg>听写选中（${selectedCount}）
+              <svg aria-hidden="true"><use href="${iconHref('i-replay')}"/></svg>听写选中（${selectedCount}）
             </button>
           </div>
 
@@ -259,12 +260,12 @@ export function screenHtml(
             </div>
             <div class="hardest">${hardestHtml(model)}</div>
             <div class="card-foot">
-              <button class="btn btn-ghost" type="button" data-act="export-csv"><svg aria-hidden="true"><use href="/icons.svg#i-download"/></svg>导出错词 CSV</button>
-              <button class="btn btn-ghost" type="button" data-act="export-json"><svg aria-hidden="true"><use href="/icons.svg#i-download"/></svg>导出听写记录 JSON</button>
+              <button class="btn btn-ghost" type="button" data-act="export-csv"><svg aria-hidden="true"><use href="${iconHref('i-download')}"/></svg>导出错词 CSV</button>
+              <button class="btn btn-ghost" type="button" data-act="export-json"><svg aria-hidden="true"><use href="${iconHref('i-download')}"/></svg>导出听写记录 JSON</button>
             </div>
 
             <div class="danger-zone" aria-label="独立危险区">
-              <div class="danger-title"><svg aria-hidden="true"><use href="/icons.svg#i-trash"/></svg>独立危险区</div>
+              <div class="danger-title"><svg aria-hidden="true"><use href="${iconHref('i-trash')}"/></svg>独立危险区</div>
               <p class="danger-copy">删除课程会连同视频、句单与听写记录一并删除。此操作不进入撤销条。</p>
               <div class="danger-actions">
                 <button class="btn btn-ghost confirm-btn" type="button" data-danger="delete-course">删除课程</button>

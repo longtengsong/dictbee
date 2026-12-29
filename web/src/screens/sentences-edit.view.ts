@@ -8,6 +8,7 @@ import { isDictatable } from '../core/judge'
 import { resolveRules } from '../core/normalize'
 import type { SentenceGenerator, SentenceOptions } from '../core/sentences'
 import { checkedProgressOf, neighborRows, wordsOf } from './sentences-edit.state'
+import { iconHref } from '../components/icons'
 
 export type TextSource = 'asr' | 'user'
 export type MediaKind = 'video' | 'audio'
@@ -251,7 +252,7 @@ function splitAreaHtml(state: EditState, seg: SegmentRow): string {
         <button type="button" class="tool" data-act="split-audition" data-half="a"${words.length >= 2 ? '' : ' disabled'} aria-label="试听前半">前半</button>
         <button type="button" class="tool" data-act="split-audition" data-half="b"${words.length >= 2 ? '' : ' disabled'} aria-label="试听后半">后半</button>
         <span class="grow"></span>
-        <button type="button" class="btn btn-primary btn-40" data-act="split-confirm"${words.length >= 2 ? '' : ' disabled'}><svg aria-hidden="true"><use href="/icons.svg#i-split"/></svg>确认拆分</button>
+        <button type="button" class="btn btn-primary btn-40" data-act="split-confirm"${words.length >= 2 ? '' : ' disabled'}><svg aria-hidden="true"><use href="${iconHref('i-split')}"/></svg>确认拆分</button>
         <button type="button" class="btn btn-ghost btn-40" data-act="split-close">收起拆分</button>
       </div>
     </div>`
@@ -273,10 +274,10 @@ function editAreaHtml(state: EditState, seg: SegmentRow): string {
           <div><label class="field-label">终点</label>${stepper('end', state.timeRaw?.end ?? fmtPrecise(d.endMs), '终点')}</div>
         </div>
         <div class="edit-tools">
-          <button type="button" class="tool" data-act="${playing ? 'stop' : 'audition'}"><svg aria-hidden="true"><use href="/icons.svg#${playing ? 'i-pause' : 'i-play'}"/></svg><span data-ref="audition-label">${playing ? '停止试听' : `试听 ${fmtPrecise(d.startMs)} – ${fmtPrecise(d.endMs)}`}</span></button>
+          <button type="button" class="tool" data-act="${playing ? 'stop' : 'audition'}"><svg aria-hidden="true"><use href="${iconHref(playing ? 'i-pause' : 'i-play')}"/></svg><span data-ref="audition-label">${playing ? '停止试听' : `试听 ${fmtPrecise(d.startMs)} – ${fmtPrecise(d.endMs)}`}</span></button>
           <span class="grow"></span>
-          <button type="button" class="tool" data-act="nav-prev"><svg aria-hidden="true"><use href="/icons.svg#i-arrow-l"/></svg>上一句</button>
-          <button type="button" class="tool" data-act="nav-next"${hasNext ? '' : ' disabled'}>下一句<svg aria-hidden="true"><use href="/icons.svg#i-arrow-r"/></svg></button>
+          <button type="button" class="tool" data-act="nav-prev"><svg aria-hidden="true"><use href="${iconHref('i-arrow-l')}"/></svg>上一句</button>
+          <button type="button" class="tool" data-act="nav-next"${hasNext ? '' : ' disabled'}>下一句<svg aria-hidden="true"><use href="${iconHref('i-arrow-r')}"/></svg></button>
         </div>
         <p class="edit-error" role="alert" data-ref="edit-error"${state.editError ? '' : ' hidden'}>${esc(state.editError ?? '')}</p>
         <div class="edit-actions">
@@ -298,19 +299,19 @@ function rowHtml(state: EditState, seg: SegmentRow, checkedCount: number): strin
   const lastSentence = (state.course?.segments.length ?? 0) <= 1
   return `
     <div class="paper-row${on ? ' on' : ''}" data-seg-id="${esc(seg.id)}"${on ? ' data-current="true"' : ''} tabindex="-1">
-      <span class="no${checked ? ' checked' : ''}">${checked ? '<svg aria-hidden="true"><use href="/icons.svg#i-check"/></svg>' : ''}${String(seg.index + 1).padStart(2, '0')}</span>
+      <span class="no${checked ? ' checked' : ''}">${checked ? `<svg aria-hidden="true"><use href="${iconHref('i-check')}"/></svg>` : ''}${String(seg.index + 1).padStart(2, '0')}</span>
       <span class="time tab-num">${fmtPrecise(displayedTime.startMs)} – ${fmtPrecise(displayedTime.endMs)}</span>
       <span class="tx">${esc(seg.text)}${marksHtml(state, seg)}</span>
       <div class="tools">
-        <button type="button" class="tool tool-icon" data-act="${playing ? 'stop' : 'play'}" data-seg-id="${esc(seg.id)}" aria-label="${playing ? '停止试听' : '试听该句'}"><svg aria-hidden="true"><use href="/icons.svg#${playing ? 'i-pause' : 'i-play'}"/></svg></button>
-        <button type="button" class="tool tool-icon" data-act="edit" data-seg-id="${esc(seg.id)}" aria-label="${expanded ? '收起编辑' : '编辑此句'}"><svg aria-hidden="true"><use href="/icons.svg#${expanded ? 'i-x' : 'i-pencil'}"/></svg></button>
-        <button type="button" class="tool tool-icon" data-act="split" data-seg-id="${esc(seg.id)}" aria-label="拆分此句"><svg aria-hidden="true"><use href="/icons.svg#i-split"/></svg></button>
+        <button type="button" class="tool tool-icon" data-act="${playing ? 'stop' : 'play'}" data-seg-id="${esc(seg.id)}" aria-label="${playing ? '停止试听' : '试听该句'}"><svg aria-hidden="true"><use href="${iconHref(playing ? 'i-pause' : 'i-play')}"/></svg></button>
+        <button type="button" class="tool tool-icon" data-act="edit" data-seg-id="${esc(seg.id)}" aria-label="${expanded ? '收起编辑' : '编辑此句'}"><svg aria-hidden="true"><use href="${iconHref(expanded ? 'i-x' : 'i-pencil')}"/></svg></button>
+        <button type="button" class="tool tool-icon" data-act="split" data-seg-id="${esc(seg.id)}" aria-label="拆分此句"><svg aria-hidden="true"><use href="${iconHref('i-split')}"/></svg></button>
         ${seg.index === 0
-          ? '<button type="button" class="tool tool-icon" disabled aria-label="第一句不能并句"><svg aria-hidden="true"><use href="/icons.svg#i-merge"/></svg></button>'
-          : `<button type="button" class="tool tool-icon" data-act="merge" data-seg-id="${esc(seg.id)}" aria-label="并到上一句" title="并到上一句"><svg aria-hidden="true"><use href="/icons.svg#i-merge"/></svg></button>`}
+          ? `<button type="button" class="tool tool-icon" disabled aria-label="第一句不能并句"><svg aria-hidden="true"><use href="${iconHref('i-merge')}"/></svg></button>`
+          : `<button type="button" class="tool tool-icon" data-act="merge" data-seg-id="${esc(seg.id)}" aria-label="并到上一句" title="并到上一句"><svg aria-hidden="true"><use href="${iconHref('i-merge')}"/></svg></button>`}
         ${lastSentence
-          ? '<button type="button" class="tool tool-icon" disabled aria-label="至少保留一句" title="至少保留一句"><svg aria-hidden="true"><use href="/icons.svg#i-trash"/></svg></button>'
-          : `<button type="button" class="tool tool-icon tool-danger" data-act="delete" data-seg-id="${esc(seg.id)}" aria-label="删除此句" title="删除此句"><svg aria-hidden="true"><use href="/icons.svg#i-trash"/></svg></button>`}
+          ? `<button type="button" class="tool tool-icon" disabled aria-label="至少保留一句" title="至少保留一句"><svg aria-hidden="true"><use href="${iconHref('i-trash')}"/></svg></button>`
+          : `<button type="button" class="tool tool-icon tool-danger" data-act="delete" data-seg-id="${esc(seg.id)}" aria-label="删除此句" title="删除此句"><svg aria-hidden="true"><use href="${iconHref('i-trash')}"/></svg></button>`}
       </div>
       ${expanded ? editAreaHtml(state, seg) : ''}
     </div>`
@@ -327,7 +328,7 @@ function listHtml(state: EditState): string {
           <label class="mini-switch"><input type="checkbox" data-ref="loop-toggle"${state.loopOn ? ' checked' : ''} aria-label="循环本句"><i aria-hidden="true"></i><span>循环本句</span></label>
           <label class="mini-switch"><input type="checkbox" data-ref="ctx-toggle"${state.ctxOn ? ' checked' : ''} aria-label="带前后衔接试听"><i aria-hidden="true"></i><span>带前后衔接</span></label>
         </span>
-        <span class="check-pill"><svg aria-hidden="true"><use href="/icons.svg#i-check"/></svg>已核 ${checked} / ${segs.length}</span>
+        <span class="check-pill"><svg aria-hidden="true"><use href="${iconHref('i-check')}"/></svg>已核 ${checked} / ${segs.length}</span>
       </div>
       <div class="list-body" data-ref="list-body">${segs.map((seg) => rowHtml(state, seg, checked)).join('')}</div>
     </section>`
@@ -338,7 +339,7 @@ function confirmBarHtml(state: EditState): string {
     <div class="confirm-bar">
       <span class="chip chip-honey"><span class="dot"></span>重导入不覆盖已修正句</span>
       <span class="note">建议逐句听边界；确认后开始听写。</span>
-      <button type="button" class="btn btn-primary btn-40" data-act="confirm"${state.splitId ? ' disabled' : ''}><svg aria-hidden="true"><use href="/icons.svg#i-check"/></svg>确认句单 · 开始听写</button>
+      <button type="button" class="btn btn-primary btn-40" data-act="confirm"${state.splitId ? ' disabled' : ''}><svg aria-hidden="true"><use href="${iconHref('i-check')}"/></svg>确认句单 · 开始听写</button>
     </div>`
 }
 
@@ -347,7 +348,7 @@ export function emptyHtml(): string {
     <div class="sheet empty-state">
       <h2>句单还没生成</h2>
       <p>这门课程还在解析中（或解析被取消）。等解析完成、或回课程库重新发起解析后，再来核对句单。</p>
-      <a class="btn btn-ghost" href="#/home"><svg aria-hidden="true"><use href="/icons.svg#i-back"/></svg>回课程库</a>
+      <a class="btn btn-ghost" href="#/home"><svg aria-hidden="true"><use href="${iconHref('i-back')}"/></svg>回课程库</a>
     </div>`
 }
 
@@ -355,8 +356,8 @@ function statusLineHtml(state: EditState): string {
   if (!state.error && !state.notice) return ''
   return `
     <div class="status-line" aria-live="polite">
-      ${state.error ? `<span class="chip chip-bad"><svg aria-hidden="true"><use href="/icons.svg#i-x"/></svg>${esc(state.error)}</span>` : ''}
-      ${state.notice ? `<span class="chip chip-good"><svg aria-hidden="true"><use href="/icons.svg#i-check"/></svg>${esc(state.notice)}</span>` : ''}
+      ${state.error ? `<span class="chip chip-bad"><svg aria-hidden="true"><use href="${iconHref('i-x')}"/></svg>${esc(state.error)}</span>` : ''}
+      ${state.notice ? `<span class="chip chip-good"><svg aria-hidden="true"><use href="${iconHref('i-check')}"/></svg>${esc(state.notice)}</span>` : ''}
     </div>`
 }
 
@@ -407,5 +408,5 @@ export function barHtml(state: EditState): string {
       <span>已核</span><b>${checked}</b><span>/ ${segs.length}</span><span class="track"><i style="width:${percent}%"></i></span>
     </div>
     <span class="chip ${state.course?.set?.confirmed ? 'chip-good' : 'chip-honey'}">${state.course?.set?.confirmed ? '已核对' : '待核对'}</span>
-    <button type="button" class="chip chip-btn" data-act="export"><svg aria-hidden="true"><use href="/icons.svg#i-download"/></svg>导出句单</button>`
+    <button type="button" class="chip chip-btn" data-act="export"><svg aria-hidden="true"><use href="${iconHref('i-download')}"/></svg>导出句单</button>`
 }

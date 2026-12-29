@@ -50,7 +50,7 @@ describe('review-view', () => {
     expect(html).toContain('<button type="button" class="chip" data-act="export-json">')
     const viewSource = readFileSync(new URL('./review-view.ts', import.meta.url), 'utf8')
     const icons = readFileSync(new URL('../../public/icons.svg', import.meta.url), 'utf8')
-    const used = [...viewSource.matchAll(/\/icons\.svg#([\w-]+)/g)].map((match) => match[1])
+    const used = [...viewSource.matchAll(/(?:\/icons\.svg#|iconHref\(')([\w-]+)/g)].map((match) => match[1])
     expect(used).toContain('i-external')
     for (const id of [...new Set(used)]) {
       expect(icons).toContain(`id="${id}"`)

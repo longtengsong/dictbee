@@ -6,6 +6,7 @@ import type { JobPhase, ParseStep } from '../cli/client'
 import { phaseToStep } from '../cli/client'
 import type { SentenceJson } from '../core/sentences'
 import type { State, Summary, ViewStep } from './import'
+import { iconHref } from '../components/icons'
 
 const ESC_MAP: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }
 
@@ -130,57 +131,57 @@ function progressHtml(state: State): string {
 }
 
 function actionsHtml(state: State): string {
-  const retry = '<button class="btn btn-primary" type="button" data-act="parse"><svg aria-hidden="true"><use href="/icons.svg#i-replay" /></svg>重新解析</button>'
-  const parse = '<button class="btn btn-primary" type="button" data-act="parse"><svg aria-hidden="true"><use href="/icons.svg#i-play" /></svg>开始解析</button>'
-  const pick = '<button class="btn btn-ghost" type="button" data-act="pick"><svg aria-hidden="true"><use href="/icons.svg#i-film" /></svg>重选素材</button>'
+  const retry = `<button class="btn btn-primary" type="button" data-act="parse"><svg aria-hidden="true"><use href="${iconHref('i-replay')}" /></svg>重新解析</button>`
+  const parse = `<button class="btn btn-primary" type="button" data-act="parse"><svg aria-hidden="true"><use href="${iconHref('i-play')}" /></svg>开始解析</button>`
+  const pick = `<button class="btn btn-ghost" type="button" data-act="pick"><svg aria-hidden="true"><use href="${iconHref('i-film')}" /></svg>重选素材</button>`
   switch (viewStep(state)) {
     case 'idle':
       return `
         <div class="action-row">
-          <button class="btn btn-primary" type="button" data-act="pick"><svg aria-hidden="true"><use href="/icons.svg#i-film" /></svg>选择素材</button>
+          <button class="btn btn-primary" type="button" data-act="pick"><svg aria-hidden="true"><use href="${iconHref('i-film')}" /></svg>选择素材</button>
         </div>`
     case 'ready':
       return `
         <div class="action-row">
           ${state.autoParsePending ? retry : parse}
-          <button class="btn btn-ghost" type="button" data-act="remove"><svg aria-hidden="true"><use href="/icons.svg#i-x" /></svg>移除素材</button>
+          <button class="btn btn-ghost" type="button" data-act="remove"><svg aria-hidden="true"><use href="${iconHref('i-x')}" /></svg>移除素材</button>
           ${pick}
         </div>`
     case 'parsing':
       return `
         <div class="action-row">
-          <button class="btn btn-ghost" type="button" data-act="cancel"><svg aria-hidden="true"><use href="/icons.svg#i-x" /></svg>取消解析</button>
+          <button class="btn btn-ghost" type="button" data-act="cancel"><svg aria-hidden="true"><use href="${iconHref('i-x')}" /></svg>取消解析</button>
           <span class="meter-note">取消会立即回到已选草稿。</span>
         </div>`
     case 'unplayable':
       return `
         <div class="action-row">
-          <button class="btn btn-primary" type="button" data-act="pick"><svg aria-hidden="true"><use href="/icons.svg#i-film" /></svg>换一个文件</button>
-          <button class="btn btn-ghost" type="button" data-act="parse-anyway"><svg aria-hidden="true"><use href="/icons.svg#i-play" /></svg>仍然解析</button>
-          <button class="btn btn-ghost" type="button" data-act="remove"><svg aria-hidden="true"><use href="/icons.svg#i-x" /></svg>移除</button>
+          <button class="btn btn-primary" type="button" data-act="pick"><svg aria-hidden="true"><use href="${iconHref('i-film')}" /></svg>换一个文件</button>
+          <button class="btn btn-ghost" type="button" data-act="parse-anyway"><svg aria-hidden="true"><use href="${iconHref('i-play')}" /></svg>仍然解析</button>
+          <button class="btn btn-ghost" type="button" data-act="remove"><svg aria-hidden="true"><use href="${iconHref('i-x')}" /></svg>移除</button>
         </div>`
     case 'done': {
       const setId = state.summary?.setId ?? ''
       const setHref = setId ? `#/sentences/${encodeURIComponent(setId)}` : '#/home'
       return `
         <div class="action-row">
-          <a class="btn btn-primary" href="${setHref}" data-act="sentences"><svg aria-hidden="true"><use href="/icons.svg#i-list" /></svg>核对句单</a>
-          <button class="btn btn-ghost" type="button" data-act="dictation" ${setId ? '' : 'disabled'}><svg aria-hidden="true"><use href="/icons.svg#i-play" /></svg>直接听写</button>
+          <a class="btn btn-primary" href="${setHref}" data-act="sentences"><svg aria-hidden="true"><use href="${iconHref('i-list')}" /></svg>核对句单</a>
+          <button class="btn btn-ghost" type="button" data-act="dictation" ${setId ? '' : 'disabled'}><svg aria-hidden="true"><use href="${iconHref('i-play')}" /></svg>直接听写</button>
         </div>`
     }
     case 'error':
       return `
         <div class="action-row">
           ${retry}
-          <button class="btn btn-ghost" type="button" data-act="remove"><svg aria-hidden="true"><use href="/icons.svg#i-x" /></svg>移除素材</button>
+          <button class="btn btn-ghost" type="button" data-act="remove"><svg aria-hidden="true"><use href="${iconHref('i-x')}" /></svg>移除素材</button>
           ${pick}
         </div>`
     case 'cli-off':
       return `
         <div class="action-row">
           ${state.step === 'idle'
-            ? '<button class="btn btn-primary" type="button" data-act="pick"><svg aria-hidden="true"><use href="/icons.svg#i-film" /></svg>选择素材</button>'
-            : `<button class="btn btn-primary" type="button" data-act="reconnect"><svg aria-hidden="true"><use href="/icons.svg#i-replay" /></svg>重试连接</button>`}
+            ? `<button class="btn btn-primary" type="button" data-act="pick"><svg aria-hidden="true"><use href="${iconHref('i-film')}" /></svg>选择素材</button>`
+            : `<button class="btn btn-primary" type="button" data-act="reconnect"><svg aria-hidden="true"><use href="${iconHref('i-replay')}" /></svg>重试连接</button>`}
         </div>`
   }
 }
@@ -206,20 +207,20 @@ function statusBodyHtml(state: State): string {
   if (step === 'unplayable') {
     if (state.unplayableReason === 'timeout') {
       return `
-        <div class="work-head"><h2>浏览器没及时解出首帧</h2><span class="grow"></span><span class="chip chip-bad"><svg aria-hidden="true"><use href="/icons.svg#i-x" /></svg>播放检查超时</span></div>
+        <div class="work-head"><h2>浏览器没及时解出首帧</h2><span class="grow"></span><span class="chip chip-bad"><svg aria-hidden="true"><use href="${iconHref('i-x')}" /></svg>播放检查超时</span></div>
         <div class="summary">${mediaChips(state)}</div>
-        <div class="guide guide-warn" role="status"><svg aria-hidden="true"><use href="/icons.svg#i-help" /></svg><p>浏览器 4 秒内没能解出这个文件的首帧，可能是文件较大或编码较慢。可以仍然解析，听写时若有画面会自动显示。</p></div>`
+        <div class="guide guide-warn" role="status"><svg aria-hidden="true"><use href="${iconHref('i-help')}" /></svg><p>浏览器 4 秒内没能解出这个文件的首帧，可能是文件较大或编码较慢。可以仍然解析，听写时若有画面会自动显示。</p></div>`
     }
     return `
-      <div class="work-head"><h2>这个文件浏览器放不出</h2><span class="grow"></span><span class="chip chip-bad"><svg aria-hidden="true"><use href="/icons.svg#i-x" /></svg>素材不可播放</span></div>
+      <div class="work-head"><h2>这个文件浏览器放不出</h2><span class="grow"></span><span class="chip chip-bad"><svg aria-hidden="true"><use href="${iconHref('i-x')}" /></svg>素材不可播放</span></div>
       <div class="summary">${mediaChips(state)}</div>
-      <div class="guide guide-warn" role="status"><svg aria-hidden="true"><use href="/icons.svg#i-help" /></svg><p>听写需要能在本机播放的素材。可先用 ffmpeg 转成 mp4 / m4a 再导入；仍然解析的话，解析能完成，但听写页放不出画面和声音。</p></div>`
+      <div class="guide guide-warn" role="status"><svg aria-hidden="true"><use href="${iconHref('i-help')}" /></svg><p>听写需要能在本机播放的素材。可先用 ffmpeg 转成 mp4 / m4a 再导入；仍然解析的话，解析能完成，但听写页放不出画面和声音。</p></div>`
   }
   if (step === 'done') {
     const summary = state.summary
     const importedByJson = summary?.source === 'json'
     return `
-      <div class="work-head"><h2>${importedByJson ? '句单已导入（手动 JSON）' : '解析完成'}</h2><span class="grow"></span><span class="chip chip-good"><svg aria-hidden="true"><use href="/icons.svg#i-check" /></svg>${importedByJson ? '手动 JSON' : '词级时间戳已对齐'}</span></div>
+      <div class="work-head"><h2>${importedByJson ? '句单已导入（手动 JSON）' : '解析完成'}</h2><span class="grow"></span><span class="chip chip-good"><svg aria-hidden="true"><use href="${iconHref('i-check')}" /></svg>${importedByJson ? '手动 JSON' : '词级时间戳已对齐'}</span></div>
       ${summary ? `
         <div class="summary">
           ${chip(`${summary.count} 句`, 'chip-ink')}
@@ -227,17 +228,17 @@ function statusBodyHtml(state: State): string {
           ${chip(`总时长 ${fmtClock(summary.totalMs)}`)}
           ${chip(`句单来源 ${summary.generator}`)}
         </div>
-        ${summary.warnings.length > 0 ? `<div class="guide guide-warn" role="status"><svg aria-hidden="true"><use href="/icons.svg#i-help" /></svg><p>${esc(summary.warnings.join('；'))}</p></div>` : ''}
+        ${summary.warnings.length > 0 ? `<div class="guide guide-warn" role="status"><svg aria-hidden="true"><use href="${iconHref('i-help')}" /></svg><p>${esc(summary.warnings.join('；'))}</p></div>` : ''}
         <p class="meter-note">建议先核对句单的文本与句界；核对过的课程在课程库不再显示待核对。</p>` : '<p class="meter-note">句单已导入。</p>'}`
   }
   if (step === 'error') {
     return `
-      <div class="work-head"><h2>解析没有完成</h2><span class="grow"></span><span class="chip chip-bad"><svg aria-hidden="true"><use href="/icons.svg#i-x" /></svg>转写中断</span></div>
+      <div class="work-head"><h2>解析没有完成</h2><span class="grow"></span><span class="chip chip-bad"><svg aria-hidden="true"><use href="${iconHref('i-x')}" /></svg>转写中断</span></div>
       <p class="meter-note">原文件仍保留在草稿里；可以直接重试解析，不需要重新选择素材。</p>`
   }
   return `
     <div class="work-head"><h2>本机 CLI 未就绪</h2><span class="grow"></span>${cliChip(state)}</div>
-    <div class="guide guide-error" role="status"><svg aria-hidden="true"><use href="/icons.svg#i-help" /></svg><p>需要在本机启动一次听写服务。执行 <code>cd cli &amp;&amp; ./serve.sh</code>，这里会每 5 秒自动重连。</p></div>
+    <div class="guide guide-error" role="status"><svg aria-hidden="true"><use href="${iconHref('i-help')}" /></svg><p>需要在本机启动一次听写服务。执行 <code>cd cli &amp;&amp; ./serve.sh</code>，这里会每 5 秒自动重连。</p></div>
     <p class="meter-note">手动导入句单 JSON 仍是可用兜底。</p>`
 }
 
@@ -253,21 +254,21 @@ export function statusHtml(state: State): string {
       ${errorHtml(state)}
       ${noticeHtml(state)}
       ${actionsHtml(state)}
-      <div class="foot-link"><span>无 CLI 环境的兜底：</span><button type="button" data-act="json"><svg aria-hidden="true"><use href="/icons.svg#i-list" /></svg>手动导入句单 JSON</button></div>
+      <div class="foot-link"><span>无 CLI 环境的兜底：</span><button type="button" data-act="json"><svg aria-hidden="true"><use href="${iconHref('i-list')}" /></svg>手动导入句单 JSON</button></div>
     </div>
     ${progressHtml(state)}`
 }
 
 function errorHtml(state: State): string {
   if (!state.error) return ''
-  return `<div class="guide guide-error" role="status" data-error><svg aria-hidden="true"><use href="/icons.svg#i-help" /></svg><p>${esc(state.error)}</p></div>`
+  return `<div class="guide guide-error" role="status" data-error><svg aria-hidden="true"><use href="${iconHref('i-help')}" /></svg><p>${esc(state.error)}</p></div>`
 }
 
 export function dropZoneHtml(): string {
   return `
     <button class="drop-zone" type="button" data-act="pick" data-nofocus aria-label="选择素材文件">
       <span class="drop-copy">
-        <svg aria-hidden="true"><use href="/icons.svg#i-film" /></svg>
+        <svg aria-hidden="true"><use href="${iconHref('i-film')}" /></svg>
         <h2>选择素材</h2>
         <p>把 mp4 / m4a / mp3 / wav 放进这张空书页，或点击从本机选择。</p>
         <span class="kbd">点击选择</span>

@@ -28,6 +28,9 @@ extensions
 .env.*
 !.env.example
 
+# 内部文档（交接 / 侦察快照，含本机与流程细节；本地保留，不入库）
+/docs/internal/
+
 # web（Vite + TS 脚手架）
 node_modules/
 dist/

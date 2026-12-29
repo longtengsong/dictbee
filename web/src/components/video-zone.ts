@@ -9,6 +9,7 @@ import type { MaskRect } from '../core/types'
 import { UNSUPPORTED_SOURCE_ERROR_MESSAGE, type SegmentPlayer } from '../media/player'
 import { LOOP_GAP_MS, LOOP_TIMES, RATES, type LoopGapMs, type LoopTimes } from '../core/settings'
 import '../styles/components/video-zone.css'
+import { iconHref } from './icons'
 
 export type VideoMediaKind = 'video' | 'audio' | 'none'
 export const NO_FRAME_TIMEOUT_MS = 5000
@@ -119,16 +120,16 @@ export function mountVideoZone(host: HTMLElement, options: VideoZoneOptions): Vi
       'beforeend',
       `
       <span class="pc-divider" aria-hidden="true"></span>
-      <button class="pc-btn pc-mask" type="button" data-control="mask" data-nofocus aria-label="设置遮挡区"><svg><use href="/icons.svg#i-mask" /></svg><span>设置遮挡区</span></button>`,
+      <button class="pc-btn pc-mask" type="button" data-control="mask" data-nofocus aria-label="设置遮挡区"><svg><use href="${iconHref('i-mask')}" /></svg><span>设置遮挡区</span></button>`,
     )
   }
 
   controls.innerHTML = `
     <button class="pc-btn" type="button" data-control="toggle" data-nofocus aria-label="播放 / 暂停">
-      <svg data-zone-play-icon><use href="/icons.svg#i-play" /></svg>
+      <svg data-zone-play-icon><use href="${iconHref('i-play')}" /></svg>
       <span data-zone-play-label>播放</span>
     </button>
-    <button class="pc-btn" type="button" data-control="replay" data-nofocus aria-label="重播本句"><svg><use href="/icons.svg#i-replay" /></svg><span>重播</span></button>
+    <button class="pc-btn" type="button" data-control="replay" data-nofocus aria-label="重播本句"><svg><use href="${iconHref('i-replay')}" /></svg><span>重播</span></button>
     <span class="pc-divider" aria-hidden="true"></span>
     <span class="pc-label" aria-hidden="true">速度</span>
     <div class="seg" role="group" aria-label="播放速度"></div>
@@ -140,7 +141,7 @@ export function mountVideoZone(host: HTMLElement, options: VideoZoneOptions): Vi
     <div class="seg" role="group" aria-label="循环间停"></div>
     ${options.onMaskEdit && mediaKind === 'video' ? `
       <span class="pc-divider" aria-hidden="true"></span>
-      <button class="pc-btn pc-mask" type="button" data-control="mask" data-nofocus aria-label="设置遮挡区"><svg><use href="/icons.svg#i-mask" /></svg><span>设置遮挡区</span></button>
+      <button class="pc-btn pc-mask" type="button" data-control="mask" data-nofocus aria-label="设置遮挡区"><svg><use href="${iconHref('i-mask')}" /></svg><span>设置遮挡区</span></button>
     ` : ''}`
 
   const rateSeg = controls.querySelector<HTMLElement>('[aria-label="播放速度"]') as HTMLElement
@@ -168,7 +169,7 @@ export function mountVideoZone(host: HTMLElement, options: VideoZoneOptions): Vi
 
   function syncPlaying(playing: boolean): void {
     root.classList.toggle('is-playing', playing)
-    if (playUse) playUse.setAttribute('href', playing ? '/icons.svg#i-pause' : '/icons.svg#i-play')
+    if (playUse) playUse.setAttribute('href', playing ? iconHref('i-pause') : iconHref('i-play'))
     if (playLabel) playLabel.textContent = playing ? '暂停' : '播放'
     if (toggleBtn) toggleBtn.setAttribute('aria-label', playing ? '暂停' : '播放')
     if (stageButton) stageButton.setAttribute('aria-label', playing ? '暂停' : '播放')

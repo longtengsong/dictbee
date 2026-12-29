@@ -726,7 +726,7 @@ node e2e/acceptance.mjs                       # 全绿（需 web:5180 + serve:87
 | 写集 | 允许的文件 glob | 交付物 |
 |---|---|---|
 | **WS-3A1** 契约文档 | `docs/design/mvp.md`、`cli/README.md`、`e2e/README.md`、`docs/design/redesign/architecture-plan.md` | 按 E.5 改写 mvp；同步 CLI/E2E 文档；登记计划勘误 |
-| **WS-3A2** 产品文档 | `docs/PRD-dictation.md`、`docs/design/interaction-spec.md`、`README.md`、`docs/design/redesign/HANDOFF.md` | 按附录 B 回写 PRD；根 README 清理过期入口；交互规范与 HANDOFF 对账 |
+| **WS-3A2** 产品文档 | `docs/PRD-dictation.md`、`docs/design/interaction-spec.md`、`README.md` | 按附录 B 回写 PRD；根 README 清理过期入口；交互规范对账；HANDOFF.md 已移出仓库，本地 `docs/internal/` |
 | **WS-3B** 清理 | 删除 `web/src/screens/dev-player.ts`、`web/src/styles/screens/dev-player.css`、`e2e/cdp.mjs`、`design/dictation/**`（14 文件）；改 `web/src/main.ts`、`web/src/styles/tokens.css`、`web/src/styles/app.css`、`web/src/screens/app-bar.ts`、`web/index.html` | 死文件清零；main 去开发路由块；tokens 去旧 5 个别名；app.css 去 `.btn-danger-soft`；app-bar 注释对齐；index 去两条 theme-color meta |
 | **WS-3C** 守卫测试 | `web/src/legacy-guard.test.ts`、`web/src/media/player.test.ts`、`web/src/screens/import.test.ts`、`web/src/screens/sentences-edit.test.ts`、`web/src/components/video-zone.test.ts` | legacy-guard 补禁用 token；player 注释对齐；导入用例 +3；句单核对用例 +4；video-zone 测试对齐 |
 | **终审修复** | `web/src/screens/review.ts`、`docs/design/mvp.md`、`cli/README.md`、`e2e/README.md`、`docs/design/redesign/architecture-plan.md` | review.ts 严格模式同源 + 文档对账 |
