@@ -18,6 +18,10 @@ dependencies = [
 [project.scripts]
 dictbee-prep = "dictbee_cli.dictbee_prep:main"
 dictbee-serve = "dictbee_cli.server:main"
+dictbee-desktop = "dictbee_cli.desktop:main"
+
+[project.optional-dependencies]
+desktop = ["pywebview>=6,<7"]
 
 [build-system]
 requires = ["hatchling"]

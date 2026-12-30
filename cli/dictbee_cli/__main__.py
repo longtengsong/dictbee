@@ -1,4 +1,4 @@
-"""`python -m dictbee_cli`：one-shot 转写；`python -m dictbee_cli serve` 起 HTTP 服务（§4.5）。"""
+"""`python -m dictbee_cli`：one-shot 转写；`serve` 起 HTTP 服务；`desktop` 起独立窗口。"""
 
 import sys
 
@@ -9,6 +9,10 @@ def main() -> None:
         from .server import main as serve_main
 
         sys.exit(serve_main(argv[1:]))
+    if argv and argv[0] == "desktop":
+        from .desktop import main as desktop_main
+
+        sys.exit(desktop_main(argv[1:]))
     from .dictbee_prep import main as prep_main
 
     sys.exit(prep_main(argv))

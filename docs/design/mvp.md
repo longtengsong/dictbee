@@ -52,7 +52,7 @@
 未知路由由 `web/src/router.ts:63`–`:92` 重定向到 `/home`。
 - 构建：`pnpm build` 执行 TypeScript 检查与 Vite 构建。
 - 前端只访问静态资源和本机/局域网 CLI serve；业务数据不出设备。
-- serve 可同源托管 `web/dist`；桌面端（PyInstaller onedir + pywebview）加载 `http://127.0.0.1:<port>/?cliPort=<port>`。GitHub Pages 站保留为 demo + 下载入口，行为不变。
+- serve 可同源托管 `web/dist`；桌面端（PyInstaller onedir + pywebview）加载 `http://127.0.0.1:<port>/?cliPort=<port>`，M1 开发入口是 `dictbee-desktop`。GitHub Pages 站保留为 demo + 下载入口，行为不变。
 
 ## 2. 模块与依赖方向
 
@@ -117,6 +117,7 @@ cli/
 │  ├─ contract.py            # 句单 v2 构建与校验
 │  ├─ dictbee_prep.py        # one-shot CLI
 │  ├─ server.py              # serve HTTP API
+│  ├─ desktop.py             # dictbee-desktop（pywebview 窗口）
 │  └─ split.py               # 两段式断句纯逻辑
 ├─ tests/                    # Python unittest
 ├─ download-model.sh  prep.sh  serve.sh
@@ -298,6 +299,7 @@ serve 启动参数（`cli/dictbee_cli/server.py:617`–`:635`）只有 `--host`�
 ### 4.2 安装与模型
 
 - 首选 `cd cli && uv sync`；无 uv 时用 `python3 -m venv .venv` 后安装 `requirements.txt -e .`（`cli/README.md`）。
+- 桌面端加装可选 extra：`cd cli && uv sync --extra desktop` 或 `.venv/bin/pip install -e '.[desktop]'`；运行期 `HF_HOME` 默认写入产品数据目录的 `hf/`。
 - 直接依赖是 `faster-whisper`；PyAV 版本由 `cli/pyproject.toml:6`–`:13` 钉住，支持 Python 3.11–3.13。
 - 模型解析顺序：显式 `--model-dir` → `cli/models/faster-whisper-<model>/` → HuggingFace 下载。`download-model.sh` 支持预下载。
 - 运行期只监听本地/局域网端口，不发起业务外联。
@@ -345,6 +347,7 @@ phase 枚举是 `queued | decode | transcribe | build | done | error | cancelled
 - 取消是段粒度协作取消：`transcribe_words` 在每个 segment 前检查标志，命中后抛出取消异常并标记 `cancelled`（`dictbee_prep.py:233`–`:240`、`:297`–`:299`；`server.py:374`–`:377`、`:402`–`:403`）。
 - job 与临时文件在内存/临时目录管理。结果第一次被成功取走时删除临时文件；每 24 小时兜底清理；serve 退出时清理临时根；进程重启后内存 job 丢失（`:7`–`:10`、`:303`–`:313`、`:337`–`:345`、`:665`–`:666`）。
 - 前端探针超时 800ms；CLI 不可达时每 5 秒重试；解析进度轮询 1 秒（`web/src/cli/client.ts:18`–`:25`）。
+- 桌面端复用 `make_server` + `serve_forever`（daemon）；关窗 → shutdown/server_close/cleanup_tmp；端口占用按 `/api/ping` 的 `tool` 分两类提示页；SIGINT 由 Cocoa 终止（退出 0），SIGTERM 返回 143。
 
 ## 5. 归一化、会话与检查
 

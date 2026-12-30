@@ -66,6 +66,16 @@ cd cli && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt -e 
 （`-e .` 把 `dictbee-prep` 命令注册进 venv；直接依赖仅 faster-whisper 一项。）
 **Python 版本：3.11–3.13**（av<14.3 尚无 cp314 的 macOS wheel，暂不支持 3.14；`requires-python` 已钉住，uv 会自动选对解释器）。
 
+桌面端可选安装 pywebview（唯一新增运行时依赖，不进入基础依赖）：
+
+```bash
+cd cli && uv sync --extra desktop
+# 或
+cd cli && .venv/bin/pip install -e '.[desktop]'
+```
+
+pywebview 的基础依赖在 macOS / Windows 使用系统自带 GUI 后端；Linux 还需要 GTK 后端（如 `pywebview[gtk]` 与发行版 GTK/WebKit 依赖）。
+
 ## 模型：下载与离线解析（推荐先做）
 
 模型来源解析顺序（serve/prep 共用，`dictbee_prep.resolve_model_source`）：
@@ -138,6 +148,38 @@ curl -F file=@1.mp4 -F pauseSplitMs=900 http://127.0.0.1:8765/api/parse   # → 
 curl http://127.0.0.1:8765/api/jobs/j1                              # 轮询进度
 curl http://127.0.0.1:8765/api/jobs/j1/result > 1.sentences.json
 ```
+
+## 桌面端：dictbee-desktop（M1，pywebview 独立窗口）
+
+```bash
+cd web && VITE_BASE=/ pnpm build && cd ../cli
+.venv/bin/dictbee-desktop                          # 默认 http://127.0.0.1:8766
+.venv/bin/dictbee-desktop --model small --port 8766 [--model-dir 目录] [--web-dir 目录]
+```
+
+窗口 origin 是 `http://127.0.0.1:<端口>`，页面 URL 永远带 `?cliPort=<端口>`。默认端口 **8766**；`--port` 可换。产品数据按 origin 隔离，因此换端口会看到另一份数据；也与浏览器开发态 `http://localhost:5180` 的数据不通（`localhost` 与 `127.0.0.1` 不是同一 origin）。
+
+数据与日志位置：macOS 是 `~/Library/Application Support/DictBee/{logs,hf}`；Windows 是 `%APPDATA%\DictBee`；Linux 是 `~/.local/share/dictbee`。WebKit 网站数据（IndexedDB/localStorage）在 M1 开发态（venv 解释器 bundle id）由 pywebview 持久化在 `~/Library/WebKit/org.python.python/`；M2 打包后会随 bundle identifier 变化。`HF_HOME` 默认指向所选数据目录下的 `hf`；如需镜像下载模型，仍可在启动前导出 `HF_ENDPOINT=https://hf-mirror.com`。
+
+自测会各开一次窗口；只有 HTTP 服务成功启动后才写入 `<log-dir>/selftest.json`：
+
+```bash
+.venv/bin/dictbee-desktop --selftest set --port 8799 --log-dir /tmp/dictbee-selftest
+.venv/bin/dictbee-desktop --selftest get --port 8799 --log-dir /tmp/dictbee-selftest
+```
+
+JSON 字段是 `phase, ok, title, state, chip, connected, persisted, elapsed_ms, error`（另有 `url` 由桌面进程补写）；两项自测都必须 `ok=true, persisted=true`。
+
+| 场景 | 退出码 |
+|---|---|
+| 主窗口关窗 / ⌘Q / 窗口阶段 Ctrl-C(SIGINT) | `0`（SIGINT/⌘Q 由 Cocoa 终止进程） |
+| 错误页点「关闭」 | 该错误码（`1` / `2`） |
+| 错误页 SIGTERM | `143` |
+| 主窗口 SIGTERM | `143` |
+| 启动阶段（`webview.start()` 前）Ctrl-C | `130` |
+| selftest | `0` / `1` |
+
+已知事项：dock 图标与应用菜单仍显示 Python（M2 打包解决）；SIGINT/⌘Q 由 Cocoa 终止进程且退出码恒为 `0`，自动化请用 SIGTERM；windowed 模式下 argparse 错误文本不落盘；`--debug` 仅开发用（WebKit 检查器可读取本地课程数据）；导出文件走系统保存面板；日志只接管 Python 级 stdout/stderr，C 级 fd 2 不进 `desktop.log`。
 
 ## 参数（mvp.md §4.1）
 
@@ -247,6 +289,8 @@ VAD 完全没检出语音块（或块全为数字静音）时，改用全音频 
 
 ```bash
 cd cli && .venv/bin/python -m unittest discover -s tests -v
+.venv/bin/dictbee-desktop --selftest set --port 8799 --log-dir /tmp/dictbee-selftest
+.venv/bin/dictbee-desktop --selftest get --port 8799 --log-dir /tmp/dictbee-selftest
 cd ..
 # 同源托管 E2E：先 `cd web && VITE_BASE=/ pnpm build`，本机有 Chromium（可用 CHROME_BIN 指定）
 node e2e/same-origin.mjs
