@@ -199,7 +199,7 @@ cd packaging && ./build_mac.sh && ./verify_mac.sh
 
 产物还包含 `requirements-frozen.txt`（本次构建实际依赖）与捆绑的 Python（见 `Contents/Frameworks/Python.framework`）；**发布前用最新 3.13.x 重打包**。
 
-默认 small 随包分发（MIT；锁文件钉 SHA-256；第三方声明随包）；其他档位仍按 HF 下载到 `<数据目录>/hf`，这与 `download-model.sh` 的 `cli/models/` 不是同一位置；`--model-dir` 优先级不变。可用 `DICTBEE_DATA_DIR` 把 logs、hf 与该目录承载的运行数据迁移到指定根（WebKit 数据仍按 bundle id 落盘）。
+默认 small 随包分发（MIT；锁文件钉 SHA-256；第三方声明随包）；其他档位仍按 HF 下载到 `<数据目录>/hf`，这与 `download-model.sh` 的 `cli/models/` 不是同一位置；`--model-dir` 优先级不变。可用 `DICTBEE_DATA_DIR` 把 logs、hf 与该目录承载的运行数据迁移到指定根（WebKit 数据仍按 bundle id 落盘）。发布用 `cd packaging && ./release_mac.sh v<ver>`（预检 → build → verify → 产物核对 → tag → draft → 上传核验 → 发布；`--dry-run` 不建 tag / 不建 release），`requirements-frozen.txt` 与 `THIRD_PARTY_NOTICES.md` 随 Release 作为资产上传。
 
 未签名说明：本机构建没有 quarantine，可直接双击。下载或 AirDrop 后首次双击可能弹「Apple 无法验证…」；点「完成」（不要移到废纸篓），再打开系统设置 → 隐私与安全性 → 「安全性」→ **仍要打开**。macOS 15 起右键「打开」不再绕过该提示（Apple 102445）。发布后不可改 bundle id `io.github.longtengsong.dictbee`，否则 WebKit 课程/草稿数据会按新 id 另起一份。
 

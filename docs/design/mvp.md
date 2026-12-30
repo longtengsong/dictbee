@@ -52,7 +52,7 @@
 未知路由由 `web/src/router.ts:63`–`:92` 重定向到 `/home`。
 - 构建：`pnpm build` 执行 TypeScript 检查与 Vite 构建。
 - 前端只访问静态资源和本机/局域网 CLI serve；业务数据不出设备。
-- serve 可同源托管 `web/dist`；桌面端（PyInstaller onedir + pywebview）加载 `http://127.0.0.1:<port>/?cliPort=<port>&desktop=1`，M1 开发入口是 `dictbee-desktop`，M2 提供 macOS arm64 打包。GitHub Pages 站保留为 demo + 下载入口，行为不变。
+- serve 可同源托管 `web/dist`；桌面端（PyInstaller onedir + pywebview）加载 `http://127.0.0.1:<port>/?cliPort=<port>&desktop=1`，M1 开发入口是 `dictbee-desktop`，M2 提供 macOS arm64 打包。GitHub Pages 站保留为 demo；桌面版下载入口为 GitHub Releases（M3），行为不变。
 
 ## 2. 模块与依赖方向
 
@@ -440,6 +440,7 @@ phase 枚举是 `queued | decode | transcribe | build | done | error | cancelled
 | 批 5（当前） | 检查态离开落库、0 词句排除、游标范围、内容指纹去重、续读带、导出口径与文档对账；终审修正：守卫状态机、指纹特性探测、复盘续听入口 |
 | 批 6（M2） | macOS arm64 打包、桌面态标记、冻结态 fd 日志、数据目录覆写与真跑产物验收 |
 | 批 7（M2.5） | 内置 small 模型、锁文件与第三方声明、离线冒烟、桌面态文案 |
+| 批 8（M3） | GitHub Releases 发布脚本（预检/构建/核验/draft 发布）、v0.1.0 发布说明、README 下载安装、第三方声明完整清单与 FFmpeg GPL 对应源码 |
 
 每批以项目 `AGENTS.md` 的前端、CLI 与 E2E 回归命令为门禁；E2E 由总管统一调度。
 
@@ -473,7 +474,7 @@ phase 枚举是 `queued | decode | transcribe | build | done | error | cancelled
 | serve 进程生命周期 | 内存 job 重启丢失有明确提示；结果取走/24h 清理临时文件；取消为段粒度协作取消 |
 | 模型缺失或解码失败 | 模型目录/预下载路径与人话错误；ffmpeg 抽音轨兜底 |
 | 大视频解析耗时 | 单 worker 串行、1 秒轮询、协作取消；可按素材调整断句与模型参数 |
-| 未签名分发 | ad-hoc 签名 + 同渠道 SHA256 仅防损坏，无发布者身份；用户须绕过 Gatekeeper。M3 评估 Developer ID 签名 + 公证；至少 README 写明下载来源与校验步骤；DMG 实测 ≈524 MB（GitHub Releases 单文件 2 GB 上限内） |
+| 未签名分发 | M3 决定：不签名、不公证，经 GitHub Releases 分发（维护者决定）。缓解：ad-hoc 签名 + 同渠道 SHA256SUMS（只防损坏，不提供发布者身份）；README「下载安装」与发布说明写明下载来源、SHA-256 校验与 Gatekeeper「仍要打开」步骤；`packaging/release_mac.sh` 从干净 tag 树构建并以 draft → 核验 → 发布，DMG 根与 Release 资产含完整第三方声明（FFmpeg GPL-3.0-or-later 对应源码）；DMG ≈524 MB（GitHub Releases 单文件 2 GB 上限内）。残余风险：无法防渠道篡改；Gatekeeper 步骤对普通用户有门槛 |
 
 ---
 

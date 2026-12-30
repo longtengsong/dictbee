@@ -3,8 +3,19 @@
 DictBee 是本地优先的英语听写训练工具。它把本机素材交给本机 CLI 解析成逐句句单，再按「选素材 → 解析 → 核对句单 → 听写 → 复盘」的流程完成课程：一词一槽输入、整句检查、回改、内联显示结果与 5 秒撤销检查。全部课程、素材和听写记录保存在浏览器 IndexedDB；无后端、无登录、无云端请求。
 
 > 在线 demo：<https://longtengsong.github.io/dictbee/>（仅 web：可用「手动导入句单 JSON」直接听写；视频解析需在本机运行 CLI，见下文「快速开始」）。
+>
+> **桌面版（macOS Apple Silicon）**：到 [Releases](https://github.com/longtengsong/dictbee/releases/latest) 下载 `.dmg`，安装与校验见下方「下载安装」。
+
+## 下载安装（macOS 桌面版）
+
+- 系统要求：macOS 27（实测 27.2.1）Apple Silicon；Intel Mac 不支持。
+- 从 [Releases](https://github.com/longtengsong/dictbee/releases/latest) 下载 `.dmg` 和 `SHA256SUMS`，执行 `shasum -a 256 -c SHA256SUMS` 并确认 `...dmg: OK`；只从本仓库 Releases 下载，校验值同渠道发布，只防传输损坏，不防渠道篡改。
+- 打开 DMG，把 DictBee 拖到「应用程序」；首次启动先点「完成」，再到「系统设置 → 隐私与安全性」点「仍要打开」。
+- 完整说明、已知限制与许可证见 [最新 Release](https://github.com/longtengsong/dictbee/releases/latest)。
 
 ## 快速开始
+
+> 面向开发者：从源码运行 web + CLI。只想用桌面版，看上面「下载安装」。
 
 ### 1. 安装依赖
 
