@@ -15,6 +15,10 @@
  *   回环 / 私网地址（防恶意公网页把请求指向任意主机）；公网来源一律忽略并告警。
  */
 
+import { isDesktop } from './desktop'
+
+export { isDesktop } from './desktop'
+
 export const DEFAULT_PORT = 8765
 /** 探针超时（§1.3/RK9：800ms，≈1s 量级）——超时即判「CLI 未运行」，走降级兜底 */
 export const PROBE_TIMEOUT_MS = 800
@@ -154,6 +158,8 @@ export function cliPort(): number {
   const raw = Number(new URLSearchParams(location.search).get('cliPort'))
   return Number.isInteger(raw) && raw > 0 && raw < 65536 ? raw : DEFAULT_PORT
 }
+
+const DESKTOP_MODEL_HINT = '请检查网络后重试；DictBee 首次解析会自动下载模型（需联网，约数百 MB）'
 
 /** serve 主地址：?cliHost= 优先；否则回环固定 127.0.0.1 字面量（localhost 可能被解析成 ::1，
  * 探针会被 IPv4 单栈拒连）、私网 hostname 原样保留（此时 CLI 需 --host 0.0.0.0）、公网回退回环。 */
@@ -317,32 +323,43 @@ export async function cancelJob(base: string, jobId: string, signal?: AbortSigna
  * job 失败文案 → 人话，映射 one-shot 退出码语义（§4.1：2 参数/文件、3 解码、4 模型下载）。
  * serve 的 error 是服务端异常串（如 "RuntimeError: …"），按关键词归类后附原话。
  */
-export function humanizeJobError(raw: string | null | undefined): string {
-  const s = raw ?? ''
+export function humanizeJobError(raw: string | null | undefined, desktop: boolean = isDesktop()): string {
+  let s = raw ?? ''
+  if (desktop) s = s.replace('运行 cli/download-model.sh 安装本地模型后重试', DESKTOP_MODEL_HINT)
   if (/download-model\.sh|模型未下载且网络无法访问/.test(s)) {
     return s // 服务端已转成人话（ModelNotFoundError/MODEL_FIX_HINT），原样透传不再二次包装
   }
   if (/模型|model|下载|HF|huggingface|ctranslate/i.test(s)) {
     if (/LocalEntryNotFoundError|ConnectError|Connection refused|HF_HUB_OFFLINE|无法访问/i.test(s)) {
-      return `模型未下载且网络无法访问 HuggingFace。运行 cli/download-model.sh 安装本地模型后重试（对应 CLI 退出码 4）。服务原话：${s}`
+      return desktop
+        ? `模型未下载且网络无法访问 HuggingFace。${DESKTOP_MODEL_HINT}。服务原话：${s}`
+        : `模型未下载且网络无法访问 HuggingFace。运行 cli/download-model.sh 安装本地模型后重试（对应 CLI 退出码 4）。服务原话：${s}`
     }
-    return `模型加载或下载失败（对应 CLI 退出码 4）：检查网络，国内可 export HF_ENDPOINT=https://hf-mirror.com 加速；离线机器用 --model-dir 预置模型。服务原话：${s}`
+    return desktop
+      ? `模型加载或下载失败：请检查网络后重试。服务原话：${s}`
+      : `模型加载或下载失败（对应 CLI 退出码 4）：检查网络，国内可 export HF_ENDPOINT=https://hf-mirror.com 加速；离线机器用 --model-dir 预置模型。服务原话：${s}`
   }
   if (/解码|decode|PyAV|容器|format|audio/i.test(s)) {
-    return `音频解码失败（对应 CLI 退出码 3）：该容器可能不被支持，可先 ffmpeg -i 输入.mp4 -vn out.m4a 转一道再导入。服务原话：${s}`
+    return desktop
+      ? `音频解码失败：该容器可能不被支持，可先转成 m4a 音频再导入。服务原话：${s}`
+      : `音频解码失败（对应 CLI 退出码 3）：该容器可能不被支持，可先 ffmpeg -i 输入.mp4 -vn out.m4a 转一道再导入。服务原话：${s}`
   }
   if (/参数|param|invalid|ValueError/i.test(s)) {
-    return `解析参数或文件有问题（对应 CLI 退出码 2）。服务原话：${s}`
+    return desktop
+      ? `解析参数或文件有问题。服务原话：${s}`
+      : `解析参数或文件有问题（对应 CLI 退出码 2）。服务原话：${s}`
   }
-  return s || '解析失败：CLI 没有给出原因，请重试或查看 CLI 终端输出'
+  return s || (desktop ? '解析失败：DictBee 没有给出原因，请重试' : '解析失败：CLI 没有给出原因，请重试或查看 CLI 终端输出')
 }
 
 /** 任意错误 → 人话：unavailable 统一引导到 cli/README.md 的启动方法 */
-export function humanizeCliError(err: unknown): string {
+export function humanizeCliError(err: unknown, desktop: boolean = isDesktop()): string {
   if (err instanceof CliError && err.kind === 'cancelled') return '已取消'
   if (err instanceof Error && err.name === 'AbortError') return '已取消'
   if (err instanceof CliError && err.kind === 'unavailable') {
-    return `CLI 未运行：在本机执行 cd cli && ./serve.sh 后重试（探测地址 ${serveProbeBases().join(' 或 ')}）`
+    return desktop
+      ? `听写服务暂不可用，正在自动重连；若持续失败请重新打开 DictBee（探测地址 ${serveProbeBases().join(' 或 ')}）`
+      : `CLI 未运行：在本机执行 cd cli && ./serve.sh 后重试（探测地址 ${serveProbeBases().join(' 或 ')}）`
   }
   return err instanceof Error ? err.message : String(err)
 }

@@ -9,6 +9,7 @@ import {
   getJobResult,
   humanizeCliError,
   humanizeJobError,
+  isDesktop,
   isPrivateHost,
   listJobs,
   phaseToStep,
@@ -333,6 +334,21 @@ describe('地址推导', () => {
     expect(humanizeJobError('')).toContain('解析失败')
   })
 
+  it('humanizeJobError 桌面态解码/参数文案隐藏退出码与终端命令', () => {
+    const decode = humanizeJobError('RuntimeError: PyAV decode failed', true)
+    expect(decode).toContain('转成 m4a')
+    expect(decode).toContain('服务原话')
+    expect(decode).not.toContain('退出码')
+    expect(decode).not.toContain('ffmpeg')
+    expect(humanizeJobError('ValueError: invalid param', true)).toContain('解析参数或文件有问题')
+    expect(humanizeJobError('ValueError: invalid param', true)).not.toContain('退出码')
+  })
+
+  it('humanizeJobError 浏览器态解码/参数文案保留退出码', () => {
+    expect(humanizeJobError('RuntimeError: PyAV decode failed', false)).toContain('（对应 CLI 退出码 3）')
+    expect(humanizeJobError('ValueError: invalid param', false)).toContain('（对应 CLI 退出码 2）')
+  })
+
   it('startParse 显式空 fileName / Blob 无 name 回 upload；参数 undefined 不入表单', async () => {
     mockFetch((_url, init) => {
       const body = init?.body as FormData
@@ -349,6 +365,52 @@ describe('地址推导', () => {
     const err = await getJob(BASE, 'j1').catch((value: unknown) => value)
     expect(err).toBeInstanceOf(CliError)
     expect(err).toMatchObject({ kind: 'http', status: 404, message: `${SERVE_JOB_MISSING_TEXT}：j1` })
+  })
+})
+
+describe('桌面态契约', () => {
+  const stubLocation = (hostname: string, search = '') => vi.stubGlobal('location', { hostname, search })
+
+  it('无 location 时不是桌面态', () => {
+    vi.stubGlobal('location', undefined)
+    expect(isDesktop()).toBe(false)
+  })
+
+  it('窗口 URL 的 desktop=1 标记桌面态', () => {
+    stubLocation('127.0.0.1', '?cliPort=8766&desktop=1')
+    expect(isDesktop()).toBe(true)
+  })
+
+  it('desktop=0 与无参数都不是桌面态', () => {
+    for (const search of ['?desktop=0', '']) {
+      stubLocation('127.0.0.1', search)
+      expect(isDesktop()).toBe(false)
+    }
+  })
+
+  it('桌面态 CLI 失败改用自动重连文案，不引导执行 serve.sh', () => {
+    stubLocation('127.0.0.1', '?cliPort=8766&desktop=1')
+    const message = humanizeCliError(new CliError('unavailable', 'offline'))
+    expect(message).not.toContain('serve.sh')
+    expect(message).toContain('127.0.0.1')
+    expect(message).toContain('重新打开 DictBee')
+  })
+
+  it('桌面态模型文案替换终端命令并提供自动下载兜底', () => {
+    stubLocation('127.0.0.1', '?cliPort=8766&desktop=1')
+    const raw = 'ModelNotFoundError: 模型未下载且网络无法访问 HuggingFace。运行 cli/download-model.sh 安装本地模型后重试'
+    const modelMessage = humanizeJobError(raw)
+    expect(modelMessage).not.toContain('download-model.sh')
+    expect(modelMessage).toContain('自动下载')
+    expect(humanizeJobError(null)).not.toContain('终端')
+    expect(humanizeJobError(null)).toContain('解析失败')
+  })
+
+  it('非桌面态保留服务端模型文案和 CLI 终端兜底', () => {
+    stubLocation('127.0.0.1', '?desktop=0')
+    const raw = 'ModelNotFoundError: 模型未下载且网络无法访问 HuggingFace。运行 cli/download-model.sh 安装本地模型后重试'
+    expect(humanizeJobError(raw)).toBe(raw)
+    expect(humanizeJobError(null)).toBe('解析失败：CLI 没有给出原因，请重试或查看 CLI 终端输出')
   })
 })
 

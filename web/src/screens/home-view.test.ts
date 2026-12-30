@@ -1,6 +1,6 @@
 // @ts-expect-error node:fs 无类型声明
 import { readFileSync } from 'node:fs'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { template } from './home-view'
 import type { CardModel, HomeState } from './home-view'
 
@@ -44,6 +44,8 @@ const view = (cards: readonly CardModel[], over: Partial<HomeState> = {}): strin
     storage: { ok: true, persisted: null, usage: '存储可用' },
     ...over,
   })
+
+const metaText = (html: string): string => html.match(/<div class="meta">([\s\S]*?)<\/div>/)?.[1] ?? ''
 
 const setFor = (id: string) => ({
   id,
@@ -320,5 +322,39 @@ describe('home 模板六态书架', () => {
     expect(html).toContain('aria-current="page"')
     expect(html.match(/class="nav-item is-disabled"/g)).toHaveLength(3)
     expect(html.match(/nav-soon/g)).toHaveLength(3)
+  })
+})
+
+describe('home view · 桌面态 CLI 文案', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('CLI 失败卡引导重新打开应用，不承诺自动重连', () => {
+    vi.stubGlobal('location', { search: '?cliPort=8766&desktop=1' })
+    const html = view([card('failed', { failure: 'cli' })])
+    expect(html).toContain('听写服务未连接')
+    expect(html).toContain('请重新打开 DictBee')
+    expect(html).not.toContain('自动重连')
+    expect(html).not.toContain('serve.sh')
+  })
+
+  it('空态说明听写服务已内置并引导新建课程', () => {
+    vi.stubGlobal('location', { search: '?cliPort=8766&desktop=1' })
+    const html = view([])
+    expect(html).toContain('已内置')
+    expect(html).toContain('新建课程导入')
+    expect(html).not.toContain('正在启动')
+    expect(html).not.toContain('serve.sh')
+  })
+
+  it('丢失任务在桌面态不提及 CLI，浏览器态保留 CLI 兜底', () => {
+    vi.stubGlobal('location', { search: '?cliPort=8766&desktop=1' })
+    const desktopHtml = view([card('failed', { failure: 'lost' })])
+    expect(metaText(desktopHtml)).toContain('任务丢失')
+    expect(metaText(desktopHtml)).not.toContain('CLI')
+    vi.unstubAllGlobals()
+    const browserHtml = view([card('failed', { failure: 'lost' })])
+    expect(metaText(browserHtml)).toContain('本机 CLI 未连接或任务丢失')
   })
 })

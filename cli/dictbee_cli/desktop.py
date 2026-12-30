@@ -9,6 +9,9 @@
 - selftest：成功 0，失败 1。
 
 自动化请用 SIGTERM；不要依赖窗口阶段 SIGINT / ⌘Q 的 Python 返回值。
+
+selftest 期间收到 SIGTERM 时按 128+signum（143）退出；非 darwin 的 SIGTERM
+处理器在 GUI 主循环内可能不执行。
 """
 
 from __future__ import annotations
@@ -27,6 +30,7 @@ import time
 import traceback
 import urllib.error
 import urllib.request
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -67,8 +71,8 @@ _PING_OPENER = urllib.request.build_opener(
 
 
 def window_url(port: int, route: Optional[str] = None) -> str:
-    """桌面窗口固定 origin 与 cliPort；路由直接接在 query 后。"""
-    return f"http://127.0.0.1:{port}/?cliPort={port}{route or ''}"
+    """桌面窗口固定 origin 与 cliPort；desktop=1 让 web 走桌面态文案；路由直接接在 query 后。"""
+    return f"http://127.0.0.1:{port}/?cliPort={port}&desktop=1{route or ''}"
 
 
 def classify_port(port: int, *, opener=_PING_OPENER.open,
@@ -112,8 +116,12 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def data_dir(home: Optional[Path] = None, platform: str = sys.platform) -> Path:
-    """产品数据根：Windows/macOS 使用应用名，其他平台使用小写目录。"""
+def data_dir(home: Optional[Path] = None, platform: str = sys.platform,
+             env: Optional[Mapping[str, str]] = None) -> Path:
+    """产品数据根：DICTBEE_DATA_DIR 优先（空串/空白忽略；建议绝对路径）；否则 Windows/macOS 使用应用名，其他平台使用小写目录。"""
+    override = (os.environ if env is None else env).get("DICTBEE_DATA_DIR", "")
+    if override.strip():
+        return Path(override.strip()).expanduser()
     base = Path.home() if home is None else Path(home)
     if platform == "darwin":
         return base / "Library" / "Application Support" / "DictBee"
@@ -142,6 +150,39 @@ def attach_log_streams(log_dir: Path, *, stdout: Any = None,
             log_obj = path.open("a", buffering=1, encoding="utf-8", errors="replace")
         sys.stderr = log_obj
     return path if log_obj is not None else None
+
+
+def _redirect_fd_streams(log_dir: Path, *, frozen: Optional[bool] = None) -> Optional[Path]:
+    """冻结 GUI：把 fd 1/2 指到 desktop.log——C 级 fprintf/std::cerr（ctranslate2）与 Python 级 eprint 同落一个文件。
+
+    只在 sys.frozen 且 fd 1、fd 2 都有效时执行；dev 态终端不动。macOS 冻结态 sys.stdout 并非 None
+    （LaunchServices 给 /dev/null），attach_log_streams 不会建文件，所以这里独立打开。返回日志路径；未执行返回 None。
+    """
+    if frozen is None:
+        frozen = getattr(sys, "frozen", False)
+    if not frozen:
+        return None
+    try:
+        os.fstat(1)
+        os.fstat(2)
+    except OSError as e:
+        eprint(f"[desktop] fd redirect skipped: {e!r}")
+        return None
+    path = log_dir / "desktop.log"
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    try:
+        os.dup2(fd, 1)
+        os.dup2(fd, 2)
+    finally:
+        os.close(fd)
+    for stream in (sys.stdout, sys.stderr):          # Python 级 print 即时落盘（否则 stdout 块缓冲，退出才写）
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            try:
+                reconfigure(line_buffering=True, encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+    return path
 
 
 def apply_hf_env(data: Path, env: dict[str, str] = os.environ) -> Path:
@@ -260,7 +301,10 @@ def _start_webview(*, debug: bool = False) -> None:
 def _destroy_after_shown(window: Any) -> None:
     window.events.shown.wait(20)
     if not window.events.closed.is_set():
-        window.destroy()
+        try:
+            window.destroy()
+        except Exception as e:            # 窗口已销毁 / 后端超时，不能让 daemon 线程抛裸异常
+            eprint(f"[desktop] deferred destroy failed: {e!r}")
 
 
 def _install_sigterm(handler: Callable[[int], None]) -> None:
@@ -278,6 +322,8 @@ def show_error_page(page_html: str, state: _RunState, *, code: int,
     window = webview.create_window(
         APP_NAME, html=page_html, width=width, height=height, resizable=False)
     state.window = window
+    if state.signum:                      # create_window 期间收到 SIGTERM：不再 show，直接按信号码退出
+        return 128 + state.signum
     threading.Thread(target=wait_close, args=(window,), daemon=True).start()
     _start_webview()
     return 128 + state.signum if state.signum else code
@@ -348,6 +394,9 @@ def run_selftest(window: Any, phase: str, *, result: dict[str, Any],
                         "localStorage.getItem('dictbee.selftest')")
                     if out["error"] is None:
                         out["persisted"] = persisted == "1"
+                        if not out["persisted"]:
+                            # cocoa evaluate_js 吞 JS 异常时返回 None；set 读回不是 "1" 必须给出可诊断原因（get 分支 None 合法，不改）
+                            out["error"] = f"storage read-back mismatch: {persisted!r}"
                 else:
                     persisted = evaluate_storage(
                         "localStorage.getItem('dictbee.selftest')")
@@ -431,7 +480,8 @@ def _run(args: argparse.Namespace, web_dir: Path, data: Path,
                     f"[desktop] selftest phase={args.selftest} ok={selftest_result['ok']} "
                     f"persisted={selftest_result.get('persisted')} "
                     f"error={selftest_result.get('error')}")
-                return 0 if selftest_result["ok"] else 1
+                return 128 + state.signum if state.signum else (
+                    0 if selftest_result["ok"] else 1)
             return 128 + state.signum if state.signum else 0
         finally:
             server.shutdown()
@@ -458,6 +508,9 @@ def main(argv: Optional[list[str]] = None) -> int:
             raise ValueError("--log-dir 不能是符号链接")
         log_dir.mkdir(parents=True, exist_ok=True)
         log_path = attach_log_streams(log_dir)
+        fd_log_path = _redirect_fd_streams(log_dir)
+        if log_path is None:
+            log_path = fd_log_path
         apply_hf_env(data)
         try:
             web_dir = resolve_web_dir(args.web_dir)

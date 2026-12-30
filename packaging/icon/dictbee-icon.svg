@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- DictBee 应用图标源：bee.svg 线稿（web/public/bee.svg）+ 纸色 squircle 底；build_mac.sh 用 qlmanage/sips/iconutil 转 .icns -->
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="#FBF6EA"/>
+  <g transform="translate(230 230) scale(23.5)" fill="none" stroke="#241F18" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+    <ellipse cx="12" cy="14" rx="5" ry="6"/>
+    <path d="M9.5 11h5M9 14.5h6M9.7 18h4.6"/>
+    <path d="M7.5 8.5C5.5 6 3 6.5 3.5 8.5S7 11 8 10"/>
+    <path d="M16.5 8.5c2-2.5 4.5-2 4 0s-3.5 2.5-4.5 1.5"/>
+    <path d="M12 8V5.5"/>
+  </g>
+</svg>

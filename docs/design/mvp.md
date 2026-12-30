@@ -52,7 +52,7 @@
 未知路由由 `web/src/router.ts:63`–`:92` 重定向到 `/home`。
 - 构建：`pnpm build` 执行 TypeScript 检查与 Vite 构建。
 - 前端只访问静态资源和本机/局域网 CLI serve；业务数据不出设备。
-- serve 可同源托管 `web/dist`；桌面端（PyInstaller onedir + pywebview）加载 `http://127.0.0.1:<port>/?cliPort=<port>`，M1 开发入口是 `dictbee-desktop`。GitHub Pages 站保留为 demo + 下载入口，行为不变。
+- serve 可同源托管 `web/dist`；桌面端（PyInstaller onedir + pywebview）加载 `http://127.0.0.1:<port>/?cliPort=<port>&desktop=1`，M1 开发入口是 `dictbee-desktop`，M2 提供 macOS arm64 打包。GitHub Pages 站保留为 demo + 下载入口，行为不变。
 
 ## 2. 模块与依赖方向
 
@@ -123,6 +123,16 @@ cli/
 ├─ download-model.sh  prep.sh  serve.sh
 ├─ pyproject.toml  requirements.txt
 └─ README.md
+
+packaging/
+├─ dictbee-desktop.spec       # PyInstaller onedir/windowed/.app
+├─ entry_desktop.py           # 冻结入口垫片
+├─ build_mac.sh  verify_mac.sh
+├─ requirements-build.txt     # 构建工具钉版
+└─ icon/dictbee-icon.svg      # .icns 图标源
+
+dist/                        # macOS 包产物（gitignore）
+.build/                      # 构建 venv、PyInstaller 中间物与验收工作区（gitignore）
 
 e2e/
 ├─ acceptance.mjs            # CDP 业务验收
@@ -300,6 +310,7 @@ serve 启动参数（`cli/dictbee_cli/server.py:617`–`:635`）只有 `--host`�
 
 - 首选 `cd cli && uv sync`；无 uv 时用 `python3 -m venv .venv` 后安装 `requirements.txt -e .`（`cli/README.md`）。
 - 桌面端加装可选 extra：`cd cli && uv sync --extra desktop` 或 `.venv/bin/pip install -e '.[desktop]'`；运行期 `HF_HOME` 默认写入产品数据目录的 `hf/`。
+- M2 打包在独立 `.build/venv` 中安装 `packaging/requirements-build.txt` 与 `-e cli[desktop]`；PyInstaller 和 hooks-contrib 成对钉版。模型不进包，首次解析写入产品数据目录 `hf/`。
 - 直接依赖是 `faster-whisper`；PyAV 版本由 `cli/pyproject.toml:6`–`:13` 钉住，支持 Python 3.11–3.13。
 - 模型解析顺序：显式 `--model-dir` → `cli/models/faster-whisper-<model>/` → HuggingFace 下载。`download-model.sh` 支持预下载。
 - 运行期只监听本地/局域网端口，不发起业务外联。
@@ -347,7 +358,7 @@ phase 枚举是 `queued | decode | transcribe | build | done | error | cancelled
 - 取消是段粒度协作取消：`transcribe_words` 在每个 segment 前检查标志，命中后抛出取消异常并标记 `cancelled`（`dictbee_prep.py:233`–`:240`、`:297`–`:299`；`server.py:374`–`:377`、`:402`–`:403`）。
 - job 与临时文件在内存/临时目录管理。结果第一次被成功取走时删除临时文件；每 24 小时兜底清理；serve 退出时清理临时根；进程重启后内存 job 丢失（`:7`–`:10`、`:303`–`:313`、`:337`–`:345`、`:665`–`:666`）。
 - 前端探针超时 800ms；CLI 不可达时每 5 秒重试；解析进度轮询 1 秒（`web/src/cli/client.ts:18`–`:25`）。
-- 桌面端复用 `make_server` + `serve_forever`（daemon）；关窗 → shutdown/server_close/cleanup_tmp；端口占用按 `/api/ping` 的 `tool` 分两类提示页；SIGINT 由 Cocoa 终止（退出 0），SIGTERM 返回 143。
+- 桌面端复用 `make_server` + `serve_forever`（daemon）；关窗 → shutdown/server_close/cleanup_tmp；端口占用按 `/api/ping` 的 `tool` 分两类提示页；SIGINT 由 Cocoa 终止（退出 0），SIGTERM 返回 143。页面 URL 带 `desktop=1`；冻结 GUI 在 fd 级重定向 stdout/stderr 到 `desktop.log`，C/C++ 输出也落同一文件。
 
 ## 5. 归一化、会话与检查
 
@@ -427,6 +438,7 @@ phase 枚举是 `queued | decode | transcribe | build | done | error | cancelled
 | 批 3（commit `3a0180b`） | 契约与产品文档回写；删除旧原型与死代码；补依赖/旧交互守卫与 CSS 缺口测试；执行最终回归 |
 | 批 4 | 可播放探测、无画面收起、遮挡播放行、句单显式保存与离开守卫、听写记录只增不删、范围 / 续听、两态复盘与领域术语统一 |
 | 批 5（当前） | 检查态离开落库、0 词句排除、游标范围、内容指纹去重、续读带、导出口径与文档对账；终审修正：守卫状态机、指纹特性探测、复盘续听入口 |
+| 批 6（M2） | macOS arm64 打包、桌面态标记、冻结态 fd 日志、数据目录覆写与真跑产物验收 |
 
 每批以项目 `AGENTS.md` 的前端、CLI 与 E2E 回归命令为门禁；E2E 由总管统一调度。
 
@@ -447,6 +459,7 @@ phase 枚举是 `queued | decode | transcribe | build | done | error | cancelled
 | 续听游标 | `SetRow.cursor?` 按 scopeKey 记住最近一次中断；可选字段不升版 |
 | 旧设计 | 不保留旧原型、PWA/A2HS、提示档、模式切换、独立检查屏 |
 | 范围外 | 双语翻译、全量备份导出、移动 tabbar 均不做 |
+| M2 包 | macOS arm64 先不签名、不公证；bundle id 发布后不可改；ASR 模型不进包，首次解析按数据目录下载；捆绑 CPython 3.13.3，发布前升级到最新补丁版重打包 |
 
 ### 7.2 当前风险与缓解
 
@@ -459,6 +472,7 @@ phase 枚举是 `queued | decode | transcribe | build | done | error | cancelled
 | serve 进程生命周期 | 内存 job 重启丢失有明确提示；结果取走/24h 清理临时文件；取消为段粒度协作取消 |
 | 模型缺失或解码失败 | 模型目录/预下载路径与人话错误；ffmpeg 抽音轨兜底 |
 | 大视频解析耗时 | 单 worker 串行、1 秒轮询、协作取消；可按素材调整断句与模型参数 |
+| 未签名分发 | ad-hoc 签名 + 同渠道 SHA256 仅防损坏，无发布者身份；用户须绕过 Gatekeeper。M3 评估 Developer ID 签名 + 公证；至少 README 写明下载来源与校验步骤 |
 
 ---
 

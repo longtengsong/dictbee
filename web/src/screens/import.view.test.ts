@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { dropZoneHtml, probeHintHtml, statusHtml, stepsHtml, toSummary, viewStep } from './import.view'
 import type { State } from './import'
 import type { SentenceJson } from '../core/sentences'
@@ -137,5 +137,20 @@ describe('import view · 自动解析状态与文案（IMP-014）', () => {
     const html = statusHtml(state({ step: 'done', summary }))
     expect(html).toContain('guide guide-warn" role="status"')
     expect(html).toContain('同名文件内容不同：已新建课程，原课程保留')
+  })
+})
+
+describe('import view · 桌面态 CLI 文案', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('CLI 未就绪时不引导终端命令，而是说明自动重连', () => {
+    vi.stubGlobal('location', { search: '?cliPort=8766&desktop=1' })
+    const html = statusHtml(state({ cliProbed: true, cli: null, step: 'idle' }))
+    expect(html).toContain('听写服务未就绪')
+    expect(html).toContain('自动重连')
+    expect(html).toContain('重新打开 DictBee')
+    expect(html).not.toContain('serve.sh')
   })
 })

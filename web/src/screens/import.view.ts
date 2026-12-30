@@ -4,6 +4,7 @@
  */
 import type { JobPhase, ParseStep } from '../cli/client'
 import { phaseToStep } from '../cli/client'
+import { isDesktop } from '../cli/desktop'
 import type { SentenceJson } from '../core/sentences'
 import type { State, Summary, ViewStep } from './import'
 import { iconHref } from '../components/icons'
@@ -186,6 +187,7 @@ function actionsHtml(state: State): string {
   }
 }
 
+/** 桌面态读取 ?desktop=1（只读，无副作用）；浏览器直开 / 测试环境保持原文案。 */
 function statusBodyHtml(state: State): string {
   const step = viewStep(state)
   if (step === 'idle') {
@@ -236,7 +238,12 @@ function statusBodyHtml(state: State): string {
       <div class="work-head"><h2>解析没有完成</h2><span class="grow"></span><span class="chip chip-bad"><svg aria-hidden="true"><use href="${iconHref('i-x')}" /></svg>转写中断</span></div>
       <p class="meter-note">原文件仍保留在草稿里；可以直接重试解析，不需要重新选择素材。</p>`
   }
-  return `
+  return isDesktop()
+    ? `
+    <div class="work-head"><h2>听写服务未就绪</h2><span class="grow"></span>${cliChip(state)}</div>
+    <div class="guide guide-error" role="status"><svg aria-hidden="true"><use href="${iconHref('i-help')}" /></svg><p>听写服务暂未就绪，这里会每 5 秒自动重连；若长时间未连上，请重新打开 DictBee。</p></div>
+    <p class="meter-note">手动导入句单 JSON 仍是可用兜底。</p>`
+    : `
     <div class="work-head"><h2>本机 CLI 未就绪</h2><span class="grow"></span>${cliChip(state)}</div>
     <div class="guide guide-error" role="status"><svg aria-hidden="true"><use href="${iconHref('i-help')}" /></svg><p>需要在本机启动一次听写服务。执行 <code>cd cli &amp;&amp; ./serve.sh</code>，这里会每 5 秒自动重连。</p></div>
     <p class="meter-note">手动导入句单 JSON 仍是可用兜底。</p>`

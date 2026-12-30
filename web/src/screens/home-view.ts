@@ -4,6 +4,7 @@
  */
 import { phaseToStep } from '../cli/client'
 import type { JobPhase, ParseStep, UnfinishedJob } from '../cli/client'
+import { isDesktop } from '../cli/desktop'
 import type { Course } from '../storage/repo'
 import { iconHref } from '../components/icons'
 
@@ -124,13 +125,16 @@ const pageLabel = (c: CardModel): string => {
   return '完'
 }
 
+/** 桌面态读取 ?desktop=1（只读，无副作用）；浏览器直开 / 测试环境保持原文案。 */
 const metaHtml = (c: CardModel): string => {
   if (c.state === 'waiting' || c.state === 'parsing' || c.state === 'failed') {
     const parts =
       c.failure === 'cli'
-        ? ['本机 CLI 未连接', 'cd cli && ./serve.sh']
+        ? isDesktop()
+          ? ['听写服务未连接', '请重新打开 DictBee']
+          : ['本机 CLI 未连接', 'cd cli && ./serve.sh']
         : c.failure === 'lost'
-          ? [c.failureDetail ? `任务丢失：${c.failureDetail}` : '本机 CLI 未连接或任务丢失']
+          ? [c.failureDetail ? `任务丢失：${c.failureDetail}` : isDesktop() ? '任务丢失' : '本机 CLI 未连接或任务丢失']
           : c.failure === 'job'
             ? [c.failureDetail ? `解析失败：${c.failureDetail}` : '解析任务返回错误']
             : c.job
@@ -304,6 +308,7 @@ function loadErrorHtml(loadError: string): string {
     </div>`
 }
 
+/** 桌面态读取 ?desktop=1（只读，无副作用）；浏览器直开 / 测试环境保持原文案。 */
 export function template(s: HomeState): string {
   const n = s.cards.length
   const counts = {
@@ -335,7 +340,7 @@ export function template(s: HomeState): string {
         <h2>还没有课程</h2>
         <p>选一段教材朗读视频，DictBee 在本机自动解析成句单，然后逐句听写。</p>
         <a class="btn btn-primary" href="#/import"><svg aria-hidden="true"><use href="${iconHref('i-plus')}"/></svg>新建课程</a>
-        <p class="cli-note">需要本机 CLI：<code>cd cli && ./serve.sh</code></p>
+        <p class="cli-note">${isDesktop() ? '听写服务已内置于 DictBee，可直接新建课程导入。' : '需要本机 CLI：<code>cd cli && ./serve.sh</code>'}</p>
       </div>`
       : `
       ${resumeHtml(resume)}

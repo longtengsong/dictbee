@@ -6,6 +6,7 @@ desktop._webview() 进入，测试用 MagicMock 替换，因此不打开真实�
 运行：cd cli && .venv/bin/python -m unittest tests.test_desktop -v
 """
 
+import ast
 import contextlib
 import errno
 import http.client
@@ -14,7 +15,7 @@ import inspect
 import io
 import json
 import os
-import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -72,27 +73,49 @@ class DesktopPureLogicTest(unittest.TestCase):
 
     def test_d01_window_url_always_has_cli_port(self):
         self.assertEqual(desktop.window_url(8766),
-                         "http://127.0.0.1:8766/?cliPort=8766")
+                         "http://127.0.0.1:8766/?cliPort=8766&desktop=1")
 
     def test_d02_window_url_appends_route_after_query(self):
         self.assertEqual(desktop.window_url(8766, "#/import"),
-                         "http://127.0.0.1:8766/?cliPort=8766#/import")
+                         "http://127.0.0.1:8766/?cliPort=8766&desktop=1#/import")
 
     def test_d03_window_url_keeps_nondefault_port(self):
         self.assertEqual(desktop.window_url(8765),
-                         "http://127.0.0.1:8765/?cliPort=8765")
+                         "http://127.0.0.1:8765/?cliPort=8765&desktop=1")
 
     def test_d04_data_dir_on_darwin(self):
-        self.assertEqual(desktop.data_dir(home=Path("/h"), platform="darwin"),
+        self.assertEqual(desktop.data_dir(home=Path("/h"), platform="darwin", env={}),
                          Path("/h/Library/Application Support/DictBee"))
 
     def test_d05_data_dir_on_windows(self):
-        self.assertEqual(desktop.data_dir(home=Path("/h"), platform="win32"),
+        self.assertEqual(desktop.data_dir(home=Path("/h"), platform="win32", env={}),
                          Path("/h/AppData/Roaming/DictBee"))
 
     def test_d06_data_dir_on_other_platforms(self):
-        self.assertEqual(desktop.data_dir(home=Path("/h"), platform="linux"),
+        self.assertEqual(desktop.data_dir(home=Path("/h"), platform="linux", env={}),
                          Path("/h/.local/share/dictbee"))
+
+    def test_d60_data_dir_override_is_expanded_before_use(self):
+        self.assertEqual(
+            desktop.data_dir(
+                home=Path("/h"), platform="darwin",
+                env={"DICTBEE_DATA_DIR": "/x/y"}),
+            Path("/x/y"))
+        self.assertEqual(
+            desktop.data_dir(
+                home=Path("/h"), platform="darwin",
+                env={"DICTBEE_DATA_DIR": "~/d"}),
+            Path.home() / "d")
+
+    def test_d61_blank_data_dir_override_matches_platform_default(self):
+        default = desktop.data_dir(home=Path("/h"), platform="darwin", env={})
+        for value in ("", "  "):
+            with self.subTest(value=value):
+                self.assertEqual(
+                    desktop.data_dir(
+                        home=Path("/h"), platform="darwin",
+                        env={"DICTBEE_DATA_DIR": value}),
+                    default)
 
     def test_d07_attach_log_streams_replaces_two_missing_streams_with_one_file(self):
         with tempfile.TemporaryDirectory() as raw_dir:
@@ -143,6 +166,49 @@ class DesktopPureLogicTest(unittest.TestCase):
             self.assertEqual((log_dir / "desktop.log").read_text(encoding="utf-8"),
                              "x\n")
             self.assertEqual(returned, log_dir / "desktop.log")
+
+    def test_d62_redirect_fd_streams_is_disabled_outside_frozen_mode(self):
+        with tempfile.TemporaryDirectory() as raw_dir:
+            log_dir = Path(raw_dir)
+            with mock.patch.object(desktop.os, "dup2") as dup2:
+                returned = desktop._redirect_fd_streams(log_dir, frozen=False)
+
+            self.assertIsNone(returned)
+            dup2.assert_not_called()
+            self.assertEqual(list(log_dir.iterdir()), [])
+
+    def test_d63_redirect_fd_streams_points_both_fds_at_private_log(self):
+        with tempfile.TemporaryDirectory() as raw_dir:
+            log_dir = Path(raw_dir)
+            path = log_dir / "desktop.log"
+            with mock.patch.object(desktop.os, "dup2") as dup2, \
+                 mock.patch.object(desktop.sys, "stdout", None), \
+                 mock.patch.object(desktop.sys, "stderr", None):
+                returned = desktop._redirect_fd_streams(log_dir, frozen=True)
+
+            self.assertEqual(returned, path)
+            self.assertEqual(dup2.call_count, 2)
+            source_fds = [call.args[0] for call in dup2.call_args_list]
+            target_fds = [call.args[1] for call in dup2.call_args_list]
+            self.assertEqual(target_fds, [1, 2])
+            self.assertEqual(len(set(source_fds)), 1)
+            self.assertTrue(path.is_file())
+            self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+
+    def test_d64_redirect_fd_streams_skips_when_either_fd_is_invalid(self):
+        fstat = mock.MagicMock(side_effect=OSError(errno.EBADF, "Bad fd"))
+        stderr = io.StringIO()
+        with tempfile.TemporaryDirectory() as raw_dir:
+            log_dir = Path(raw_dir)
+            with mock.patch.object(desktop.os, "fstat", fstat), \
+                 mock.patch.object(desktop.os, "dup2") as dup2, \
+                 contextlib.redirect_stderr(stderr):
+                returned = desktop._redirect_fd_streams(log_dir, frozen=True)
+
+            self.assertIsNone(returned)
+            dup2.assert_not_called()
+            self.assertEqual(list(log_dir.iterdir()), [])
+            self.assertIn("fd redirect skipped", stderr.getvalue())
 
     def test_d11_apply_hf_env_sets_and_creates_default_cache(self):
         with tempfile.TemporaryDirectory() as raw_dir:
@@ -447,6 +513,42 @@ class DesktopPureLogicTest(unittest.TestCase):
         self.assertNotIn("Traceback", stderr.getvalue())
         window.destroy.assert_called_once_with()
 
+    def test_d67_selftest_set_reports_storage_read_back_mismatch(self):
+        window = mock.MagicMock()
+        window.events.loaded.wait.return_value = True
+        window.events.closed.is_set.return_value = False
+        window.evaluate_js.side_effect = [
+            probe_js(connected=True),
+            None,
+        ]
+        result: dict[str, object] = {}
+        returned = desktop.run_selftest(
+            window, "set", result=result, timeout=1.0,
+            clock=lambda: 0.0, sleep=lambda _seconds: None)
+
+        self.assertTrue(returned["error"].startswith("storage read-back mismatch"))
+        self.assertIs(result["persisted"], False)
+        self.assertIs(result["ok"], False)
+        window.destroy.assert_called_once_with()
+
+    def test_d68_selftest_get_treats_missing_value_as_expected_failure(self):
+        window = mock.MagicMock()
+        window.events.loaded.wait.return_value = True
+        window.events.closed.is_set.return_value = False
+        window.evaluate_js.side_effect = [
+            probe_js(connected=True),
+            None,
+        ]
+        result: dict[str, object] = {}
+        returned = desktop.run_selftest(
+            window, "get", result=result, timeout=1.0,
+            clock=lambda: 0.0, sleep=lambda _seconds: None)
+
+        self.assertIsNone(returned["error"])
+        self.assertIs(result["persisted"], False)
+        self.assertIs(result["ok"], False)
+        window.destroy.assert_called_once_with()
+
     def test_d52_request_stop_waits_for_shown_before_destroy(self):
         state = desktop._RunState()
         window = mock.MagicMock()
@@ -468,6 +570,21 @@ class DesktopPureLogicTest(unittest.TestCase):
         target(*call.kwargs.get("args", ()))
         window.events.shown.wait.assert_called_once_with(20)
         window.destroy.assert_called_once_with()
+
+    def test_d69_deferred_destroy_failure_is_reported_without_raising(self):
+        window = mock.MagicMock()
+        window.events.shown.wait.return_value = True
+        window.events.closed.is_set.return_value = False
+        window.destroy.side_effect = RuntimeError("boom")
+        logs: list[str] = []
+
+        with mock.patch.object(desktop, "eprint", side_effect=logs.append):
+            desktop._destroy_after_shown(window)
+
+        window.events.shown.wait.assert_called_once_with(20)
+        window.destroy.assert_called_once_with()
+        self.assertTrue(
+            any("deferred destroy failed" in line for line in logs), logs)
 
 
 class DesktopMainFlowTest(unittest.TestCase):
@@ -497,6 +614,8 @@ class DesktopMainFlowTest(unittest.TestCase):
             desktop, "data_dir", return_value=tmp))
         stack.enter_context(mock.patch.object(
             desktop, "attach_log_streams", return_value=tmp / "desktop.log"))
+        redirect_fds = stack.enter_context(mock.patch.object(
+            desktop, "_redirect_fd_streams", return_value=None))
         stack.enter_context(mock.patch.object(
             desktop, "_webview", return_value=fake_webview))
         stack.enter_context(mock.patch.object(
@@ -515,7 +634,8 @@ class DesktopMainFlowTest(unittest.TestCase):
         return SimpleNamespace(
             tmp=tmp, fake_window=fake_window, fake_webview=fake_webview,
             manager=manager, job_manager=job_manager, fake_server=fake_server,
-            thread_class=thread_class, logs=logs, stderr=stderr,
+            thread_class=thread_class, redirect_fds=redirect_fds, logs=logs,
+            stderr=stderr,
             install_sigterm=install_sigterm, data_dir=data_dir,
             make_server=make_server,
             resolve_web_dir=resolve_web_dir, eprint=eprint)
@@ -560,7 +680,7 @@ class DesktopMainFlowTest(unittest.TestCase):
             self.assertGreaterEqual(len(harness.thread_class.call_args_list), 2)
             for call in harness.thread_class.call_args_list:
                 self.assertIs(call.kwargs.get("daemon"), True)
-            expected_url = "http://127.0.0.1:8766/?cliPort=8766"
+            expected_url = "http://127.0.0.1:8766/?cliPort=8766&desktop=1"
             settings_call = mock.call.settings.__setitem__("ALLOW_DOWNLOADS", True)
             file_urls_call = mock.call.settings.__setitem__("ALLOW_FILE_URLS", False)
             create_call = mock.call.create_window(
@@ -762,7 +882,7 @@ class DesktopMainFlowTest(unittest.TestCase):
             self.assertIn("start must run on main thread",
                           harness.stderr.getvalue())
             harness.fake_webview.create_window.assert_called_once_with(
-                APP_NAME, "http://127.0.0.1:8766/?cliPort=8766",
+                APP_NAME, "http://127.0.0.1:8766/?cliPort=8766&desktop=1",
                 width=1180, height=820, min_size=(1024, 680), resizable=True)
             harness.fake_webview.start.assert_called_once_with(
                 private_mode=False, debug=False)
@@ -836,7 +956,7 @@ class DesktopMainFlowTest(unittest.TestCase):
             self.assertEqual(return_code, 0)
             self.assertEqual(
                 report["url"],
-                "http://127.0.0.1:9123/?cliPort=9123#/import")
+                "http://127.0.0.1:9123/?cliPort=9123&desktop=1#/import")
             self.assertTrue(harness.fake_webview.create_window.call_args.args[1]
                             .endswith("#/import"))
 
@@ -935,13 +1055,18 @@ class DesktopMainFlowTest(unittest.TestCase):
         fake_webview.start.assert_called_once_with(
             private_mode=False, debug=True)
 
-        module_source = inspect.getsource(desktop)
-        helper_source = inspect.getsource(desktop._start_webview)
-        self.assertRegex(
-            helper_source,
-            r"_webview\(\)\.start\(\s*private_mode=False,\s*debug=debug\s*\)")
-        self.assertEqual(
-            len(re.findall(r"\bwebview\.start\s*\(", module_source)), 1)
+        def is_webview_start(node):        # webview.start(…) 或 _webview().start(…)；Thread().start() 不算
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "start"):
+                return False
+            recv = node.func.value
+            if isinstance(recv, ast.Name):
+                return recv.id == "webview"
+            return isinstance(recv, ast.Call) and isinstance(recv.func, ast.Name) and recv.func.id == "_webview"
+
+        tree = ast.parse(inspect.getsource(desktop))   # AST 只看 Call 节点：docstring 是 Constant，天然不计入
+        helper = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_start_webview")
+        inside_helper = set(ast.walk(helper))
+        self.assertEqual([n.lineno for n in ast.walk(tree) if is_webview_start(n) and n not in inside_helper], [])
 
     def test_d58_debug_help_mentions_development_only(self):
         executable = CLI_ROOT / ".venv" / "bin" / "dictbee-desktop"
@@ -972,6 +1097,147 @@ class DesktopMainFlowTest(unittest.TestCase):
             self.assertEqual(return_code, 143)
             harness.fake_webview.create_window.assert_not_called()
             harness.fake_webview.start.assert_not_called()
+
+    def test_d65_main_uses_fd_log_path_when_stream_attachment_is_unavailable(self):
+        with tempfile.TemporaryDirectory() as raw_tmp, \
+             contextlib.ExitStack() as stack:
+            tmp = Path(raw_tmp)
+            harness = self.install_main_mocks(stack, tmp=tmp, web_dir=None)
+            stack.enter_context(mock.patch.object(
+                desktop, "attach_log_streams", return_value=None))
+            expected_log = tmp / "desktop.log"
+            harness.redirect_fds.return_value = expected_log
+            harness.resolve_web_dir.return_value = None
+            return_code = desktop.main(["--log-dir", str(tmp)])
+            page = harness.fake_webview.create_window.call_args.kwargs["html"]
+
+            self.assertEqual(return_code, 2)
+            self.assertIn(str(expected_log), page)
+            harness.redirect_fds.assert_called_once_with(tmp)
+
+    def test_d66_sigterm_during_error_page_creation_skips_wait_thread(self):
+        def make_server_failure(*args, **kwargs):
+            raise OSError(errno.EADDRINUSE, "address already in use")
+
+        with tempfile.TemporaryDirectory() as raw_tmp, \
+             contextlib.ExitStack() as stack:
+            harness = self.install_main_mocks(
+                stack, tmp=raw_tmp,
+                make_server_side_effect=make_server_failure)
+            handlers: list[object] = []
+            harness.install_sigterm.side_effect = (
+                lambda handler: handlers.append(handler))
+            harness.fake_window.events.shown.is_set.return_value = True
+            stack.enter_context(mock.patch.object(
+                desktop, "classify_port",
+                return_value=Occupant("other", "HTTP 404")))
+            harness.fake_webview.create_window.side_effect = (
+                lambda *args, **kwargs:
+                    (handlers[0](15), harness.fake_window)[1])
+            return_code = desktop.main([])
+            wait_close_threads = [
+                call for call in harness.thread_class.call_args_list
+                if call.kwargs.get("target") is desktop.wait_close
+            ]
+
+            self.assertEqual(return_code, 143)
+            harness.fake_webview.create_window.assert_called_once()
+            harness.fake_webview.start.assert_not_called()
+            self.assertEqual(wait_close_threads, [])
+
+    def test_d70_redirect_fd_streams_reconfigures_streams_and_swallows_value_error(self):
+        with tempfile.TemporaryDirectory() as raw_dir:
+            log_dir = Path(raw_dir)
+            path = log_dir / "desktop.log"
+            for reconfigure_raises in (False, True):
+                with self.subTest(reconfigure_raises=reconfigure_raises):
+                    fake_stdout = mock.MagicMock()
+                    fake_stderr = mock.MagicMock()
+                    if reconfigure_raises:
+                        fake_stdout.reconfigure.side_effect = ValueError("unsupported")
+                        fake_stderr.reconfigure.side_effect = ValueError("unsupported")
+                    with mock.patch.object(desktop.os, "dup2") as dup2, \
+                         mock.patch.object(desktop.os, "fstat"), \
+                         mock.patch.object(desktop.sys, "stdout", fake_stdout), \
+                         mock.patch.object(desktop.sys, "stderr", fake_stderr):
+                        returned = desktop._redirect_fd_streams(log_dir, frozen=True)
+
+                    self.assertEqual(returned, path)
+                    self.assertEqual(dup2.call_count, 2)
+                    fake_stdout.reconfigure.assert_called_once_with(
+                        line_buffering=True, encoding="utf-8", errors="replace")
+                    fake_stderr.reconfigure.assert_called_once_with(
+                        line_buffering=True, encoding="utf-8", errors="replace")
+
+    def test_d71_redirect_fd_streams_propagates_open_failure_to_generic_page(self):
+        with tempfile.TemporaryDirectory() as raw_dir:
+            log_dir = Path(raw_dir)
+            with mock.patch.object(desktop.os, "fstat"), \
+                 mock.patch.object(desktop.os, "dup2") as dup2, \
+                 mock.patch.object(
+                     desktop.os, "open",
+                     side_effect=PermissionError("log directory is not writable")):
+                with self.assertRaises(PermissionError):
+                    desktop._redirect_fd_streams(log_dir, frozen=True)
+            dup2.assert_not_called()
+
+        with tempfile.TemporaryDirectory() as raw_dir, \
+             contextlib.ExitStack() as stack:
+            tmp = Path(raw_dir)
+            real_redirect_fds = desktop._redirect_fd_streams
+            harness = self.install_main_mocks(stack, tmp=tmp, web_dir=None)
+            stack.enter_context(mock.patch.object(
+                desktop, "_redirect_fd_streams", real_redirect_fds))
+            stack.enter_context(mock.patch.object(
+                desktop, "attach_log_streams", return_value=None))
+            stack.enter_context(mock.patch.object(
+                desktop.sys, "frozen", True, create=True))
+            stack.enter_context(mock.patch.object(
+                desktop.os, "open",
+                side_effect=PermissionError("log directory is not writable")))
+            harness.resolve_web_dir.return_value = None
+
+            return_code = desktop.main(["--log-dir", str(tmp)])
+            page = harness.fake_webview.create_window.call_args.kwargs["html"]
+
+            self.assertEqual(return_code, 1)
+            self.assertIn("DictBee 启动失败", page)
+            self.assertIn("PermissionError", page)
+
+
+    def test_d72_main_selftest_sigterm_during_window_returns_143_and_writes_report(self):
+        with tempfile.TemporaryDirectory() as raw_tmp, \
+             contextlib.ExitStack() as stack:
+            tmp = Path(raw_tmp)
+            harness = self.install_main_mocks(stack, tmp=tmp)
+            self.install_selftest_thread_factory(stack)
+            handlers: list[object] = []
+            harness.install_sigterm.side_effect = (
+                lambda handler: handlers.append(handler))
+            start_entered = threading.Event()
+            signal_handled = threading.Event()
+
+            def probe_after_sigterm(js):
+                start_entered.set()
+                signal_handled.wait(timeout=1)
+                return probe_js(connected=False)
+
+            def start_and_signal(*args, **kwargs):
+                start_entered.set()
+                handlers[0](15)
+                harness.fake_window.events.closed.is_set.return_value = True
+                signal_handled.set()
+
+            harness.fake_window.evaluate_js.side_effect = probe_after_sigterm
+            harness.fake_webview.start.side_effect = start_and_signal
+            return_code = desktop.main(["--selftest", "set"])
+            report = json.loads(
+                (tmp / "logs" / "selftest.json").read_text(encoding="utf-8"))
+
+            self.assertEqual(return_code, 143)
+            self.assertIs(report["ok"], False)
+            self.assertEqual(report["error"], "window closed")
+            harness.fake_webview.start.assert_called_once()
 
 
 if __name__ == "__main__":

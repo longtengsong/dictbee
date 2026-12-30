@@ -157,9 +157,9 @@ cd web && VITE_BASE=/ pnpm build && cd ../cli
 .venv/bin/dictbee-desktop --model small --port 8766 [--model-dir 目录] [--web-dir 目录]
 ```
 
-窗口 origin 是 `http://127.0.0.1:<端口>`，页面 URL 永远带 `?cliPort=<端口>`。默认端口 **8766**；`--port` 可换。产品数据按 origin 隔离，因此换端口会看到另一份数据；也与浏览器开发态 `http://localhost:5180` 的数据不通（`localhost` 与 `127.0.0.1` 不是同一 origin）。
+窗口 origin 是 `http://127.0.0.1:<端口>`，页面 URL 永远带 `?cliPort=<端口>&desktop=1`。默认端口 **8766**；`--port` 可换。产品数据按 origin 隔离，因此换端口会看到另一份数据；也与浏览器开发态 `http://localhost:5180` 的数据不通（`localhost` 与 `127.0.0.1` 不是同一 origin）。
 
-数据与日志位置：macOS 是 `~/Library/Application Support/DictBee/{logs,hf}`；Windows 是 `%APPDATA%\DictBee`；Linux 是 `~/.local/share/dictbee`。WebKit 网站数据（IndexedDB/localStorage）在 M1 开发态（venv 解释器 bundle id）由 pywebview 持久化在 `~/Library/WebKit/org.python.python/`；M2 打包后会随 bundle identifier 变化。`HF_HOME` 默认指向所选数据目录下的 `hf`；如需镜像下载模型，仍可在启动前导出 `HF_ENDPOINT=https://hf-mirror.com`。
+数据与日志位置：macOS 是 `~/Library/Application Support/DictBee/{logs,hf}`；Windows 是 `%APPDATA%\DictBee`；Linux 是 `~/.local/share/dictbee`。`DICTBEE_DATA_DIR` 可覆写产品数据根（空串/空白忽略；建议绝对路径）。WebKit 网站数据（课程 IndexedDB / 草稿 localStorage）按 bundle id 分离：M1 开发态在 `~/Library/WebKit/org.python.python/`，打包后在 `~/Library/WebKit/io.github.longtengsong.dictbee/`，两者**不互通**；`~/Library/Application Support/DictBee/{logs,hf}` 两态共用。`HF_HOME` 默认指向所选数据目录下的 `hf`；如需镜像下载模型，仍可在启动前导出 `HF_ENDPOINT=https://hf-mirror.com`。
 
 自测会各开一次窗口；只有 HTTP 服务成功启动后才写入 `<log-dir>/selftest.json`：
 
@@ -177,9 +177,31 @@ JSON 字段是 `phase, ok, title, state, chip, connected, persisted, elapsed_ms,
 | 错误页 SIGTERM | `143` |
 | 主窗口 SIGTERM | `143` |
 | 启动阶段（`webview.start()` 前）Ctrl-C | `130` |
+| selftest 期间 SIGTERM | `143`（`selftest.json` 仍落盘，`ok=false`） |
 | selftest | `0` / `1` |
 
-已知事项：dock 图标与应用菜单仍显示 Python（M2 打包解决）；SIGINT/⌘Q 由 Cocoa 终止进程且退出码恒为 `0`，自动化请用 SIGTERM；windowed 模式下 argparse 错误文本不落盘；`--debug` 仅开发用（WebKit 检查器可读取本地课程数据）；导出文件走系统保存面板；日志只接管 Python 级 stdout/stderr，C 级 fd 2 不进 `desktop.log`。
+已知事项：M2 打包后 dock 图标与应用菜单使用 `DictBee.icns`，不再是 Python 图标；SIGINT/⌘Q 由 Cocoa 终止进程且退出码恒为 `0`，自动化请用 SIGTERM；windowed 模式下 argparse 错误文本不落盘；`--debug` 仅开发用（WebKit 检查器可读取本地课程数据）；导出文件走系统保存面板；冻结 GUI 会在 fd 级把 stdout/stderr 重定向到 `desktop.log`，因此 Python 与 C/C++ 级输出（包括 `ctranslate2` warning）同落一份日志。
+
+INFO-1：LaunchServices 首次冷启动可能明显慢于后续启动（实测约 7.4 s；打包内 selftest 直启 set 约 3.2 s / get 约 1.45 s）。
+INFO-2：`hdiutil create -format UDZO` 在 macOS 27 会输出 deprecated 警告，但退出码仍为 0；未签名包本机可直接打开，`spctl` 预期 rejected。
+
+### 打包（macOS arm64，M2）
+
+前置：pnpm、Python 3.11–3.13、macOS 自带 `hdiutil/iconutil/qlmanage/sips/codesign`；不需要 create-dmg 或 pip-audit。构建使用独立 `.build/venv`，构建工具钉在 `packaging/requirements-build.txt`，运行时依赖另按 `cli/pyproject.toml` 安装 `-e './cli[desktop]'`。
+
+```bash
+cd packaging && ./build_mac.sh && ./verify_mac.sh
+```
+
+构建会先执行 `VITE_BASE=/ pnpm build`，再用 PyInstaller onedir/windowed 产出 `.app`，最后用 `hdiutil` 产出 DMG。产物在 `dist/macos-arm64/`：`DictBee.app`（约 203 MB）、`DictBee-0.1.0-macOS-arm64.dmg`（约 74 MB）与 `SHA256SUMS`；`verify_mac.sh` 会真跑 selftest、端口/日志契约、数据目录覆写、SIGTERM、可选本地模型冒烟与 DMG 副本验收。
+
+下载来源与校验：**只从本仓库 GitHub Releases 下载**。拿到包后执行 `shasum -a 256 -c SHA256SUMS`；同渠道校验值只能防传输损坏，不能防下载渠道被篡改。
+
+产物还包含 `requirements-frozen.txt`（本次构建实际依赖）与捆绑的 Python（见 `Contents/Frameworks/Python.framework`）；**发布前用最新 3.13.x 重打包**。
+
+模型不进包：首次解析按所选模型自动下载到 `<数据目录>/hf`，这与 `download-model.sh` 的 `cli/models/` 不是同一位置；已有本地模型可用 `--model-dir` 指向它。可用 `DICTBEE_DATA_DIR` 把 logs、hf 与该目录承载的运行数据迁移到指定根（WebKit 数据仍按 bundle id 落盘）。
+
+未签名说明：本机构建没有 quarantine，可直接双击。下载或 AirDrop 后首次双击可能弹「Apple 无法验证…」；点「完成」（不要移到废纸篓），再打开系统设置 → 隐私与安全性 → 「安全性」→ **仍要打开**。macOS 15 起右键「打开」不再绕过该提示（Apple 102445）。发布后不可改 bundle id `io.github.longtengsong.dictbee`，否则 WebKit 课程/草稿数据会按新 id 另起一份。
 
 ## 参数（mvp.md §4.1）
 

@@ -43,3 +43,8 @@ dist/
 
 # E2E 截图输出
 e2e/shots/
+
+# 桌面包构建中间物
+/.build/
+# packaging/ 含 .py（entry_desktop / spec），py_compile 或 import 会生成；cli/ 自带 cli/.gitignore
+__pycache__/
