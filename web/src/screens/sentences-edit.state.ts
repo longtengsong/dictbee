@@ -3,26 +3,11 @@
  * 拆分 / 并句本身是显式确认动作，仍即时生效；行切换、导出、确认与路由离开前先处理未保存草稿。
  * 这里只做决策（纯函数、零副作用、无运行时依赖），DOM 执行在 ./sentences-edit.ts。
  */
-import type { LoopPlan } from '../media/player'
 import type { SegmentRow, TimeDraft } from './sentences-edit.view'
-
-/** 循环轮次之间的句尾静默（§4.4 气口口径，与 CLI 端 300ms pad 语义对齐的循环间停顿） */
-export const AUDITION_LOOP_GAP_MS = 600
-
-/** 「带前后衔接试听」的上下文延展量：区间前后各展 ~1s，听这句的起止切得是否自然（邻句有没有切进来） */
-export const AUDITION_CONTEXT_MS = 1000
 
 /** 按空白切词（导入与句单页共用口径）：纯状态预览与拆分词界都依赖它。 */
 export function wordsOf(text: string): string[] {
   return text.trim().split(/\s+/).filter(Boolean)
-}
-
-/**
- * 「循环本段」开关 → SegmentPlayer 循环计划（回归：./sentences-edit.state.test）：
- * 关 = null（单次区间播放，playRange 语义原样）；开 = ∞ 次 + 句尾气口，stop() 可随时打断。
- */
-export function loopPlanOf(on: boolean): LoopPlan | null {
-  return on ? { times: Number.POSITIVE_INFINITY, gapMs: AUDITION_LOOP_GAP_MS } : null
 }
 
 /**
@@ -35,21 +20,6 @@ export function auditionRangeOf(
   selectedId: string | null,
 ): TimeDraft {
   return selectedId === seg.id && timeDraft ? { ...timeDraft } : { startMs: seg.startMs, endMs: seg.endMs }
-}
-
-/**
- * 「带前后衔接试听」开关 → 实际播放区间（回归：./sentences-edit.state.test）：
- * 开 = 区间前后各展 AUDITION_CONTEXT_MS，前钳 0（句首贴头不多放）、后钳媒体总长
- * （句尾贴尾不越界，<video> 越界 seek 会被浏览器截到实际时长）；durationMs ≤ 0
- * （总长未知）时不钳尾 —— 不能把区间钳成 0。关 = 原样返回（副本，与 auditionRangeOf
- * 同口径：决策结果被调用方持有，不共享可变引用）。只改试听区间，循环计划/浮窗同步照旧。
- */
-export function contextRangeOf(range: TimeDraft, durationMs: number, withContext: boolean): TimeDraft {
-  if (!withContext) return { ...range }
-  return {
-    startMs: Math.max(0, range.startMs - AUDITION_CONTEXT_MS),
-    endMs: durationMs > 0 ? Math.min(durationMs, range.endMs + AUDITION_CONTEXT_MS) : range.endMs + AUDITION_CONTEXT_MS,
-  }
 }
 
 /** 当前草稿相对落库行要写入的补丁；没有可保存的差异时返回 null。 */
@@ -101,7 +71,7 @@ export function parseTimeInput(raw: string): number | null {
   return (minutes * 60 + seconds) * 1000 + tenths * 100
 }
 
-/** 核对进度（IMP-007）：当前句计入已核，显示 n/N；不新增持久化字段。 */
+/** 句序位置指示（IMP-007 修订）：当前句序号推导，不持久化。 */
 export interface CheckProgress {
   checked: number
   total: number

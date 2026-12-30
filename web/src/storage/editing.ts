@@ -221,7 +221,7 @@ export async function reimportSet(mediaId: string, newJson: SentenceJson): Promi
   const media = await getMediaRow(mediaId)
   if (!media) throw new RepoError([`找不到素材 ${mediaId}，无法重导句单`])
   const old = await getSetByMediaId(mediaId)
-  const warnings = pairingWarnings(media, newJson)
+  const warnings = await pairingWarnings(media, newJson)
   if (!old) {
     // 素材已落草稿但课程未建（解析中途取消等）→ 按新建处理
     await createSetAndSegments(media, newJson)

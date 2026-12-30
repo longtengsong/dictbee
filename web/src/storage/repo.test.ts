@@ -4,6 +4,8 @@ import type { WordAttempt } from '../core/types'
 import type { Sentence, SentenceJson } from '../core/sentences'
 import { closeDb, getDb, putRow, withTransaction, STORE } from './db'
 import type { AttemptRow, MediaRow, SegmentRow } from './db'
+import { computeFileHash } from './fingerprint'
+import { pairingWarnings } from './common'
 import {
   DEFAULT_SETTINGS,
   confirmSet,
@@ -59,6 +61,10 @@ function makeJson(list: Sentence[] = sentences): SentenceJson {
     options: { pauseSplitMs: 900, padStartMs: 100, maxWords: 30, maxSec: 20, minWords: 3, dropLowConf: true },
     sentences: list,
   }
+}
+
+function makeMediaJson(media: Partial<SentenceJson['media']>): SentenceJson {
+  return { ...makeJson(), media: { ...makeJson().media, ...media } }
 }
 
 async function importThree(): Promise<{ mediaId: string; setId: string }> {
@@ -233,6 +239,199 @@ describe('课程导入 / 读回', () => {
     const sameName = (await listMedia()).filter((row) => row.fileName === 'legacy-far.mp4')
     expect(sameName).toHaveLength(2)
     expect(sameName.find((row) => row.id === mediaId)?.fileHash).toMatch(/^sha256:[0-9a-f]{64}$/)
+  })
+})
+
+describe('pairingWarnings 大文件指纹口径', () => {
+  const V3_SIZE = 4 * 1024 * 1024 + 1
+  const V3_SAMPLE_HASH = 'sha256:a331d7b1e981d47911e70f7b94a5b9bddea969dbb8fc69cd5510dac15ee43b7b'
+  const V3_WHOLE_HASH = 'sha256:531ef95c6edca947da4eaf0d44847656d65de39c406d1cf4b2e003c112228773'
+  const V3_MODIFIED_SAMPLE_HASH = 'sha256:ca5fbbf007b487e66c2dcd45ea55ef96c31c4f1b7c4d56d5cdc4688efcef83c4'
+  const makeV3Bytes = (modified: boolean = false): Uint8Array<ArrayBuffer> => {
+    const bytes = new Uint8Array(V3_SIZE)
+    for (let i = 0; i < bytes.length; i++) bytes[i] = i % 256
+    if (modified) bytes[10] ^= 0xff
+    return bytes
+  }
+  const makeV3File = (fileName: string, modified: boolean = false): File =>
+    new File([makeV3Bytes(modified)], fileName, { type: 'video/mp4' })
+
+  it('同规则抽样指纹句单不警告，媒体行保存抽样指纹', async () => {
+    const result = await importCourse(makeV3File('sample.mp4'), makeMediaJson({
+      fileHash: V3_SAMPLE_HASH,
+      sizeBytes: V3_SIZE,
+    }))
+    expect(result.warnings.every((warning) => !warning.includes('指纹'))).toBe(true)
+    expect((await listMedia()).find((row) => row.fileName === 'sample.mp4')?.fileHash).toBe(V3_SAMPLE_HASH)
+  })
+
+  it('旧 CLI 整文件哈希句单与同文件核对一致时不警告', async () => {
+    const result = await importCourse(makeV3File('legacy-match.mp4'), makeMediaJson({
+      fileHash: V3_WHOLE_HASH,
+      sizeBytes: V3_SIZE,
+    }))
+    expect(result.warnings.every((warning) => !warning.includes('指纹'))).toBe(true)
+  })
+
+  it('同 size 大文件核对失败时给指纹警告', async () => {
+    const mediaId = await saveMediaDraft(makeV3File('legacy-mismatch.mp4', true), { durationMs: MEDIA_MS })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      const result = await importCourse(mediaId, makeMediaJson({
+        fileHash: V3_WHOLE_HASH,
+        sizeBytes: V3_SIZE,
+      }))
+      expect(result.warnings).toContain(
+        `句单指纹与当前视频不一致（句单 sha256:531ef95c6edc… ≠ 视频 sha256:ca5fbbf007b4…），句单可能来自其他视频`,
+      )
+      expect(warn).toHaveBeenCalledWith('[dictbee] 句单 fileHash 与媒体指纹不一致', {
+        json: V3_WHOLE_HASH,
+        media: V3_MODIFIED_SAMPLE_HASH,
+        sizeBytes: V3_SIZE,
+      })
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('指纹不同且 sizeBytes 不同时直接警告', async () => {
+    const mediaId = await saveMediaDraft(makeV3File('size-mismatch.mp4'), { durationMs: MEDIA_MS })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      const result = await importCourse(mediaId, makeMediaJson({
+        fileHash: V3_WHOLE_HASH,
+        sizeBytes: V3_SIZE + 1,
+      }))
+      expect(result.warnings[0]).toContain('句单指纹与当前视频不一致')
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('≤ 4 MiB 时整文件相同不警告、不同警告', async () => {
+    const bytes = new Uint8Array(1024)
+    for (let i = 0; i < bytes.length; i++) bytes[i] = i % 256
+    const changedBytes = bytes.slice()
+    changedBytes[10] ^= 0xff
+    const changedHash = await computeFileHash(new Blob([changedBytes]))
+    const json = makeMediaJson({ fileHash: changedHash, sizeBytes: bytes.length })
+    const differentId = await saveMediaDraft(new File([bytes], 'small-diff.mp4', { type: 'video/mp4' }), {
+      durationMs: MEDIA_MS,
+    })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      const mismatched = await importCourse(differentId, json)
+      expect(mismatched.warnings.some((warning) => warning.includes('句单指纹与当前视频不一致'))).toBe(true)
+    } finally {
+      warn.mockRestore()
+    }
+    const sameId = await saveMediaDraft(new File([changedBytes], 'small-same.mp4', { type: 'video/mp4' }), {
+      durationMs: MEDIA_MS,
+    })
+    const matched = await importCourse(sameId, json)
+    expect(matched.warnings.every((warning) => !warning.includes('指纹'))).toBe(true)
+  })
+
+  it('超过旧句单整文件核对上限时直接警告且不读 blob', async () => {
+    const sizeBytes = 300 * 1024 * 1024
+    const media = {
+      id: 'oversized-legacy',
+      fileName: 'oversized-legacy.mp4',
+      kind: 'video' as const,
+      mime: 'video/mp4',
+      durationMs: MEDIA_MS,
+      sizeBytes,
+      blob: new Blob([new Uint8Array([1])]),
+      fileHash: 'sha256:' + 'b'.repeat(64),
+      createdAt: Date.now(),
+    }
+    const json = makeMediaJson({
+      fileHash: 'sha256:' + 'a'.repeat(64),
+      sizeBytes,
+    })
+    const read = vi.spyOn(Blob.prototype, 'arrayBuffer')
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      const warnings = await pairingWarnings(media, json)
+      expect(warnings.some((warning) => warning.includes('句单指纹与当前视频不一致'))).toBe(true)
+      expect(read).not.toHaveBeenCalled()
+      expect(warn).toHaveBeenCalledWith('[dictbee] 媒体超过 256 MiB，跳过旧句单整文件核对，保留指纹警告', {
+        sizeBytes,
+      })
+    } finally {
+      read.mockRestore()
+      warn.mockRestore()
+    }
+  })
+
+  it('读失败保留警告并 console.warn', async () => {
+    const sizeBytes = 4 * 1024 * 1024 + 1
+    const media = {
+      id: 'legacy-read-failed',
+      fileName: 'legacy-read-failed.mp4',
+      kind: 'video' as const,
+      mime: 'video/mp4',
+      durationMs: MEDIA_MS,
+      sizeBytes,
+      blob: new Blob([new Uint8Array([1])]),
+      fileHash: 'sha256:' + 'b'.repeat(64),
+      createdAt: Date.now(),
+    }
+    const json = makeMediaJson({
+      fileHash: 'sha256:' + 'a'.repeat(64),
+      sizeBytes,
+    })
+    const read = vi.spyOn(Blob.prototype, 'arrayBuffer').mockRejectedValue(new Error('boom'))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      const warnings = await pairingWarnings(media, json)
+      expect(warnings.some((warning) => warning.includes('句单指纹与当前视频不一致'))).toBe(true)
+      expect(warn).toHaveBeenCalledWith('[dictbee] 句单 fileHash 与媒体指纹不一致', {
+        json: json.media.fileHash,
+        media: media.fileHash,
+        sizeBytes,
+      })
+      expect(warn).toHaveBeenCalledWith('[dictbee] 整文件指纹核对失败，保留指纹警告', expect.any(Error))
+    } finally {
+      read.mockRestore()
+      warn.mockRestore()
+    }
+  })
+
+  it('exportSetJson 回导同一媒体不警告', async () => {
+    const mediaId = await saveMediaDraft(makeV3File('roundtrip.mp4'), { durationMs: MEDIA_MS })
+    const imported = await importCourse(mediaId, makeMediaJson({
+      fileHash: V3_SAMPLE_HASH,
+      sizeBytes: V3_SIZE,
+    }))
+    const json = await exportSetJson(imported.setId)
+    const result = await importCourse(imported.mediaId, json)
+    expect(result.created).toBe(false)
+    expect(result.warnings.every((warning) => !warning.includes('指纹'))).toBe(true)
+  })
+
+  it('reimportSet 同口径：旧整文件句单不警告，不同内容警告', async () => {
+    const imported = await importCourse(makeV3File('reimport.mp4'), makeMediaJson({
+      fileHash: V3_WHOLE_HASH,
+      sizeBytes: V3_SIZE,
+    }))
+    const unchanged = await reimportSet(imported.mediaId, makeMediaJson({
+      fileHash: V3_WHOLE_HASH,
+      sizeBytes: V3_SIZE,
+    }))
+    expect(unchanged.warnings.every((warning) => !warning.includes('指纹'))).toBe(true)
+
+    const changedHash = await computeFileHash(new Blob([makeV3Bytes(true)]))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      const changed = await reimportSet(imported.mediaId, makeMediaJson({
+        fileHash: changedHash,
+        sizeBytes: V3_SIZE,
+      }))
+      expect(changed.warnings.some((warning) => warning.includes('句单指纹与当前视频不一致'))).toBe(true)
+    } finally {
+      warn.mockRestore()
+    }
   })
 })
 

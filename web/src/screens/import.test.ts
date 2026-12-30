@@ -125,11 +125,15 @@ function stubRoot() {
   const fileIn = input()
   const jsonIn = input()
   const clickHandlers: Listener[] = []
-  const refs = new Map<string, { dataset: Record<string, string>; innerHTML: string }>()
+  const refs = new Map<string, { dataset: Record<string, string>; innerHTML: string; remove?: Mock; insertAdjacentHTML?: Mock }>()
   refs.set('page', { dataset: {}, innerHTML: '' })
   refs.set('card', { dataset: {}, innerHTML: '' })
   refs.set('steps', { dataset: {}, innerHTML: '' })
   refs.set('player', { dataset: {}, innerHTML: '' })
+  refs.set('drop-foot', { dataset: {}, innerHTML: '', remove: vi.fn() })
+  refs.get('player')!.insertAdjacentHTML = vi.fn((_: string, html: string) => {
+    refs.get('drop-foot')!.innerHTML = html
+  })
   const root = {
     isConnected: true,
     innerHTML: '',
@@ -188,6 +192,9 @@ const card = (root: ReturnType<typeof stubRoot>) =>
 const pageState = (root: ReturnType<typeof stubRoot>) =>
   String((root as unknown as { querySelector(selector: string): { dataset: Record<string, string> } | null })
     .querySelector('[data-ref="page"]')?.dataset.state ?? '')
+
+const playerInsert = (root: ReturnType<typeof stubRoot>) =>
+  (root.playerHost as unknown as { insertAdjacentHTML: Mock }).insertAdjacentHTML
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -583,5 +590,84 @@ describe('导入编排 · 解析状态机回归保护', () => {
     await vi.advanceTimersByTimeAsync(1_000)
     expect(repoMocks.saveMediaDraft).toHaveBeenCalledTimes(1)
     expect(clientMocks.startParse).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('导入编排 · 空态页脚与反馈卡片', () => {
+  it('idle 初始只插入空态页脚，不重复追加', () => {
+    const root = stubRoot()
+    const insertAdjacentHTML = playerInsert(root)
+    importScreen(root)
+    expect(insertAdjacentHTML).toHaveBeenCalledTimes(1)
+    expect(insertAdjacentHTML).toHaveBeenCalledWith(
+      'afterend',
+      expect.stringContaining('data-ref="drop-foot"'),
+    )
+  })
+
+  it('选素材后移除空态页脚，且不再插入（IMP-006）', async () => {
+    const root = await mount()
+    const insertAdjacentHTML = playerInsert(root)
+    const foot = root.querySelector('[data-ref="drop-foot"]') as unknown as { remove: Mock } | null
+    insertAdjacentHTML.mockClear()
+    foot?.remove.mockClear()
+    await pick(root)
+    expect(foot?.remove).toHaveBeenCalled()
+    expect(insertAdjacentHTML).not.toHaveBeenCalled()
+  })
+
+  it('无文件 cli-off 移除空态页脚，不重新插入（IMP-006）', async () => {
+    const root = stubRoot()
+    ;(clientMocks.probeServe as Mock).mockResolvedValue(null)
+    importScreen(root)
+    const insertAdjacentHTML = playerInsert(root)
+    const foot = root.querySelector('[data-ref="drop-foot"]') as unknown as { remove: Mock } | null
+    insertAdjacentHTML.mockClear()
+    foot?.remove.mockClear()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(pageState(root)).toBe('cli-off')
+    expect(foot?.remove).toHaveBeenCalledTimes(1)
+    expect(insertAdjacentHTML).not.toHaveBeenCalled()
+  })
+
+  it('idle 无草稿时手动 JSON 的提示不被空卡片吞掉', async () => {
+    const root = await mount()
+    root.jsonIn.files = [new File(['{}'], 'lesson.sentences.json', { type: 'application/json' })]
+    root.jsonIn.fireChange()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(pageState(root)).toBe('idle')
+    expect(card(root)).toContain('先选择素材文件')
+    expect(playerInsert(root).mock.calls.at(-1)?.[1]).toEqual(
+      expect.stringContaining('data-ref="drop-foot"'),
+    )
+    expect(playerInsert(root).mock.calls.at(-1)?.[1]).toEqual(
+      expect.stringContaining('data-act="json"'),
+    )
+  })
+
+  it('无文件重连探测返回异常响应时保持 idle/cli-off 并展示人话提示', async () => {
+    const { CliError } = await import('../cli/client')
+    const root = await mount(stubRoot(), null)
+    const message = `${BASE} 上探测到的不是 DictBee CLI（端口被其他程序占用？）`
+    ;(clientMocks.probeServe as Mock).mockRejectedValueOnce(new CliError('bad-response', message))
+    root.fireClick({ act: 'reconnect' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(pageState(root)).toBe('cli-off')
+    expect(card(root)).not.toContain('解析没有完成')
+    expect(card(root)).toContain(message)
+  })
+
+  it('无文件重连失败后，自动探针恢复 CLI 时清除旧提示', async () => {
+    const root = await mount(stubRoot(), null)
+    root.fireClick({ act: 'reconnect' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(card(root)).toContain('仍未连接')
+    ;(clientMocks.probeServe as Mock).mockResolvedValue(ping)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(pageState(root)).not.toBe('cli-off')
+    expect(card(root)).not.toContain('仍未连接')
+    expect(playerInsert(root).mock.calls.at(-1)?.[1]).toEqual(
+      expect.stringContaining('data-service="on"'),
+    )
   })
 })

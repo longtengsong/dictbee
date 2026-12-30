@@ -67,8 +67,6 @@ const state = (over: Partial<EditState> = {}): EditState => ({
   splitWordIndex: 1,
   splitMs: null,
   playingId: null,
-  loopOn: false,
-  ctxOn: false,
   error: null,
   notice: null,
   ...over,
@@ -97,7 +95,7 @@ describe('句单核对页 · 目录行结构', () => {
 
   it('进入页默认当前第一句时，pill 显示 1 / N', () => {
     const html = screenHtml(state({ selectedId: 'set-1:0' }))
-    expect(html).toContain('已核 1 / 3')
+    expect(html).toContain('第 1 / 3 句')
     expect(html).toContain('data-seg-id="set-1:0" data-current="true"')
     expect(html).not.toContain('data-ref="text-in"')
   })
@@ -241,24 +239,14 @@ describe('句单核对页 · 未保存修改确认条（IMP-012）', () => {
 })
 
 describe('句单核对页 · 进度与顶栏', () => {
-  it('列表头常驻循环与衔接试听开关，随状态勾选', () => {
-    const off = screenHtml(state())
-    expect(off).toContain('data-ref="loop-toggle"')
-    expect(off).toContain('data-ref="ctx-toggle"')
-    expect(off).not.toContain('data-ref="loop-toggle" checked')
-    const on = screenHtml(state({ loopOn: true, ctxOn: true }))
-    expect(on).toContain('data-ref="loop-toggle" checked')
-    expect(on).toContain('data-ref="ctx-toggle" checked')
-  })
-
-  it('「已核 n/N」按当前句序号推导：选中第 3 句时显示 3 / 3', () => {
+  it('「第 n / N 句」按当前句序号推导：选中第 3 句时显示 3 / 3', () => {
     const selectedState = state({
       selectedId: 'set-1:2',
       panelOpen: true,
       textDraft: 'Sentence 3 words.',
       timeDraft: { startMs: 10_000, endMs: 14_000 },
     })
-    expect(screenHtml(selectedState)).toContain('已核 3 / 3')
+    expect(screenHtml(selectedState)).toContain('第 3 / 3 句')
     expect(barHtml(selectedState)).toContain('aria-valuenow="3"')
   })
 

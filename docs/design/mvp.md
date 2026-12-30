@@ -193,7 +193,7 @@ Python CLI ↔ Web：只通过句单 JSON v2 与 serve HTTP API 通信
     "fileName": "1.mp4",
     "durationMs": 382100,
     "sizeBytes": 123456789,
-    "fileHash": "sha256:..."        // 可选
+    "fileHash": "sha256:..."        // 可选；内容指纹：sizeBytes ≤ 4 MiB 整文件 SHA-256，否则 SHA-256(sizeLe64‖头/中/尾各 1 MiB)；CLI 与 Web 同规则
   },
   "options": {
     "pauseSplitMs": 900,
@@ -222,7 +222,7 @@ Python CLI ↔ Web：只通过句单 JSON v2 与 serve HTTP API 通信
 校验规则（`web/src/core/sentences.ts:114`–`:193`；`cli/dictbee_cli/contract.py:100`–`:155`）：
 
 - `generator` 七个字符串字段全必填。
-- `media.fileName` 必填；`durationMs` 与 `sizeBytes` 是非负整数；`fileHash` 可选但必须是字符串。
+- `media.fileName` 必填；`durationMs` 与 `sizeBytes` 是非负整数；`fileHash` 可选但必须是字符串。`fileHash` 语义是内容指纹，分支由 `sizeBytes` 决定（≤ 4 MiB 整文件；否则 `sizeLe64 ‖ 头 1 MiB ‖ 中 1 MiB ‖ 尾 1 MiB`，中段起点 `⌊(size − 1 MiB)/2⌋`，`sizeLe64` = 文件字节数小端 8 字节）。CLI `contract.file_fingerprint` 与 Web `web/src/storage/fingerprint.ts` 为同一规则两端实现，共用同一组跨语言向量。
 - `options` 六字段全必填：五个整数字段下界分别为 `pauseSplitMs ≥ 1`、`padStartMs ≥ 0`、`maxWords ≥ 1`、`maxSec ≥ 1`、`minWords ≥ 1`；`dropLowConf` 必须是布尔。
 - `sentences` 至少 1 句；`index` 从 0 连续；`startMs`/`endMs` 是整数且满足 `0 ≤ startMs < endMs`；当媒体时长有效时 `endMs ≤ durationMs + 2000`。
 - `text` 必填；`source` 只能是 `asr` 或 `user`；`confidence` 可选但必须是有限数字。
@@ -230,7 +230,7 @@ Python CLI ↔ Web：只通过句单 JSON v2 与 serve HTTP API 通信
 - Web 导入/重导/导出前使用同一 `validateSentenceJson`；错误以人话明细返回，不部分导入（`web/src/storage/common.ts:20`–`:24`）。
 - 导出时 `generator.tool = "dictbee-web"`，`source` 按各句 `textSource` 写回（`web/src/storage/editing.ts:308`–`:341`）。
 
-配对提示不是硬拒绝：句单时长与媒体时长差超过 2000ms，或双方都有 `fileHash` 且不同，会返回警告，由 UI 展示（`web/src/storage/common.ts:31`–`:46`）。
+配对提示不是硬拒绝：句单时长与媒体时长差超过 2000ms，或内容指纹不一致，会返回警告（`web/src/storage/common.ts` 的 `pairingWarnings`）。指纹口径：① 任一侧无 `fileHash` → 不比对；② 相等 → 通过；③ 不等且 `sizeBytes` 不同、或媒体 ≤ 4 MiB → 警告「句单指纹与当前视频不一致（…），句单可能来自其他视频」；④ 不等、`sizeBytes` 相同、媒体 > 4 MiB → 对媒体现算一次整文件 SHA-256（媒体 > 256 MiB 时跳过核对、直接警告并在控制台说明；核对失败同样保留警告），与句单 `fileHash` 相等即 M2.6 前 CLI 的整文件哈希句单（同一文件），不警告；否则警告。抽样指纹对头/中/尾三段之外的字节变化不敏感（提示信号，硬门禁仍是时间窗校验）。
 
 ### 3.2 IndexedDB schema v2
 
@@ -262,7 +262,7 @@ DB 名 `dictbee`，版本 `2`。打开升级时先删除全部旧 object store�
 4. 删除课程时在单事务级联删除 `media → sets → segments → attempts`（`web/src/storage/repo.ts:226`–`:238`）。
 5. attempt 行只插入、不更新。删除只随结构删行（并句被并的行、重导超出且未人工修正的行）或随课程级联发生；文本变更与重新听写不清空记录。结构性删除随行清理，避免孤儿 attempt（`web/src/storage/editing.ts:142`–`:193`、`:195`–`:301`；`web/src/storage/common.ts:174`–`:183`）。
 6. 句段 id 首次生成后不变；拆句前半保留原 id 与听写记录，后半新 id 加 `.n` 后缀并从零记录；并句只重排 `index`（`web/src/storage/common.ts:78`–`:88`；`web/src/storage/editing.ts:86`–`:140`）。
-7. 安全来源（localhost / https）下内容指纹相同的新文件复用同一 `mediaId` 并重导；非安全来源（如局域网 http）无法计算指纹，退回「文件名 + 时长差 ≤2 s」去重，并控制台警告一次；同名但内容不同新建 `mediaId` / 课程并提示「同名文件内容不同：已新建课程，原课程保留」（IMP-019）。同一课程重导按 `index` 匹配。`textSource='user'` 或 `boundaryAdjusted=true` 的人工修正句保留文本、边界与听写记录；未修正句更新文本 / 时间但保留听写记录；仅超出新句单且未人工修正的句删除并随行清记录；句数差异超过 ±30% 给警告；`confirmed` 重置为 `false`（`web/src/storage/common.ts:73`–`:76`；`web/src/storage/editing.ts:195`–`:301`）。
+7. 安全来源（localhost / https）下内容指纹（与 CLI 句单 `fileHash` 同规则，M2.6）相同的新文件复用同一 `mediaId` 并重导；非安全来源（如局域网 http）无法计算指纹，退回「文件名 + 时长差 ≤2 s」去重，并控制台警告一次；同名但内容不同新建 `mediaId` / 课程并提示「同名文件内容不同：已新建课程，原课程保留」（IMP-019）。同一课程重导按 `index` 匹配。`textSource='user'` 或 `boundaryAdjusted=true` 的人工修正句保留文本、边界与听写记录；未修正句更新文本 / 时间但保留听写记录；仅超出新句单且未人工修正的句删除并随行清记录；句数差异超过 ±30% 给警告；`confirmed` 重置为 `false`（`web/src/storage/common.ts:73`–`:76`；`web/src/storage/editing.ts:195`–`:301`）。
 8. 句子编辑统一走 `updateSegment(id, { text?, startMs?, endMs? })`；编辑不触碰 outcome / attempts（`web/src/storage/editing.ts:42`–`:84`）。
 
 ### 3.3 存储安全

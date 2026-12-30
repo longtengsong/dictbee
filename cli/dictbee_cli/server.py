@@ -33,14 +33,13 @@ from typing import Optional
 from urllib.parse import unquote
 
 from . import __version__
-from .contract import validate_payload
+from .contract import file_fingerprint, validate_payload
 from .dictbee_prep import (
     ModelNotFoundError,
     TranscribeCancelled,
     build_payload_with_pause,
     eprint,
     load_model,
-    sha256_of,
     transcribe_words,
 )
 
@@ -382,31 +381,38 @@ class JobManager:
             job = self.q.get()
             if job.phase == "cancelled":
                 continue
-            job.t_start = time.monotonic()
-            try:
-                self.begin(job)
-                if self.model is None:
-                    self.model = load_model(job.args, "auto")
-                digest = sha256_of(job.path)
-                def on_progress(seg_end: float, total: float) -> None:
-                    self.progress(job, seg_end, total)
-                words, duration_ms = transcribe_words(
-                    self.model, job.args, job.path,
-                    progress=on_progress, cancelled=job.is_cancelled,
-                    log=lambda message: joblog(job, message))
-                with self.lock:
-                    job.phase = "build"
-                payload = build_payload_with_pause(job.args, job.file_name, job.path.stat().st_size,
-                                                   digest, words, duration_ms, "cpu")
-                self.complete(job, payload)
-            except TranscribeCancelled:
-                self.mark_cancelled(job)
-            except ModelNotFoundError as e:  # 已是人话（MODEL_FIX_HINT），前端 humanizeJobError 原样透传
-                self.fail(job, str(e))
-            except Exception as e:  # noqa: BLE001 —— 人话错误透出给前端
-                self.fail(job, f"{type(e).__name__}: {e}")
-            finally:
-                self.q.task_done()
+            self.run_job(job)
+
+    def run_job(self, job: Job) -> None:
+        """单 job 完整执行（worker 线程调用；tests 直接调用，免起线程 / ASR）。
+
+        task_done 仍只对非 cancelled job 调用。
+        """
+        job.t_start = time.monotonic()
+        try:
+            self.begin(job)
+            if self.model is None:
+                self.model = load_model(job.args, "auto")
+            digest = file_fingerprint(job.path)
+            def on_progress(seg_end: float, total: float) -> None:
+                self.progress(job, seg_end, total)
+            words, duration_ms = transcribe_words(
+                self.model, job.args, job.path,
+                progress=on_progress, cancelled=job.is_cancelled,
+                log=lambda message: joblog(job, message))
+            with self.lock:
+                job.phase = "build"
+            payload = build_payload_with_pause(job.args, job.file_name, job.path.stat().st_size,
+                                               digest, words, duration_ms, "cpu")
+            self.complete(job, payload)
+        except TranscribeCancelled:
+            self.mark_cancelled(job)
+        except ModelNotFoundError as e:  # 已是人话（MODEL_FIX_HINT），前端 humanizeJobError 原样透传
+            self.fail(job, str(e))
+        except Exception as e:  # noqa: BLE001 —— 人话错误透出给前端
+            self.fail(job, f"{type(e).__name__}: {e}")
+        finally:
+            self.q.task_done()
 
 
 def ping_payload(manager: JobManager) -> dict:

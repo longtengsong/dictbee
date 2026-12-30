@@ -96,8 +96,6 @@ export interface EditState {
   splitMs?: number | null
   splitRaw?: string
   playingId: string | null
-  loopOn: boolean
-  ctxOn: boolean
   error: string | null
   notice: string | null
   /** 0 词句标签的归一化口径；controller 从 settings 注入。 */
@@ -324,11 +322,7 @@ function listHtml(state: EditState): string {
     <section class="sheet list-card" aria-label="句单">
       <div class="list-head">
         <b>句单 · ${segs.length} 句</b>
-        <span class="audition-switches">
-          <label class="mini-switch"><input type="checkbox" data-ref="loop-toggle"${state.loopOn ? ' checked' : ''} aria-label="循环本句"><i aria-hidden="true"></i><span>循环本句</span></label>
-          <label class="mini-switch"><input type="checkbox" data-ref="ctx-toggle"${state.ctxOn ? ' checked' : ''} aria-label="带前后衔接试听"><i aria-hidden="true"></i><span>带前后衔接</span></label>
-        </span>
-        <span class="check-pill"><svg aria-hidden="true"><use href="${iconHref('i-check')}"/></svg>已核 ${checked} / ${segs.length}</span>
+        <span class="check-pill"><svg aria-hidden="true"><use href="${iconHref('i-check')}"/></svg>第 ${checked} / ${segs.length} 句</span>
       </div>
       <div class="list-body" data-ref="list-body">${segs.map((seg) => rowHtml(state, seg, checked)).join('')}</div>
     </section>`
@@ -404,8 +398,8 @@ export function barHtml(state: EditState): string {
   return `
     <div class="bar-crumb"><span>课程准备</span><span class="sep">/</span><b>${crumb}</b></div>
     <span class="bar-grow"></span>
-    <div class="bar-progress" role="progressbar" aria-label="核对进度" aria-valuemin="0" aria-valuemax="${segs.length}" aria-valuenow="${checked}">
-      <span>已核</span><b>${checked}</b><span>/ ${segs.length}</span><span class="track"><i style="width:${percent}%"></i></span>
+    <div class="bar-progress" role="progressbar" aria-label="句序位置" aria-valuemin="0" aria-valuemax="${segs.length}" aria-valuenow="${checked}">
+      <span>第</span><b>${checked}</b><span>/ ${segs.length} 句</span><span class="track"><i style="width:${percent}%"></i></span>
     </div>
     <span class="chip ${state.course?.set?.confirmed ? 'chip-good' : 'chip-honey'}">${state.course?.set?.confirmed ? '已核对' : '待核对'}</span>
     <button type="button" class="chip chip-btn" data-act="export"><svg aria-hidden="true"><use href="${iconHref('i-download')}"/></svg>导出句单</button>`

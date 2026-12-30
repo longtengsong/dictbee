@@ -1,15 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import {
-  AUDITION_LOOP_GAP_MS,
   auditionRangeOf,
   checkedProgressOf,
   clampBoundaryStep,
   clampSplitIndex,
   clampSplitMs,
-  contextRangeOf,
   draftPatch,
   initialSplitMs,
-  loopPlanOf,
   neighborRows,
   parseTimeInput,
   splitPreviewOf,
@@ -91,7 +88,7 @@ describe('边界步进只改草稿（IMP-009）', () => {
 })
 
 describe('核对进度与顺序核对（IMP-007）', () => {
-  it('「已核 n/N」由当前句序号推导，不新增持久化字段', () => {
+  it('「第 n / N 句」由当前句序号推导，不新增持久化字段', () => {
     const rows = [seg({ index: 0 }), seg({ id: 'set-1:1', index: 1 }), seg({ id: 'set-1:2', index: 2 })]
     expect(checkedProgressOf(rows, null)).toEqual({ checked: 0, total: 3, percent: 0 })
     expect(checkedProgressOf(rows, 'set-1:0')).toEqual({ checked: 1, total: 3, percent: 33 })
@@ -111,11 +108,6 @@ describe('核对进度与顺序核对（IMP-007）', () => {
 })
 
 describe('试听草稿同源', () => {
-  it('loopPlanOf：关为 null；开为无限循环加 600ms 气口', () => {
-    expect(loopPlanOf(false)).toBeNull()
-    expect(loopPlanOf(true)).toEqual({ times: Number.POSITIVE_INFINITY, gapMs: AUDITION_LOOP_GAP_MS })
-  })
-
   it('auditionRangeOf：选中行有草稿用草稿；其他行用落库边界，草稿不外泄', () => {
     const draft: TimeDraft = { startMs: 900, endMs: 4200 }
     expect(auditionRangeOf(seg({ id: 'set-1:0' }), draft, 'set-1:0')).toEqual(draft)
@@ -127,14 +119,6 @@ describe('试听草稿同源', () => {
     expect(auditionRangeOf(seg({ id: 'set-1:0' }), null, 'set-1:0')).toEqual(origin)
   })
 
-  it('contextRangeOf：前后各展 1s 并钳 0 / 媒体总长；关原样返回', () => {
-    expect(contextRangeOf({ startMs: 1200, endMs: 4000 }, 30_000, true)).toEqual({ startMs: 200, endMs: 5000 })
-    expect(contextRangeOf({ startMs: 28_000, endMs: 29_500 }, 30_000, true)).toEqual({ startMs: 27_000, endMs: 30_000 })
-    expect(contextRangeOf({ startMs: 1000, endMs: 4000 }, 0, true)).toEqual({ startMs: 0, endMs: 5000 })
-    const range: TimeDraft = { startMs: 500, endMs: 29_800 }
-    expect(contextRangeOf(range, 30_000, false)).toEqual(range)
-    expect(contextRangeOf(range, 30_000, false)).not.toBe(range)
-  })
 })
 
 describe('拆分面板预览', () => {

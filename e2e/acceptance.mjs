@@ -418,6 +418,30 @@ const setBrowserFile = async (selector, fileName, kind = 'media', variant = '') 
       const freq = 420 + (seed % 180);
       for (let i = 0; i < count; i++) view.setInt16(44 + i * 2, Math.round(Math.sin(i / 12 + freq / 1000) * 8000), true);
       file = new File([buffer], ${JSON.stringify(fileName)}, { type: 'audio/wav' });
+    } else if (${JSON.stringify(kind)} === 'bigwav' || ${JSON.stringify(kind)} === 'bigwav-alt') {
+      // 可重放的大 WAV：5,242,924 字节跨过 4 MiB 整文件摘要阈值，用于抽样指纹契约。
+      const rate = 48000;
+      const channels = 2;
+      const frames = 1310720;
+      const dataBytes = frames * channels * 2;
+      const buffer = new ArrayBuffer(44 + dataBytes);
+      const view = new DataView(buffer);
+      const ascii = (offset, value) => {
+        for (let i = 0; i < value.length; i++) view.setUint8(offset + i, value.charCodeAt(i));
+      };
+      ascii(0, 'RIFF'); view.setUint32(4, 36 + dataBytes, true); ascii(8, 'WAVE');
+      ascii(12, 'fmt '); view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, channels, true);
+      view.setUint32(24, rate, true); view.setUint32(28, rate * channels * 2, true); view.setUint32(32, channels * 2, true); view.setUint16(34, 16, true);
+      ascii(36, 'data'); view.setUint32(40, dataBytes, true);
+      for (let frame = 0; frame < frames; frame++) {
+        for (let channel = 0; channel < channels; channel++) {
+          const sample = (frame % 96 < 48 ? 4000 : -4000)
+            + ((frame >> 16) & 255) * 10 - 1280 + channel * 1000;
+          view.setInt16(44 + (frame * channels + channel) * 2, sample, true);
+        }
+      }
+      if (${JSON.stringify(kind)} === 'bigwav-alt') view.setUint8(100, view.getUint8(100) ^ 0xff);
+      file = new File([buffer], ${JSON.stringify(fileName)}, { type: 'audio/wav' });
     } else {
       const canvas = document.createElement('canvas');
       canvas.width = 96; canvas.height = 64;
@@ -737,6 +761,11 @@ const e2eJson = {
     { index: 2, startMs: 5200, endMs: 7100, text: 'Then start dictation.', confidence: 0.95, source: 'asr' },
   ],
 };
+// 与 cli/tests/fingerprint_vectors.py、web/src/storage/fingerprint.test.ts 为同一组向量的三处镜像。
+const K6_FP = 'sha256:d488f80b2cc3cb0300638d6213393f3104444301ae5f55ab875736fc3dbf0ffd';
+const K6_WHOLE = 'sha256:bc4583b0cb75467fc784df7916ba7048af81e7114af7ba5ea8359eae4738cb5b';
+const K6_SIZE = 5242924;
+const K6_MS = 27307;
 
 // ---------- boot and seed ----------
 const startedAtMs = Date.now();
@@ -766,7 +795,7 @@ try {
   T('A4 未知路由回 #/home', await evl('location.hash') === '#/home', await evl('location.hash'));
   await nav('#/verdict/e2e-media-active/e2e-media-active:0', 700);
   T('A5 旧深链 #/verdict/:x/:y 回 #/home', await evl('location.hash') === '#/home', await evl('location.hash'));
-  // A6 顶栏进度（听写页「已听 N / M」、句单核对页「已核 N / M」同一组件）：MVP 残留规则
+  // A6 顶栏进度（听写页「已听 N / M」、句单核对页「第 n / N 句」同一组件）：MVP 残留规则
   // .bar-progress[role="progressbar"]{height:6px;overflow:hidden;…} 曾把 19–24px 的文字在 6px 盒子里水平切片。
   // 这里断：容器不裁切（overflow visible）、容器高度容得下文字、每个文字节点四边落在容器内（±1）、细规尺 2px 且填充 > 0。
   const barProgressProbe = () => query(`
@@ -821,7 +850,7 @@ try {
   const barSentences = await waitBarProgress();
   await shot('A-bar-progress-sentences');
   T('A6 顶栏进度文字完整落在容器内（听写页 + 句单核对页）',
-    barProgressOk(barDictation, /^已听\s*\d+\s*\/\s*\d+$/) && barProgressOk(barSentences, /^已核\s*\d+\s*\/\s*\d+$/),
+    barProgressOk(barDictation, /^已听\s*\d+\s*\/\s*\d+$/) && barProgressOk(barSentences, /^第\s*\d+\s*\/\s*\d+\s*句$/),
     JSON.stringify({ dictation: barDictation, sentences: barSentences }));
   await nav('#/home', 800);
 
@@ -2110,33 +2139,14 @@ try {
     }));
   `);
   const fPill = await query(`return document.querySelector('.check-pill')?.textContent?.replace(/\s+/g, ' ').trim()`);
-  T('F1 行数/seg-id/默认当前行/已核 1 / N',
-    fRows?.length === 3 && fRows.every(r => r.id) && fRows[0]?.current === true && fPill === '已核 1 / 3',
+  T('F1 行数/seg-id/默认当前行/第 1 / N 句',
+    fRows?.length === 3 && fRows.every(r => r.id) && fRows[0]?.current === true && fPill === '第 1 / 3 句',
     JSON.stringify({ rows: fRows, pill: fPill }));
   T('F2 行工具 play/edit/split/merge（首行并句禁用）',
     fRows?.length === 3 && fRows.every(r => r.play && r.edit && r.split)
       && fRows[0]?.merge === false && fRows[0]?.mergeDisabled === true
       && fRows.slice(1).every(r => r.merge === true),
     JSON.stringify(fRows));
-  const fToggles0 = await query(`
-    const loop = document.querySelector('input[data-ref="loop-toggle"]');
-    const ctx = document.querySelector('input[data-ref="ctx-toggle"]');
-    return { loop: !!loop, ctx: !!ctx, loopOn: loop?.checked, ctxOn: ctx?.checked };
-  `);
-  await query(`document.querySelector('input[data-ref="loop-toggle"]')?.click()`);
-  await sleep(180);
-  await query(`document.querySelector('input[data-ref="ctx-toggle"]')?.click()`);
-  await sleep(180);
-  const fToggles1 = await query(`
-    return {
-      loopOn: document.querySelector('input[data-ref="loop-toggle"]')?.checked,
-      ctxOn: document.querySelector('input[data-ref="ctx-toggle"]')?.checked,
-    };
-  `);
-  T('F3 循环/上下文开关常驻且可切换',
-    fToggles0?.loop === true && fToggles0?.ctx === true
-      && fToggles1?.loopOn === true && fToggles1?.ctxOn === true,
-    JSON.stringify({ before: fToggles0, after: fToggles1 }));
   const fDock = await query(`
     return {
       dock: !!document.querySelector('[data-ref="video-dock"]'),
@@ -2198,7 +2208,7 @@ try {
   `);
   const fNextIdb = (await readRows('segments')).find(r => r.id === 'e2e-media-pending:0')?.text;
   T('F6 Enter = 保存并下一句',
-    fNext?.current === 'e2e-media-pending:1' && fNext?.pill === '已核 2 / 3'
+    fNext?.current === 'e2e-media-pending:1' && fNext?.pill === '第 2 / 3 句'
       && fNext.toast === false && fNextIdb === 'Enter saved this text.',
     JSON.stringify({ dom: fNext, idb: fNextIdb }));
   await query(`document.querySelector('.edit-panel [data-act="nav-prev"]')?.click()`);
@@ -2210,7 +2220,7 @@ try {
     };
   `);
   T('F7 nav-prev 回上一句',
-    fPrev?.current === 'e2e-media-pending:0' && fPrev?.pill === '已核 1 / 3', JSON.stringify(fPrev));
+    fPrev?.current === 'e2e-media-pending:0' && fPrev?.pill === '第 1 / 3 句', JSON.stringify(fPrev));
 
   const beforeSplitRows = await query(`return document.querySelectorAll('.paper-row').length`);
   await query(`document.querySelector('.paper-row[data-seg-id="e2e-media-pending:0"] [data-act="split"]')?.click()`);
@@ -3436,6 +3446,64 @@ try {
       && k5SameSetsBefore === k5SameSetsAfter
       && !k5SameSummary.warning.includes('同名文件内容不同：已新建课程，原课程保留'),
     JSON.stringify({ media: k5SameMedia.map(r => ({ id: r.id, hash: r.fileHash })), dom: k5SameSummary, sets: { before: k5SameSetsBefore, after: k5SameSetsAfter } }));
+  await send('Fetch.disable');
+  cliStub = null;
+
+  // M2.6：> 4 MiB 文件用 sizeLe64 || 头/中/尾各 1MiB 的内容指纹做同名校验。
+  section('K6 · M2.6 指纹配对口径（> 4 MiB）');
+  await send('Fetch.enable', { patterns: [{ urlPattern: 'http://127.0.0.1:8765/*', requestStage: 'Request' }] });
+  cliStub = { jobId: 'j-e2e', pingMode: 'ok', parseResponses: [], jobResponses: [], jobResponse: { phase: 'done', pct: 100 }, resultStatus: 200, resultBody: null };
+  cliStub.jobResponses = [{ phase: 'queued', pct: 0 }, { phase: 'transcribe', pct: 40 }, { phase: 'build', pct: 70 }, { phase: 'done', pct: 100 }];
+  await reloadNav('#/import', 1200);
+  const k6ImportCardState = () => query(`
+    return document.querySelector('[data-ref="card"]')?.dataset.state
+      ?? document.querySelector('main.import-page')?.dataset.state;
+  `);
+  const k6PositiveJson = {
+    ...e2eJson, media: { fileName: 'k6-big.wav', durationMs: K6_MS, sizeBytes: K6_SIZE, fileHash: K6_FP },
+    sentences: e2eJson.sentences,
+  };
+  const k6SetsBefore = (await readRows('sets')).length;
+  cliStub.resultBody = k6PositiveJson;
+  await setBrowserFile('[data-ref="file-in"]', 'k6-big.wav', 'bigwav');
+  await waitFor(() => k6ImportCardState(), value => value === 'done', 8000);
+  const k6PositiveDom = await query(`
+    return {
+      head: document.querySelector('.work-head h2')?.textContent?.trim() ?? '',
+      warning: document.querySelector('.guide-warn')?.textContent?.trim() ?? null,
+    };
+  `);
+  const k6PositiveMedia = (await readRows('media')).filter(r => r.fileName === 'k6-big.wav');
+  T('K6-IMP-020a 大文件抽样指纹一致导入无警告',
+    (await k6ImportCardState()) === 'done'
+      && k6PositiveDom?.head === '解析完成'
+      && k6PositiveDom?.warning === null
+      && k6PositiveMedia.length === 1
+      && k6PositiveMedia[0]?.fileHash === K6_FP && k6PositiveMedia[0]?.sizeBytes === K6_SIZE
+      && (await readRows('sets')).length === k6SetsBefore + 1,
+    JSON.stringify({ media: { hash: k6PositiveMedia[0]?.fileHash, size: k6PositiveMedia[0]?.sizeBytes }, dom: k6PositiveDom }));
+
+  const k6NegativeJson = {
+    // 旧句单来自 W，媒体换成同大小不同内容的 W-alt → 必须警告；
+    // 若把 W-alt 自己的整文件哈希当旧句单则属合法配对、不应警告（单测 ② 覆盖）。
+    ...e2eJson, media: { fileName: 'k6-big-alt.wav', durationMs: K6_MS, sizeBytes: K6_SIZE, fileHash: K6_WHOLE },
+    sentences: e2eJson.sentences,
+  };
+  cliStub.resultBody = k6NegativeJson;
+  cliStub.jobResponses = [{ phase: 'queued', pct: 0 }, { phase: 'transcribe', pct: 40 }, { phase: 'build', pct: 70 }, { phase: 'done', pct: 100 }];
+  await setBrowserFile('[data-ref="file-in"]', 'k6-big-alt.wav', 'bigwav-alt');
+  await waitFor(() => k6ImportCardState(), value => value === 'done', 8000);
+  const k6NegativeDom = await query(`
+    return {
+      warning: document.querySelector('.guide-warn p')?.textContent?.trim() ?? '',
+    };
+  `);
+  const k6NegativeMedia = (await readRows('media')).filter(r => r.fileName === 'k6-big-alt.wav');
+  T('K6-IMP-020b 大文件同大小同时长不同内容提示指纹不一致',
+    (await k6ImportCardState()) === 'done'
+      && k6NegativeDom?.warning?.includes('句单指纹与当前视频不一致') === true
+      && k6NegativeMedia[0]?.fileHash !== K6_FP,
+    JSON.stringify({ media: { hash: k6NegativeMedia[0]?.fileHash }, dom: k6NegativeDom }));
   await send('Fetch.disable');
   cliStub = null;
 

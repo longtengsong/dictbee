@@ -26,7 +26,6 @@ import {
   auditionRangeOf,
   clampSplitMs,
   clampBoundaryStep,
-  contextRangeOf,
   draftPatch,
   initialSplitMs,
   neighborRows,
@@ -39,9 +38,6 @@ import { barHtml, fmtPrecise, screenHtml } from './sentences-edit.view'
 import type { EditState, SegmentRow, TimeDraft } from './sentences-edit.view'
 
 const STEP_MS = 100
-
-/** 「带前后衔接试听」的会话内记忆：路由重入 freshState 后恢复 */
-let sessionCtxOn = false
 
 let state: EditState = freshState()
 let host: HTMLElement | null = null
@@ -67,8 +63,6 @@ function freshState(): EditState {
     splitMs: null,
     splitRaw: undefined,
     playingId: null,
-    loopOn: false,
-    ctxOn: sessionCtxOn,
     error: null,
     notice: null,
   }
@@ -258,9 +252,7 @@ function playRange(startMs: number, endMs: number, id: string): void {
 }
 
 function auditionTarget(seg: SegmentRow): TimeDraft {
-  const range = auditionRangeOf(seg, state.timeDraft, state.selectedId)
-  const durationMs = state.course?.media.durationMs ?? 0
-  return contextRangeOf(range, durationMs, state.ctxOn)
+  return auditionRangeOf(seg, state.timeDraft, state.selectedId)
 }
 
 const playSegment = (id: string): void => {
@@ -855,19 +847,6 @@ function byIndexId(index: number): string | null {
   return state.course?.segments.find((seg) => seg.index === index)?.id ?? null
 }
 
-function onChange(ev: Event): void {
-  const target = ev.target as HTMLElement
-  if (target.matches('input[data-ref="loop-toggle"]')) {
-    state.loopOn = (target as HTMLInputElement).checked
-    audition.setLoopOn(state.loopOn)
-    return
-  }
-  if (target.matches('input[data-ref="ctx-toggle"]')) {
-    state.ctxOn = (target as HTMLInputElement).checked
-    sessionCtxOn = state.ctxOn
-  }
-}
-
 function onInput(ev: Event): void {
   const target = ev.target as HTMLElement
   if (target instanceof HTMLTextAreaElement && target.dataset.ref === 'text-in') {
@@ -1015,7 +994,6 @@ export const sentencesEditScreen: View = (root: HTMLElement, params: { setId?: s
   teardownScreen()
   host = root
   state = freshState()
-  state.ctxOn = sessionCtxOn
   appSettings = null
   const mediaId = params.setId ?? ''
   screenEvents = new AbortController()
@@ -1043,7 +1021,6 @@ export const sentencesEditScreen: View = (root: HTMLElement, params: { setId?: s
       <div class="edit" data-ref="edit"></div>
     </main>`
   root.onclick = onClick
-  root.onchange = onChange
   root.oninput = onInput
   root.onkeydown = onKeyDown
 

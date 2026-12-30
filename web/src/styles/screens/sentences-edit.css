@@ -143,13 +143,6 @@
   color: var(--ink);
   white-space: nowrap;
 }
-.audition-switches {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  min-width: 0;
-  flex-wrap: wrap;
-}
 .check-pill {
   margin-left: auto;
   display: inline-flex;
@@ -239,52 +232,6 @@
 .fixed-mark.boundary { color: var(--ink-2); }
 .fixed-mark.part { color: var(--muted); background: var(--sheet-2); }
 .fixed-mark.no-text { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 40%, transparent); background: color-mix(in srgb, var(--bad) 8%, transparent); }
-
-/* 常驻开关：纸面小型开关 */
-.mini-switch {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 32px;
-  padding: 0 7px;
-  border-radius: var(--r-1);
-  color: var(--muted);
-  font-size: var(--fs-11);
-  font-weight: 600;
-  white-space: nowrap;
-  cursor: pointer;
-}
-.mini-switch:hover { background: var(--sheet-2); color: var(--ink); }
-.mini-switch i {
-  position: relative;
-  width: 30px;
-  height: 18px;
-  border: 1px solid var(--hairline-2);
-  border-radius: var(--r-full);
-  background: var(--sheet-3);
-  transition: background .16s ease, border-color .16s ease;
-}
-.mini-switch i::after {
-  content: "";
-  position: absolute;
-  left: 2px;
-  top: 2px;
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  background: var(--sheet);
-  border: 1px solid var(--hairline-2);
-  transition: transform .16s ease;
-}
-.mini-switch input {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  opacity: 0;
-}
-.mini-switch input:checked + i { background: var(--ink); border-color: var(--ink); }
-.mini-switch input:checked + i::after { transform: translateX(12px); background: var(--paper); border-color: transparent; }
-.mini-switch input:focus-visible + i { outline: 2px solid var(--honey-2); outline-offset: 2px; }
 
 /* 编辑面板：目录行下方的展开区 */
 .edit-panel {

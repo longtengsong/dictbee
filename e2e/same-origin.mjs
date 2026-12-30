@@ -262,12 +262,14 @@ const runChecks = async () => {
   for (let waited = 0; waited <= 8000 && !connected; waited += 250) {
     const state = await evl(`(() => ({
       state: document.querySelector('[data-ref="card"]')?.dataset.state ?? null,
-      chip: document.querySelector('.chip-good')?.textContent ?? '',
+      chip: document.querySelector('[data-ref="card"] .chip, [data-ref="drop-foot"] .drop-foot-status')?.textContent ?? '',
       hostname: location.hostname,
+      ok: document.querySelector('[data-ref="card"] .chip-good, [data-ref="drop-foot"] .drop-foot-status[data-service="on"]') !== null,
     }))()`);
     lastState = state;
-    connected = state?.state !== null && state.state !== 'cli-off'
-      && state.chip.includes('CLI 已连接') && state.hostname === '127.0.0.1';
+    connected = state != null && state.state !== null && state.state !== 'cli-off'
+      && state.ok === true
+      && state.hostname === '127.0.0.1';
     if (!connected) await sleep(250);
   }
   const screenshot = await send('Page.captureScreenshot', { format: 'png' });

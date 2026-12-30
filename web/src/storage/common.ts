@@ -6,6 +6,7 @@ import { validateSentenceJson } from '../core/sentences'
 import type { Sentence, SentenceJson } from '../core/sentences'
 import { STORE, allByIndex, delRow, getRow, putRow, withTransaction } from './db'
 import type { AttemptRow, MediaRow, SegmentRow, SetRow } from './db'
+import { HASH_PREFIX, HASH_WHOLE_FILE_BYTES, LEGACY_WHOLE_HASH_MAX_BYTES, wholeFileHash } from './fingerprint'
 
 /** 仓储层业务错误：errors 为人话明细（NFR-3），message 为拼接串 */
 export class RepoError extends Error {
@@ -29,20 +30,52 @@ export const SET_TOLERANCE_MS = 2000
 export const REIMPORT_WARN_RATIO = 0.3
 
 /** §3.1 配对校验：超差给警告但允许继续（硬拒绝只在 validateSentenceJson） */
-export function pairingWarnings(
-  media: Pick<MediaRow, 'durationMs' | 'fileHash'>,
+export async function pairingWarnings(
+  media: Pick<MediaRow, 'durationMs' | 'fileHash' | 'sizeBytes' | 'blob'>,
   json: SentenceJson,
-): string[] {
+): Promise<string[]> {
   const warnings: string[] = []
   if (media.durationMs > 0 && Math.abs(json.media.durationMs - media.durationMs) > SET_TOLERANCE_MS) {
     warnings.push(
       `句单时长 ${json.media.durationMs}ms 与视频时长 ${media.durationMs}ms 相差超过 ${SET_TOLERANCE_MS}ms，请确认配对`,
     )
   }
-  if (media.fileHash && json.media.fileHash && media.fileHash !== json.media.fileHash) {
-    warnings.push(`fileHash 不匹配（${json.media.fileHash} ≠ ${media.fileHash}），句单可能来自其他视频`)
-  }
+  const hashWarning = await hashMismatchWarning(media, json.media)
+  if (hashWarning) warnings.push(hashWarning)
   return warnings
+}
+
+const HASH_DISPLAY_HEX = 12
+
+const shortHash = (h: string) =>
+  h.length > HASH_PREFIX.length + HASH_DISPLAY_HEX
+    ? `${h.slice(0, HASH_PREFIX.length + HASH_DISPLAY_HEX)}…`
+    : h
+
+async function hashMismatchWarning(
+  media: Pick<MediaRow, 'fileHash' | 'sizeBytes' | 'blob'>,
+  jsonMedia: SentenceJson['media'],
+): Promise<string | null> {
+  const jsonHash = jsonMedia.fileHash
+  if (!media.fileHash || !jsonHash || media.fileHash === jsonHash) return null
+  const mismatch = () => {
+    console.warn('[dictbee] 句单 fileHash 与媒体指纹不一致', {
+      json: jsonHash,
+      media: media.fileHash,
+      sizeBytes: media.sizeBytes,
+    })
+    return `句单指纹与当前视频不一致（句单 ${shortHash(jsonHash)} ≠ 视频 ${shortHash(media.fileHash!)}），句单可能来自其他视频`
+  }
+  if (jsonMedia.sizeBytes !== media.sizeBytes || media.sizeBytes <= HASH_WHOLE_FILE_BYTES) return mismatch()
+  if (media.sizeBytes > LEGACY_WHOLE_HASH_MAX_BYTES) {
+    console.warn('[dictbee] 媒体超过 256 MiB，跳过旧句单整文件核对，保留指纹警告', { sizeBytes: media.sizeBytes })
+    return mismatch()
+  }
+  const whole = await wholeFileHash(media.blob).catch((e) => {
+    console.warn('[dictbee] 整文件指纹核对失败，保留指纹警告', e)
+    return undefined
+  })
+  return whole === jsonHash ? null : mismatch()
 }
 
 export async function getMediaRow(mediaId: string): Promise<MediaRow | undefined> {

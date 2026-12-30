@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { dropZoneHtml, probeHintHtml, statusHtml, stepsHtml, toSummary, viewStep } from './import.view'
+import { dropZoneHtml, idleFootHtml, importShellHtml, probeHintHtml, statusHtml, stepsHtml, toSummary, viewStep } from './import.view'
 import type { State } from './import'
 import type { SentenceJson } from '../core/sentences'
 
@@ -101,8 +101,8 @@ describe('import view · 可播放拦截（IMP-016）', () => {
   })
 
   it('文案统一使用素材术语', () => {
-    const html = statusHtml(state())
-    expect(html).toContain('先选素材')
+    const html = importShellHtml(state())
+    expect(html).toContain('选择素材')
     expect(html).toContain('CLI 已连接')
     expect(statusHtml(state({ step: 'ready' }))).toContain('移除素材')
   })
@@ -152,5 +152,93 @@ describe('import view · 桌面态 CLI 文案', () => {
     expect(html).toContain('自动重连')
     expect(html).toContain('重新打开 DictBee')
     expect(html).not.toContain('serve.sh')
+  })
+
+  it('桌面 cli-off 进度标题也使用听写服务文案', () => {
+    vi.stubGlobal('location', { search: '?cliPort=8766&desktop=1' })
+    const html = statusHtml(state({ cliProbed: true, cli: null, step: 'ready' }))
+    expect(html).toContain('<span data-status>听写服务未就绪</span>')
+  })
+})
+
+describe('import view · 空态工作台瘦身（IMP-006）', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('idle 态 statusHtml 为空串', () => {
+    expect(statusHtml(state())).toBe('')
+  })
+
+  it('idle 态有反馈时显示反馈，卡片不再匹配 :empty', () => {
+    const noticeState = state({ notice: '先选择素材文件' })
+    expect(statusHtml(noticeState)).toContain('data-notice')
+    expect(statusHtml(noticeState)).toContain('先选择素材文件')
+    const errorState = state({ error: '这不是合法的 JSON 文件' })
+    expect(statusHtml(errorState)).toContain('data-error')
+    expect(importShellHtml(noticeState)).not.toMatch(/<section class="sheet import-sheet"[^>]*><\/section>/)
+  })
+
+  it('无文件的 cli-off 同时提供选择素材与重试连接', () => {
+    const html = statusHtml(state({ cliProbed: true, cli: null, step: 'idle' }))
+    expect([...html.matchAll(/data-act="pick"/g)]).toHaveLength(1)
+    expect([...html.matchAll(/data-act="reconnect"/g)]).toHaveLength(1)
+    expect(html).toContain('选择素材')
+    expect(html).toContain('重试连接')
+  })
+
+  it('空态卡片没有空白文本节点，便于 :empty 隐藏首屏卡片', () => {
+    const html = importShellHtml(state())
+    expect(html).toMatch(/<section class="sheet import-sheet"[^>]*><\/section>/)
+  })
+
+  it('空态保留投递区，并用页脚承载手动导入与隐私说明', () => {
+    const html = importShellHtml(state())
+    expect(html).toContain('data-ref="drop-foot"')
+    expect(html).toContain('data-act="json"')
+    expect(html).toContain('原始音频与生成文本不会上传。')
+    expect(html).not.toContain('新建课程 · 先选素材')
+    expect([...html.matchAll(/data-act="pick"/g)]).toHaveLength(1)
+  })
+
+  it('空态页脚为机器可读探针提供服务状态标记', () => {
+    expect(idleFootHtml(state({ cliProbed: false, cli: null }))).toContain('data-service="probing"')
+    expect(idleFootHtml(state())).toContain('data-service="on"')
+    // cli-off 会用卡片承载 off/reconnect，空态页脚按既有口径移除。
+    expect(idleFootHtml(state({ cliProbed: true, cli: null }))).toBe('')
+  })
+
+  it('桌面空态页脚与 chip 不含 CLI，并说明听写服务已就绪', () => {
+    vi.stubGlobal('location', { search: '?cliPort=8766&desktop=1' })
+    const html = importShellHtml(state())
+    expect(html).toContain('听写服务已就绪 · small')
+    expect(statusHtml(state({ step: 'ready' }))).toContain('chip chip-good')
+    expect(html).not.toContain('CLI')
+    expect(idleFootHtml(state())).toContain('听写服务已就绪 · small')
+  })
+
+  it('网页空态页脚说明 CLI 已连接', () => {
+    const html = importShellHtml(state())
+    expect(html).toContain('CLI 已连接 · small')
+    expect(idleFootHtml(state())).toContain('CLI 已连接 · small')
+  })
+
+  it('cli-off 态保留工作台与两条可见路径', () => {
+    const html = statusHtml(state({
+      cliProbed: true,
+      cli: null,
+      step: 'ready',
+      file: new File([new Blob([new Uint8Array([1])])], 'lesson.mp4'),
+    }))
+    expect(html).toContain('class="work"')
+    expect(html).toContain('data-act="json"')
+    expect(html).toContain('data-act="reconnect"')
+    expect(html).toContain('手动导入句单 JSON')
+  })
+
+  it('已选文件时不渲染空态页脚', () => {
+    const file = new File([new Blob([new Uint8Array([1])])], 'lesson.mp4')
+    expect(importShellHtml(state({ file }))).not.toContain('data-ref="drop-foot"')
+    expect(idleFootHtml(state({ file }))).toBe('')
   })
 })

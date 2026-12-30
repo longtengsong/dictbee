@@ -5,7 +5,7 @@ const { auditionInstances, repoMocks, ioMocks, routerMocks, zoneMocks, barMocks,
   const player = { __segmentPlayer: true }
   return {
     playerMock: player,
-    auditionInstances: [] as Array<{ play: Mock; stop: Mock; setLoopOn: Mock; refreshSurface: Mock }>,
+    auditionInstances: [] as Array<{ play: Mock; stop: Mock; refreshSurface: Mock }>,
     repoMocks: {
       RepoError: class extends Error {
         constructor(public errors: string[]) {
@@ -43,7 +43,6 @@ vi.mock('./sentences-edit.audition', () => ({
     refreshSurface = vi.fn()
     play = vi.fn()
     stop = vi.fn()
-    setLoopOn = vi.fn()
     get player() {
       return playerMock
     }
@@ -289,7 +288,7 @@ describe('句单核对 controller · 显式保存（IMP-008）', () => {
   it('进入页默认选中第一句，pill 按 1 / N 起步，不自动打开面板', async () => {
     const { root } = await mount(stubRoot(), false)
     expect(htmlOf(root)).toContain('data-seg-id="set-1:0" data-current="true"')
-    expect(htmlOf(root)).toContain('已核 1 / 3')
+    expect(htmlOf(root)).toContain('第 1 / 3 句')
     expect(htmlOf(root)).not.toContain('data-ref="text-in"')
   })
 
@@ -416,7 +415,7 @@ describe('句单核对 controller · 显式保存（IMP-008）', () => {
     await vi.advanceTimersByTimeAsync(10)
     expect(repoMocks.updateSegment).toHaveBeenCalledWith('set-1:0', { text: 'She has a cat.' })
     expect(htmlOf(root)).toContain('data-seg-id="set-1:1" data-current="true"')
-    expect(htmlOf(root)).toContain('已核 2 / 3')
+    expect(htmlOf(root)).toContain('第 2 / 3 句')
 
     root.onkeydown?.({ target: textTarget('Next sentence.'), key: 'Enter', shiftKey: false, preventDefault: vi.fn() })
     await vi.advanceTimersByTimeAsync(10)

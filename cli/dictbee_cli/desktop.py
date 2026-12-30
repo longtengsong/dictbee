@@ -43,14 +43,20 @@ APP_NAME = "DictBee"
 DESKTOP_DEFAULT_PORT = 8766
 SELFTEST_PROBE_JS = """(() => {
   const card = document.querySelector('[data-ref="card"]');
+  const foot = document.querySelector('[data-ref="drop-foot"] .drop-foot-status');
+  // 空态卡片时读取页脚 data-service="on"。
   const chips = card ? Array.from(card.querySelectorAll('.chip')) : [];
+  const chipText = chips.length
+    ? chips[0].textContent.trim()
+    : (foot ? foot.textContent.trim() : null);
+  const connected = chips.some((c) => c.classList.contains('chip-good') &&
+      (/^(CLI 已连接|听写服务已就绪)/.test(c.textContent.trim()))) ||
+    (foot !== null && foot.dataset.service === 'on');
   return {
     title: document.title,
     state: card ? card.dataset.state : null,
-    chip: chips.length ? chips[0].textContent.trim() : null,
-    connected: chips.some(
-      (c) => c.classList.contains('chip-good') &&
-        c.textContent.trim().startsWith('CLI 已连接')),
+    chip: chipText,
+    connected,
   };
 })()"""
 

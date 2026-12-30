@@ -12,7 +12,6 @@ word_timestamps=True、beam_size=5、temperature=0；initial_prompt/hotwords 可
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import statistics
 import sys
@@ -23,7 +22,7 @@ from typing import Callable, Optional
 
 import numpy as np
 
-from .contract import COMPUTE_TYPE, build_payload, validate_payload
+from .contract import COMPUTE_TYPE, build_payload, file_fingerprint, validate_payload
 from .split import Word
 
 EXIT_OK, EXIT_FILE, EXIT_DECODE, EXIT_MODEL = 0, 2, 3, 4
@@ -144,14 +143,6 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
 
 def default_out(media: Path) -> Path:
     return media.with_name(media.stem + ".sentences.json")
-
-
-def sha256_of(path: Path, chunk: int = 8 * 1024 * 1024) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        for block in iter(lambda: f.read(chunk), b""):
-            h.update(block)
-    return h.hexdigest()
 
 
 def resolve_device(arg: str) -> str:
@@ -394,6 +385,7 @@ def build_payload_with_pause(args: argparse.Namespace, media_file: str, size: in
                              words: list[Word], duration_ms: int, device: str) -> dict:
     """v2 契约载荷构建入口（one-shot 与 serve 共用）。
 
+    digest = file_fingerprint(media) 的 hex（≤ 4 MiB 整文件 SHA-256，否则抽样指纹）。
     v2 options 六字段由 contract.build_payload 原生生成，不再后置注入。
     两段式组标记仍由 build_sentences 产出：同一语法句被句内长停顿拆成 ≥2 段时，
     各段带 groupId/partIndex/partCount（可选字段）。
@@ -413,7 +405,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         return EXIT_FILE
     try:
         size = media.stat().st_size
-        digest = sha256_of(media)
+        digest = file_fingerprint(media)
     except OSError as e:
         eprint(f"错误：读取文件失败：{e}")
         return EXIT_FILE

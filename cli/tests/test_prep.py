@@ -6,7 +6,9 @@
 
 import contextlib
 import io
+import json
 import sys
+import tempfile
 import unittest.mock as mock
 import unittest
 import numpy as np
@@ -23,11 +25,13 @@ from dictbee_cli.dictbee_prep import (
     assess_vad,
     build_payload_with_pause,
     eprint,
+    main,
     parse_args,
     transcribe_words,
 )
 from dictbee_cli.server import joblog
 from dictbee_cli.split import Word
+from tests.fingerprint_vectors import V1_FINGERPRINT, WAV_FINGERPRINT, v1, wav_bytes
 
 
 def run_fake_transcribe(fake, args, verdict=None, log=None):
@@ -348,6 +352,30 @@ class VadPathSelectionTest(unittest.TestCase):
         self.assertFalse(fake.kwargs["vad_filter"])
         self.assertIn("未检出任何语音块", logs.getvalue())
         self.assertIn("按全音频能量判定", logs.getvalue())
+
+
+class MediaFingerprintTest(unittest.TestCase):
+    def run_prep(self, media_bytes: bytes) -> dict:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            media = root / "media.wav"
+            out = root / "out.json"
+            media.write_bytes(media_bytes)
+            with mock.patch("dictbee_cli.dictbee_prep.load_model", return_value=object()), \
+                 mock.patch("dictbee_cli.dictbee_prep.transcribe_words",
+                            return_value=([Word(0, 100, "hi", .9)], 1000)):
+                exit_code = main([str(media), "--out", str(out), "--overwrite"])
+            self.assertEqual(exit_code, 0)
+            return json.loads(out.read_text(encoding="utf-8"))
+
+    def test_prep_wav_uses_sampled_fingerprint(self):
+        payload = self.run_prep(wav_bytes())
+        self.assertEqual(payload["media"]["fileHash"], f"sha256:{WAV_FINGERPRINT}")
+        self.assertEqual(payload["media"]["sizeBytes"], 5242924)
+
+    def test_prep_small_file_uses_whole_file_fingerprint(self):
+        payload = self.run_prep(v1())
+        self.assertEqual(payload["media"]["fileHash"], f"sha256:{V1_FINGERPRINT}")
 
 
 if __name__ == "__main__":

@@ -31,6 +31,7 @@ export interface MediaRow {
   durationMs: number
   sizeBytes: number
   blob: Blob
+  /** 内容指纹（storage/fingerprint.ts 规则，与 CLI 句单 media.fileHash 同口径）。 */
   fileHash?: string
   maskRect?: MaskRect
   createdAt: number

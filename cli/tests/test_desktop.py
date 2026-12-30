@@ -69,7 +69,7 @@ def stop_local_http(server: http.server.ThreadingHTTPServer,
 
 
 class DesktopPureLogicTest(unittest.TestCase):
-    """D01–D28、D40–D44、D46、D48–D52：不启动窗口，也不触碰真实服务。"""
+    """D01–D28、D40–D44、D46、D48–D52、D73：不启动窗口，也不触碰真实服务。"""
 
     def test_d01_window_url_always_has_cli_port(self):
         self.assertEqual(desktop.window_url(8766),
@@ -342,6 +342,10 @@ class DesktopPureLogicTest(unittest.TestCase):
              self.assertRaises(SystemExit) as cm:
             desktop.parse_args(["--selftest", "bogus"])
         self.assertEqual(cm.exception.code, 2)
+
+    def test_d73_selftest_probe_targets_empty_card_and_desktop_label(self):
+        for token in ("drop-foot-status", "data-service", "chip-good", "听写服务已就绪"):
+            self.assertIn(token, desktop.SELFTEST_PROBE_JS)
 
     def test_d40_run_selftest_reports_probe_timeout_without_hanging(self):
         window = mock.MagicMock()

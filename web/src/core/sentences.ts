@@ -18,7 +18,7 @@ export interface SentenceMedia {
   fileName: string
   durationMs: number
   sizeBytes: number
-  /** `sha256:...`；可选，给了则与本地媒体 hash 比对。 */
+  /** 内容指纹 `sha256:...`：sizeBytes ≤ 4 MiB 整文件，否则 sizeLe64‖头/中/尾 1 MiB（与 storage/fingerprint.ts 同规则）；可选，给了则与本地媒体指纹比对。 */
   fileHash?: string
 }
 

@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+from pathlib import Path
 from typing import Optional
 
 from . import __version__
@@ -17,11 +19,45 @@ CONTRACT_VERSION = 2
 ENGINE = "faster-whisper"
 COMPUTE_TYPE = "int8"
 END_TOLERANCE_MS = 2000  # endMs ≤ durationMs + 2000
+HASH_WHOLE_FILE_BYTES = 4 * 1024 * 1024   # size ≤ → 整文件；与 web/src/storage/fingerprint.ts 同值
+HASH_SAMPLE_BYTES = 1024 * 1024           # 否则 sizeLe64 ‖ 头 ‖ 中 ‖ 尾
+HASH_PREFIX = "sha256:"
+
+
+def file_fingerprint(path: Path) -> str:
+    """media.fileHash 的 hex（不带前缀），与 web 端 computeFileHash 同规则：
+
+    size ≤ 4 MiB → 整文件 SHA-256（8 MiB 分块流式）；否则
+    SHA-256(size.to_bytes(8, "little") ‖ 头 1 MiB ‖ 中 1 MiB ‖ 尾 1 MiB)，
+    中段起点 (size − 1 MiB) // 2。
+    """
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        f.seek(0, 2)
+        size = f.tell()
+        if size <= HASH_WHOLE_FILE_BYTES:
+            f.seek(0)
+            for block in iter(lambda: f.read(8 * HASH_SAMPLE_BYTES), b""):
+                h.update(block)
+            return h.hexdigest()
+
+        sample = HASH_SAMPLE_BYTES
+        h.update(size.to_bytes(8, "little"))
+        f.seek(0)
+        h.update(f.read(sample))
+        f.seek((size - sample) // 2)
+        h.update(f.read(sample))
+        f.seek(-sample, 2)
+        h.update(f.read(sample))
+    return h.hexdigest()
 
 
 def build_payload(args: argparse.Namespace, media_file: str, size: int, digest: str,
                   words: list[Word], duration_ms: int, device: str) -> dict:
-    """转写结果 + 参数快照 → v2 句单 JSON（dict，写出前过 validate_payload）。"""
+    """转写结果 + 参数快照 → v2 句单 JSON（dict，写出前过 validate_payload）。
+
+    digest = file_fingerprint(media) 的 hex（不带 sha256: 前缀）。
+    """
     generator = {
         "tool": "dictbee-cli",
         "toolVersion": __version__,
@@ -39,7 +75,7 @@ def build_payload(args: argparse.Namespace, media_file: str, size: int, digest: 
             "fileName": media_file,
             "durationMs": duration_ms,
             "sizeBytes": size,
-            "fileHash": f"sha256:{digest}",
+            "fileHash": f"{HASH_PREFIX}{digest}",
         },
         "options": {
             "pauseSplitMs": args.pause_split_ms,

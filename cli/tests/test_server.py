@@ -22,6 +22,8 @@ from pathlib import Path
 
 from dictbee_cli import server
 from dictbee_cli.server import JobManager, make_server, parse_multipart
+from dictbee_cli.split import Word
+from tests.fingerprint_vectors import WAV_FINGERPRINT, wav_bytes
 
 FAKE_PAYLOAD = {
     "format": "dictbee.sentences", "version": 2,
@@ -186,6 +188,21 @@ class JobArgsGuardTest(unittest.TestCase):
         """v2 不读 gapMs；旧客户端若仍发送该字段，忽略而非入兼容分支。"""
         job = self.mgr.create("gap.mp4", b"\x00data", {"gapMs": "600"})
         self.assertFalse(hasattr(job.args, "gap_ms"))
+
+
+class JobFingerprintTest(unittest.TestCase):
+    def test_run_job_hashes_wav_with_sampled_fingerprint(self):
+        mgr = JobManager(tmp_root=Path(self.enterContext(tempfile.TemporaryDirectory())))
+        job = mgr.create("k6-big.wav", wav_bytes(), {})
+        mgr.model = object()
+        with mock.patch("dictbee_cli.server.transcribe_words",
+                        return_value=([Word(0, 100, "hi", .9)], 1000)):
+            mgr.run_job(job)
+        status = mgr.status(job.id)
+        self.assertEqual(status["phase"], "done")
+        code, result = mgr.result(job.id)
+        self.assertEqual(code, 200)
+        self.assertEqual(result["media"]["fileHash"], f"sha256:{WAV_FINGERPRINT}")
 
 
 class ResolveWebDirTest(unittest.TestCase):

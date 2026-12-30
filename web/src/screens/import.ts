@@ -27,7 +27,7 @@ import { probeMedia } from '../media/probe'
 import { mountVideoZone, type VideoZoneHandle, type VideoZoneSettings } from '../components/video-zone'
 import { LOOP_GAP_MS, LOOP_TIMES, RATES } from '../core/settings'
 import { confirmSet, getCourse, importCourse, saveMediaDraft } from '../storage/repo'
-import { dropZoneHtml, importShellHtml, probeHintHtml, statusHtml, stepsHtml, toSummary, viewStep } from './import.view'
+import { dropZoneHtml, idleFootHtml, importShellHtml, probeHintHtml, statusHtml, stepsHtml, toSummary, viewStep } from './import.view'
 
 export type Step = 'idle' | 'ready' | 'unplayable' | 'parsing' | 'done' | 'error'
 /** DOM 呈现态：cli-off 是 idle/ready 上的叠加态，底层 step 保留，重连成功后能回原状态。 */
@@ -194,6 +194,15 @@ export function importScreen(root: HTMLElement): void {
     }
     if (page) page.dataset.state = next
     if (steps) steps.innerHTML = stepsHtml(next, state.summary?.source)
+    renderDropFoot()
+  }
+
+  const renderDropFoot = (): void => {
+    el<HTMLElement>('drop-foot')?.remove()
+    const player = el<HTMLElement>('player')
+    const foot = idleFootHtml(state)
+    if (!player || !foot) return
+    player.insertAdjacentHTML('afterend', foot)
   }
 
   const renderAll = (): void => {
@@ -301,7 +310,10 @@ export function importScreen(root: HTMLElement): void {
           void beginParse()
           return
         }
-        if (changed) renderCard()
+        if (changed) {
+          if (cli && viewStep(state) !== 'cli-off') state.notice = null
+          renderCard()
+        }
         if (cli) return
         await sleepUntil(PROBE_INTERVAL_MS, events.signal)
       }
@@ -609,7 +621,8 @@ export function importScreen(root: HTMLElement): void {
       }
     } catch (err) {
       if (stale() || isAbort(err, events.signal)) return
-      failError(humanizeCliError(err))
+      state.notice = humanizeCliError(err)
+      renderCard()
     }
   }
 

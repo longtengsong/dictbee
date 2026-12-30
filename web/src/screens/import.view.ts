@@ -46,9 +46,16 @@ function chip(value: string, modifier = ''): string {
 }
 
 function cliChip(state: State): string {
-  if (!state.cliProbed) return chip('正在连接本机 CLI')
-  if (!state.cli) return chip('CLI 未连接', 'chip-bad')
-  return chip(`CLI 已连接 · ${state.cli.model}`, 'chip-good')
+  if (!state.cliProbed) return chip(serviceStatusText(state))
+  if (!state.cli) return chip(serviceStatusText(state), 'chip-bad')
+  return chip(serviceStatusText(state), 'chip-good')
+}
+
+export function serviceStatusText(state: State): string {
+  const model = state.cli?.model ?? ''
+  if (!state.cliProbed) return isDesktop() ? '正在启动听写服务' : '正在连接本机 CLI'
+  if (!state.cli) return isDesktop() ? '听写服务未就绪' : 'CLI 未连接'
+  return isDesktop() ? `听写服务已就绪 · ${model}` : `CLI 已连接 · ${model}`
 }
 
 export function stepsHtml(step: ViewStep, source: Summary['source'] = 'auto'): string {
@@ -108,6 +115,7 @@ function phaseListHtml(state: State): string {
 
 function progressHtml(state: State): string {
   const step = viewStep(state)
+  const cliOffTitle = isDesktop() ? '听写服务未就绪' : 'CLI 未就绪'
   const titles: Record<ViewStep, string> = {
     idle: '等待选择',
     ready: '未开始解析',
@@ -115,7 +123,7 @@ function progressHtml(state: State): string {
     unplayable: '素材不可播放',
     done: state.summary?.source === 'json' ? '句单已导入' : '解析完成',
     error: '解析失败',
-    'cli-off': 'CLI 未就绪',
+    'cli-off': cliOffTitle,
   }
   const eta = state.etaSec && state.etaSec > 0 ? `约还需 ${Math.max(1, Math.round(state.etaSec))} 秒` : '本机转写，不上传素材'
   const value = Math.max(0, Math.min(100, Math.round(state.pct)))
@@ -137,10 +145,7 @@ function actionsHtml(state: State): string {
   const pick = `<button class="btn btn-ghost" type="button" data-act="pick"><svg aria-hidden="true"><use href="${iconHref('i-film')}" /></svg>重选素材</button>`
   switch (viewStep(state)) {
     case 'idle':
-      return `
-        <div class="action-row">
-          <button class="btn btn-primary" type="button" data-act="pick"><svg aria-hidden="true"><use href="${iconHref('i-film')}" /></svg>选择素材</button>
-        </div>`
+      return ''
     case 'ready':
       return `
         <div class="action-row">
@@ -181,7 +186,8 @@ function actionsHtml(state: State): string {
       return `
         <div class="action-row">
           ${state.step === 'idle'
-            ? `<button class="btn btn-primary" type="button" data-act="pick"><svg aria-hidden="true"><use href="${iconHref('i-film')}" /></svg>选择素材</button>`
+            ? `<button class="btn btn-primary" type="button" data-act="pick"><svg aria-hidden="true"><use href="${iconHref('i-film')}" /></svg>选择素材</button>
+          <button class="btn btn-ghost" type="button" data-act="reconnect"><svg aria-hidden="true"><use href="${iconHref('i-replay')}" /></svg>重试连接</button>`
             : `<button class="btn btn-primary" type="button" data-act="reconnect"><svg aria-hidden="true"><use href="${iconHref('i-replay')}" /></svg>重试连接</button>`}
         </div>`
   }
@@ -190,11 +196,7 @@ function actionsHtml(state: State): string {
 /** 桌面态读取 ?desktop=1（只读，无副作用）；浏览器直开 / 测试环境保持原文案。 */
 function statusBodyHtml(state: State): string {
   const step = viewStep(state)
-  if (step === 'idle') {
-    return `
-      <div class="work-head"><h2>新建课程 · 先选素材</h2><span class="grow"></span>${cliChip(state)}</div>
-      <p class="meter-note">选好文件会先检查能否播放，再存成本地草稿，交给本机 CLI 转写并自动断句。</p>`
-  }
+  if (step === 'idle') return ''
   if (step === 'ready') {
     return `
       <div class="work-head"><h2>已选素材 · 未开始解析</h2><span class="grow"></span>${cliChip(state)}</div>
@@ -255,6 +257,7 @@ function noticeHtml(state: State): string {
 }
 
 export function statusHtml(state: State): string {
+  if (viewStep(state) === 'idle') return state.error || state.notice ? `${errorHtml(state)}${noticeHtml(state)}` : ''
   return `
     <div class="work">
       ${statusBodyHtml(state)}
@@ -264,6 +267,19 @@ export function statusHtml(state: State): string {
       <div class="foot-link"><span>无 CLI 环境的兜底：</span><button type="button" data-act="json"><svg aria-hidden="true"><use href="${iconHref('i-list')}" /></svg>手动导入句单 JSON</button></div>
     </div>
     ${progressHtml(state)}`
+}
+
+export function idleFootHtml(state: State): string {
+  if (state.file || viewStep(state) !== 'idle') return ''
+  const service = !state.cliProbed ? 'probing' : state.cli ? 'on' : 'off'
+  return `
+    <div class="drop-foot" data-ref="drop-foot">
+      <span class="drop-foot-status" data-service="${service}">${esc(serviceStatusText(state))}</span>
+      <span class="drop-foot-actions">
+        <span class="drop-foot-privacy">原始音频与生成文本不会上传。</span>
+        <button type="button" class="link" data-act="json">手动导入句单 JSON</button>
+      </span>
+    </div>`
 }
 
 function errorHtml(state: State): string {
@@ -285,13 +301,13 @@ export function dropZoneHtml(): string {
 
 export function importShellHtml(state: State): string {
   const step = viewStep(state)
+  const idleFoot = idleFootHtml(state)
   return `
     <main class="import-page" data-state="${step}" data-ref="page">
       <nav class="steps" aria-label="导入流程" data-ref="steps">${stepsHtml(step, state.summary?.source)}</nav>
       <section class="media-zone" aria-label="素材预览" data-ref="player">${state.file ? '' : dropZoneHtml()}</section>
-      <section class="sheet import-sheet" aria-label="解析状态" data-ref="card" data-state="${step}">
-        ${statusHtml(state)}
-      </section>
+      ${idleFoot}
+      <section class="sheet import-sheet" aria-label="解析状态" data-ref="card" data-state="${step}">${statusHtml(state)}</section>
       <input type="file" data-ref="file-in" class="sr" accept="video/*,audio/*" aria-label="选择素材文件" />
       <input type="file" data-ref="json-in" class="sr" accept=".json,application/json" aria-label="选择句单 JSON 文件" />
     </main>`
