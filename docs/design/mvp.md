@@ -310,9 +310,9 @@ serve 启动参数（`cli/dictbee_cli/server.py:617`–`:635`）只有 `--host`�
 
 - 首选 `cd cli && uv sync`；无 uv 时用 `python3 -m venv .venv` 后安装 `requirements.txt -e .`（`cli/README.md`）。
 - 桌面端加装可选 extra：`cd cli && uv sync --extra desktop` 或 `.venv/bin/pip install -e '.[desktop]'`；运行期 `HF_HOME` 默认写入产品数据目录的 `hf/`。
-- M2 打包在独立 `.build/venv` 中安装 `packaging/requirements-build.txt` 与 `-e cli[desktop]`；PyInstaller 和 hooks-contrib 成对钉版。模型不进包，首次解析写入产品数据目录 `hf/`。
+- M2 打包在独立 `.build/venv` 中安装 `packaging/requirements-build.txt` 与 `-e cli[desktop]`；PyInstaller 和 hooks-contrib 成对钉版。M2.5 起默认 small 模型随包分发：spec datas → `Contents/Resources/models/faster-whisper-small/`（`sys._MEIPASS` 经符号链接可见），build 前 `packaging/models-small.sha256` 校验，随包 `THIRD_PARTY_NOTICES.md`；其余档位仍按 HF 下载到 `hf/`。
 - 直接依赖是 `faster-whisper`；PyAV 版本由 `cli/pyproject.toml:6`–`:13` 钉住，支持 Python 3.11–3.13。
-- 模型解析顺序：显式 `--model-dir` → `cli/models/faster-whisper-<model>/` → HuggingFace 下载。`download-model.sh` 支持预下载。
+- 模型解析顺序：显式 `--model-dir` → 按运行环境二选一（冻结包查 `sys._MEIPASS/models/faster-whisper-small/`，仓库态查 `cli/models/faster-whisper-<model>/`，冻结态不会再去查 `cli/models/`） → HuggingFace 下载。`download-model.sh` 支持预下载。
 - 运行期只监听本地/局域网端口，不发起业务外联。
 
 ### 4.3 解码与转写
@@ -439,6 +439,7 @@ phase 枚举是 `queued | decode | transcribe | build | done | error | cancelled
 | 批 4 | 可播放探测、无画面收起、遮挡播放行、句单显式保存与离开守卫、听写记录只增不删、范围 / 续听、两态复盘与领域术语统一 |
 | 批 5（当前） | 检查态离开落库、0 词句排除、游标范围、内容指纹去重、续读带、导出口径与文档对账；终审修正：守卫状态机、指纹特性探测、复盘续听入口 |
 | 批 6（M2） | macOS arm64 打包、桌面态标记、冻结态 fd 日志、数据目录覆写与真跑产物验收 |
+| 批 7（M2.5） | 内置 small 模型、锁文件与第三方声明、离线冒烟、桌面态文案 |
 
 每批以项目 `AGENTS.md` 的前端、CLI 与 E2E 回归命令为门禁；E2E 由总管统一调度。
 
@@ -459,7 +460,7 @@ phase 枚举是 `queued | decode | transcribe | build | done | error | cancelled
 | 续听游标 | `SetRow.cursor?` 按 scopeKey 记住最近一次中断；可选字段不升版 |
 | 旧设计 | 不保留旧原型、PWA/A2HS、提示档、模式切换、独立检查屏 |
 | 范围外 | 双语翻译、全量备份导出、移动 tabbar 均不做 |
-| M2 包 | macOS arm64 先不签名、不公证；bundle id 发布后不可改；ASR 模型不进包，首次解析按数据目录下载；捆绑 CPython 3.13.3，发布前升级到最新补丁版重打包 |
+| M2 包 | macOS arm64 先不签名、不公证；bundle id 发布后不可改；默认 small 随包（MIT，锁文件 + 第三方声明）；其他档位 HF 下载；捆绑 CPython 3.13.3，发布前升级到最新补丁版重打包 |
 
 ### 7.2 当前风险与缓解
 
@@ -472,7 +473,7 @@ phase 枚举是 `queued | decode | transcribe | build | done | error | cancelled
 | serve 进程生命周期 | 内存 job 重启丢失有明确提示；结果取走/24h 清理临时文件；取消为段粒度协作取消 |
 | 模型缺失或解码失败 | 模型目录/预下载路径与人话错误；ffmpeg 抽音轨兜底 |
 | 大视频解析耗时 | 单 worker 串行、1 秒轮询、协作取消；可按素材调整断句与模型参数 |
-| 未签名分发 | ad-hoc 签名 + 同渠道 SHA256 仅防损坏，无发布者身份；用户须绕过 Gatekeeper。M3 评估 Developer ID 签名 + 公证；至少 README 写明下载来源与校验步骤 |
+| 未签名分发 | ad-hoc 签名 + 同渠道 SHA256 仅防损坏，无发布者身份；用户须绕过 Gatekeeper。M3 评估 Developer ID 签名 + 公证；至少 README 写明下载来源与校验步骤；DMG 实测 ≈524 MB（GitHub Releases 单文件 2 GB 上限内） |
 
 ---
 

@@ -81,7 +81,7 @@ pywebview 的基础依赖在 macOS / Windows 使用系统自带 GUI 后端；Lin
 模型来源解析顺序（serve/prep 共用，`dictbee_prep.resolve_model_source`）：
 
 1. 显式 `--model-dir`（原样使用）；
-2. `cli/models/faster-whisper-<model>/`（存在且含 `model.bin` 即采用——`download-model.sh` 的产物）；
+2. 按运行环境二选一：冻结包查 `sys._MEIPASS/models/faster-whisper-small/`（M2.5 内置，只有 small）；仓库态查 `cli/models/faster-whisper-<model>/`（存在且含 `model.bin` 即采用——`download-model.sh` 的产物）。冻结态不会再去查 `cli/models/`；
 3. HuggingFace 自动下载（需要能访问 HF，国内直连常被拒）。
 
 装模型（默认 small ≈ 461MiB，默认走官方 huggingface.co，可随时重跑断点续传；国内可先 `export HF_ENDPOINT=https://hf-mirror.com`）：
@@ -90,7 +90,7 @@ pywebview 的基础依赖在 macOS / Windows 使用系统自带 GUI 后端；Lin
 cd cli && ./download-model.sh          # 或 ./download-model.sh tiny / both（两档都拉）
 ```
 
-装好后 `./serve.sh` **不带参数即离线可用**；`cli/models/` 已 gitignore（模型大，不入库）。端点可覆写：`HF_ENDPOINT=https://hf-mirror.com ./download-model.sh`（国内镜像）。没装模型且网络不通时，one-shot 与 serve 任务都会报人话：
+装好后 `./serve.sh` **不带参数即离线可用**；`cli/models/` 已 gitignore（模型大，不入库）。端点可覆写：`HF_ENDPOINT=https://hf-mirror.com ./download-model.sh`（国内镜像）。桌面安装包内置 small，默认解析离线可用；该人话报错通常仅在指定其他档位（`--model tiny/base/medium`）且无网时出现（包内模型文件缺失时也会触发）；`--model-dir` 指向不存在的目录是 faster-whisper 原报错，走「模型加载失败」提示，与网络无关：
 `模型未下载且网络无法访问 HuggingFace。运行 cli/download-model.sh 安装本地模型后重试`（退出码 4）。
 
 ## 解析（一条命令）
@@ -193,13 +193,13 @@ INFO-2：`hdiutil create -format UDZO` 在 macOS 27 会输出 deprecated 警告�
 cd packaging && ./build_mac.sh && ./verify_mac.sh
 ```
 
-构建会先执行 `VITE_BASE=/ pnpm build`，再用 PyInstaller onedir/windowed 产出 `.app`，最后用 `hdiutil` 产出 DMG。产物在 `dist/macos-arm64/`：`DictBee.app`（约 203 MB）、`DictBee-0.1.0-macOS-arm64.dmg`（约 74 MB）与 `SHA256SUMS`；`verify_mac.sh` 会真跑 selftest、端口/日志契约、数据目录覆写、SIGTERM、可选本地模型冒烟与 DMG 副本验收。
+构建会先执行 `VITE_BASE=/ pnpm build`，再做内置模型锁校验，然后用 PyInstaller onedir/windowed 产出 `.app`，最后用 `hdiutil` 产出 DMG。产物在 `dist/macos-arm64/`：`DictBee.app`（实测 `du -sh` 约 670 MiB，权重几乎不可压缩）、`DictBee-0.1.0-macOS-arm64.dmg`（约 500 MiB ≈ 524 MB）与 `SHA256SUMS`；锁文件 `packaging/models-small.sha256` 在 build 前校验，DMG 根与 `.app` 的 `Contents/Resources/` 都含 `THIRD_PARTY_NOTICES.md`。`verify_mac.sh` 会真跑 selftest、端口/日志契约、数据目录覆写、SIGTERM、内置 small 离线冒烟（`HF_HUB_OFFLINE=1`，无 `--model/--model-dir`）与 DMG 副本验收，共 51 项。
 
 下载来源与校验：**只从本仓库 GitHub Releases 下载**。拿到包后执行 `shasum -a 256 -c SHA256SUMS`；同渠道校验值只能防传输损坏，不能防下载渠道被篡改。
 
 产物还包含 `requirements-frozen.txt`（本次构建实际依赖）与捆绑的 Python（见 `Contents/Frameworks/Python.framework`）；**发布前用最新 3.13.x 重打包**。
 
-模型不进包：首次解析按所选模型自动下载到 `<数据目录>/hf`，这与 `download-model.sh` 的 `cli/models/` 不是同一位置；已有本地模型可用 `--model-dir` 指向它。可用 `DICTBEE_DATA_DIR` 把 logs、hf 与该目录承载的运行数据迁移到指定根（WebKit 数据仍按 bundle id 落盘）。
+默认 small 随包分发（MIT；锁文件钉 SHA-256；第三方声明随包）；其他档位仍按 HF 下载到 `<数据目录>/hf`，这与 `download-model.sh` 的 `cli/models/` 不是同一位置；`--model-dir` 优先级不变。可用 `DICTBEE_DATA_DIR` 把 logs、hf 与该目录承载的运行数据迁移到指定根（WebKit 数据仍按 bundle id 落盘）。
 
 未签名说明：本机构建没有 quarantine，可直接双击。下载或 AirDrop 后首次双击可能弹「Apple 无法验证…」；点「完成」（不要移到废纸篓），再打开系统设置 → 隐私与安全性 → 「安全性」→ **仍要打开**。macOS 15 起右键「打开」不再绕过该提示（Apple 102445）。发布后不可改 bundle id `io.github.longtengsong.dictbee`，否则 WebKit 课程/草稿数据会按新 id 另起一份。
 
@@ -224,7 +224,7 @@ cd packaging && ./build_mac.sh && ./verify_mac.sh
 | `--model-dir` | — | 本地模型目录（离线复用/预置） |
 | `--overwrite` | 关 | 覆盖已存在输出 |
 
-退出码：`0` 成功；`2` 参数/文件错误；`3` 解码失败；`4` 模型下载失败。进度与统计（句数/中位词数/耗时/模型名）打在 stderr，stdout 只输出产物路径。
+退出码：`0` 成功；`2` 参数/文件错误；`3` 解码失败；`4` 模型加载或下载失败（桌面端内置 small，默认不触发下载）。进度与统计（句数/中位词数/耗时/模型名）打在 stderr，stdout 只输出产物路径。
 
 serve（网页导入）按 job 透传：parse 表单字段 `vad` / `pauseSplitMs` / `maxWords` / `maxSec` / `minWords` / `padStartMs` / `initialPrompt` / `hotwords`；`vad` 空串/缺字段按 `auto`；`dropLowConf` 由服务端固定默认开，不是表单字段。
 

@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # DictBee macOS arm64 产物验收（M2）：真跑 selftest、端口/日志契约、SIGTERM、
-# 可选本地模型转写、WebKit 目录与 DMG。未签名本机构建预期 spctl rejected。
+# 内置 small 模型离线转写冒烟（HF_HUB_OFFLINE=1，不传 --model/--model-dir）、
+# WebKit 目录与 DMG。未签名本机构建预期 spctl rejected。
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")/.."; REPO="$PWD"
 DIST="$REPO/dist/macos-arm64"; APP="$DIST/DictBee.app"; EXE="$APP/Contents/MacOS/DictBee"
+LOCK="$REPO/packaging/models-small.sha256"; BUNDLED="$APP/Contents/Resources/models/faster-whisper-small"
 VERIFY_PORT="${VERIFY_PORT:-8799}"; DEFAULT_PORT=8766; OVERRIDE_PORT=8801
 SIGTERM_PORT=8802; SMOKE_PORT=8803; LS_PORT=8804; COPY_PORT=8805
 RUN_ID="$(date +%Y%m%d-%H%M%S)-$$"; WORK="$REPO/.build/verify/run-$RUN_ID"; PY=/usr/bin/python3
@@ -125,6 +127,27 @@ if grep -rla '/Users/' "$APP/Contents/Resources" --include='*.pyc' >/dev/null 2>
 else
   pass "no /Users/ in bundled .pyc"
 fi
+if [ "$(ls -A "$BUNDLED" 2>/dev/null | sort)" = "$(grep -v '^#' "$LOCK" | awk '$2{print $2}' | sort)" ] && \
+   grep -v '^#' "$LOCK" | awk '$2{print $2}' | while IFS= read -r f; do [ -f "$BUNDLED/$f" ] || exit 1; done; then
+  pass "bundled model files exactly match lock"
+else
+  fail "bundled model files exactly match lock"
+fi
+if [ -f "$BUNDLED/model.bin" ] && [ "$(wc -c < "$BUNDLED/model.bin" | tr -d ' ')" -ge $((50 * 1024 * 1024)) ]; then
+  pass "bundled model.bin >= 50MiB"
+else
+  fail "bundled model.bin >= 50MiB"
+fi
+if ( cd "$BUNDLED" 2>/dev/null && grep -v '^#' "$LOCK" | shasum -a 256 -c - ) >&2; then
+  pass "bundled model sha256 matches packaging/models-small.sha256"
+else
+  fail "bundled model sha256 matches packaging/models-small.sha256"
+fi
+if [ -f "$APP/Contents/Resources/THIRD_PARTY_NOTICES.md" ] && [ -s "$APP/Contents/Resources/THIRD_PARTY_NOTICES.md" ]; then
+  pass "third-party notices bundled"
+else
+  fail "third-party notices bundled"
+fi
 SPCTL="$(spctl --assess --type execute "$APP" 2>&1 || true)"; log "INFO spctl: $SPCTL"
 
 log "2/10 --help"
@@ -180,18 +203,15 @@ if port_busy "$SIGTERM_PORT"; then fail "sigterm port free (not killed)"; else
 fi
 
 log "7/10 transcription smoke"
-MODEL_DIR="$REPO/cli/models/faster-whisper-tiny"
-if [ ! -f "$MODEL_DIR/model.bin" ]; then
-  log "SKIP: cli/models/faster-whisper-tiny/model.bin absent"
-else
-  SMOKE_DIR="$WORK/smoke"; mkdir -p "$SMOKE_DIR"
+if port_busy "$SMOKE_PORT"; then fail "smoke port free (not killed)"; else
+  SMOKE_DIR="$WORK/smoke"; mkdir -p "$SMOKE_DIR" "$SMOKE_DIR/data"
   "$PY" - "$SMOKE_DIR/tone.wav" <<'PYEOF'
 import math, struct, sys, wave
 with wave.open(sys.argv[1], "wb") as w:
     w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000)
     w.writeframes(b"".join(struct.pack("<h", int(12000 * math.sin(2 * math.pi * 440 * i / 16000))) for i in range(32000)))
 PYEOF
-  "$EXE" --model tiny --model-dir "$MODEL_DIR" --port "$SMOKE_PORT" --log-dir "$SMOKE_DIR" >/dev/null 2>&1 & SMOKE_PID=$!
+  HF_HUB_OFFLINE=1 HF_ENDPOINT=http://127.0.0.1:9 DICTBEE_DATA_DIR="$SMOKE_DIR/data" "$EXE" --port "$SMOKE_PORT" --log-dir "$SMOKE_DIR" >/dev/null 2>&1 & SMOKE_PID=$!
   if wait_log "$SMOKE_DIR/desktop.log" '\[desktop\] listening' "$SMOKE_PID" 30; then
     JOB_JSON="$SMOKE_DIR/job.json"
     if wait_http "http://127.0.0.1:$SMOKE_PORT/api/ping" "$SMOKE_PID" && curl -fsS -F "file=@$SMOKE_DIR/tone.wav" -F "initialPrompt=Hello." "http://127.0.0.1:$SMOKE_PORT/api/parse" >"$JOB_JSON"; then
@@ -208,6 +228,11 @@ PYEOF
       else fail "transcription smoke (phase=$PHASE)"; fi
     else fail "smoke parse POST"; fi
   else fail "smoke gui listening"; fi
+  if grep -q '加载模型 .*/models/faster-whisper-small（' "$SMOKE_DIR/desktop.log" 2>/dev/null; then
+    pass "smoke model source = bundled small"
+  else
+    fail "smoke model source = bundled small"
+  fi
   if [ -n "$SMOKE_PID" ] && kill -0 "$SMOKE_PID" 2>/dev/null; then
     kill -TERM "$SMOKE_PID"; set +e; wait "$SMOKE_PID" 2>/dev/null; set -e
   fi
@@ -224,6 +249,7 @@ MOUNT="$WORK/mount"; mkdir -p "$MOUNT" "$WORK/copy"
 if hdiutil attach "$DMG" -readonly -nobrowse -mountpoint "$MOUNT" >/dev/null 2>&1; then
   MOUNTED=1; pass "dmg mount"
   if [ -L "$MOUNT/Applications" ] && [ "$(readlink "$MOUNT/Applications")" = "/Applications" ]; then pass "Applications link"; else fail "Applications link"; fi
+  if [ -f "$MOUNT/THIRD_PARTY_NOTICES.md" ] && [ -s "$MOUNT/THIRD_PARTY_NOTICES.md" ]; then pass "notices at DMG root"; else fail "notices at DMG root"; fi
   chk "mounted app codesign" codesign --verify --deep --strict "$MOUNT/DictBee.app"
   if ditto "$MOUNT/DictBee.app" "$WORK/copy/DictBee.app"; then pass "dmg ditto copy"; else fail "dmg ditto copy"; fi
   if hdiutil detach "$MOUNT" >/dev/null 2>&1; then MOUNTED=0; pass "dmg unmount"; else fail "dmg unmount"; fi

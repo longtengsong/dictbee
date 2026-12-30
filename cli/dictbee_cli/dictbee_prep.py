@@ -6,7 +6,7 @@ faster-whisper（PyAV 解码音轨，不依赖系统 ffmpeg）词级转写 → �
 （保起音尾音调参，见 VAD_PARAMETERS），不可信走全音频回退；
 word_timestamps=True、beam_size=5、temperature=0；initial_prompt/hotwords 可选
 （缺省 None 不传，行为与未加参数前一致）。
-退出码：0 成功；2 参数/文件错误；3 解码失败；4 模型下载失败。
+退出码：0 成功；2 参数/文件错误；3 解码失败；4 模型加载或下载失败。
 """
 
 from __future__ import annotations
@@ -102,7 +102,7 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(
         prog="dictbee-prep",
         description="DictBee MVP：对音/视频转写并断句，产出句单 JSON v2（dictbee.sentences）。",
-        epilog="退出码：0 成功 / 2 参数或文件错误 / 3 解码失败 / 4 模型下载失败",
+        epilog="退出码：0 成功 / 2 参数或文件错误 / 3 解码失败 / 4 模型加载或下载失败",
     )
     p.add_argument("media", help="输入音/视频文件（mp4 等，音轨经 PyAV 解码，无需系统 ffmpeg）")
     p.add_argument("-o", "--out", help="输出 JSON 路径；默认 <媒体名>.sentences.json（同目录）")
@@ -166,17 +166,31 @@ def resolve_device(arg: str) -> str:
         return "cpu"
 
 
+def _default_model_base() -> Path:
+    """resolve_model_source 的 base 缺省值：
+    PyInstaller 冻结包 → sys._MEIPASS（onedir .app 下 = Contents/Frameworks；datas 真身在
+    Contents/Resources，PyInstaller 在 Frameworks 侧建同名符号链接；M2.5 起内置 small）；
+    仓库态 → cli/（本文件上两级，download-model.sh 产物目录）。
+    显式读 sys._MEIPASS，不依赖 __file__ 在冻结态恰好落在 _MEIPASS 下的巧合。"""
+    if getattr(sys, "frozen", False) and getattr(sys, "_MEIPASS", None):
+        return Path(sys._MEIPASS)
+    return Path(__file__).resolve().parent.parent
+
+
 def resolve_model_source(model_dir: Optional[str], model: str,
                          base: Optional[Path] = None) -> str:
-    """模型来源三级解析（serve/prep 共用）：
+    """模型来源三级解析（四个落点：--model-dir / 冻结包 _MEIPASS/models / 仓库 cli/models / HF 名）（serve/prep 共用）：
 
     1) 显式 --model-dir（离线复用/预置，原样使用，不存在时保留 faster-whisper 原报错）；
-    2) cli/models/faster-whisper-<model>（download-model.sh 的产物，含 model.bin 才采用）；
+    2) <base>/models/faster-whisper-<model>（含 model.bin 才采用）。base 缺省：冻结包 =
+       sys._MEIPASS（M2.5 起包内只有 small）；仓库 = cli/（download-model.sh 产物）。
+       包内没有的档位（tiny/base/medium）在此落空 → 走 3），行为与 M2 一致；
     3) HF 档位名（faster-whisper 自动下载，需要能访问 HuggingFace）。
+    base 参数仅供测试注入，优先级高于冻结态探测。
     """
     if model_dir:
         return model_dir
-    root = Path(base) if base is not None else Path(__file__).resolve().parent.parent
+    root = Path(base) if base is not None else _default_model_base()
     local = root / "models" / f"faster-whisper-{model}"
     if (local / "model.bin").is_file():
         return str(local)
@@ -201,7 +215,7 @@ _MODEL_ERR_TEXT = (
 
 
 class ModelNotFoundError(RuntimeError):
-    """模型本地没有（--model-dir / cli/models 都落空）且网络也拉不到 → 人话提示（退出码 4）。"""
+    """模型本地没有（--model-dir / 冻结包 _MEIPASS/models / 仓库 cli/models 都落空）且网络也拉不到 → 人话提示（退出码 4）。"""
 
 
 def is_model_download_failure(e: BaseException) -> bool:

@@ -159,7 +159,8 @@ export function cliPort(): number {
   return Number.isInteger(raw) && raw > 0 && raw < 65536 ? raw : DEFAULT_PORT
 }
 
-const DESKTOP_MODEL_HINT = '请检查网络后重试；DictBee 首次解析会自动下载模型（需联网，约数百 MB）'
+const DESKTOP_MODEL_HINT = 'DictBee 安装包已内置 small 模型，默认解析不需要联网；只有另行指定了其他模型档位时才需要下载'
+const DESKTOP_MODEL_REINSTALL = '若没有指定过其他模型，请重新安装 DictBee'
 
 /** serve 主地址：?cliHost= 优先；否则回环固定 127.0.0.1 字面量（localhost 可能被解析成 ::1，
  * 探针会被 IPv4 单栈拒连）、私网 hostname 原样保留（此时 CLI 需 --host 0.0.0.0）、公网回退回环。 */
@@ -322,21 +323,24 @@ export async function cancelJob(base: string, jobId: string, signal?: AbortSigna
 /**
  * job 失败文案 → 人话，映射 one-shot 退出码语义（§4.1：2 参数/文件、3 解码、4 模型下载）。
  * serve 的 error 是服务端异常串（如 "RuntimeError: …"），按关键词归类后附原话。
+ * 桌面态模型下载分支的两种触发：用户 --model tiny/base/medium（HF 名下载）；或包内 small 缺文件 →
+ * is_file() 为假回落 HF 名 small。包内 small 损坏但文件在 → 落到模型加载失败分支。
+ * 两条路径都必须同时给出「指定了其他档位→需要联网下载」与「未指定→重装」。
  */
 export function humanizeJobError(raw: string | null | undefined, desktop: boolean = isDesktop()): string {
   let s = raw ?? ''
-  if (desktop) s = s.replace('运行 cli/download-model.sh 安装本地模型后重试', DESKTOP_MODEL_HINT)
+  if (desktop) s = s.replace('运行 cli/download-model.sh 安装本地模型后重试', `${DESKTOP_MODEL_HINT}。${DESKTOP_MODEL_REINSTALL}。`)
   if (/download-model\.sh|模型未下载且网络无法访问/.test(s)) {
     return s // 服务端已转成人话（ModelNotFoundError/MODEL_FIX_HINT），原样透传不再二次包装
   }
   if (/模型|model|下载|HF|huggingface|ctranslate/i.test(s)) {
     if (/LocalEntryNotFoundError|ConnectError|Connection refused|HF_HUB_OFFLINE|无法访问/i.test(s)) {
       return desktop
-        ? `模型未下载且网络无法访问 HuggingFace。${DESKTOP_MODEL_HINT}。服务原话：${s}`
+        ? `模型未下载且网络无法访问 HuggingFace。${DESKTOP_MODEL_HINT}。${DESKTOP_MODEL_REINSTALL}。服务原话：${s}`
         : `模型未下载且网络无法访问 HuggingFace。运行 cli/download-model.sh 安装本地模型后重试（对应 CLI 退出码 4）。服务原话：${s}`
     }
     return desktop
-      ? `模型加载或下载失败：请检查网络后重试。服务原话：${s}`
+      ? `模型加载失败：${DESKTOP_MODEL_HINT}。若问题持续，请重新安装 DictBee。服务原话：${s}`
       : `模型加载或下载失败（对应 CLI 退出码 4）：检查网络，国内可 export HF_ENDPOINT=https://hf-mirror.com 加速；离线机器用 --model-dir 预置模型。服务原话：${s}`
   }
   if (/解码|decode|PyAV|容器|format|audio/i.test(s)) {

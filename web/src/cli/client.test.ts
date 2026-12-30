@@ -349,6 +349,29 @@ describe('地址推导', () => {
     expect(humanizeJobError('ValueError: invalid param', false)).toContain('（对应 CLI 退出码 2）')
   })
 
+  it('humanizeJobError 桌面态模型文案：内置 small、不宣称首次下载、隐藏 download-model.sh', () => {
+    const raw = 'ModelNotFoundError: 模型未下载且网络无法访问 HuggingFace。运行 cli/download-model.sh 安装本地模型后重试（原始错误：LocalEntryNotFoundError: Got: ConnectError）'
+    const serverHint = humanizeJobError(raw, true)
+    expect(serverHint).toContain('内置 small 模型')
+    expect(serverHint).toContain('重新安装 DictBee')
+    expect(serverHint).not.toContain('download-model.sh')
+    expect(serverHint).not.toContain('自动下载模型')
+    expect(serverHint).toContain('模型未下载且网络无法访问')            // 服务端原话保留
+    const connect = humanizeJobError('RuntimeError: model download failed: ConnectError: Connection refused', true)
+    expect(connect).toContain('内置 small 模型')
+    expect(connect).toContain('重新安装 DictBee')
+    expect(connect).toContain('服务原话')
+    expect(humanizeJobError(raw, false)).toContain('运行 cli/download-model.sh')   // 浏览器态不变
+  })
+
+  it('humanizeJobError 桌面态模型加载失败不再只让用户查网络', () => {
+    const s = humanizeJobError('RuntimeError: Failed to load model from /x', true)
+    expect(s).toContain('模型加载失败')
+    expect(s).toContain('安装包已内置 small 模型')
+    expect(s).not.toContain('请检查网络')
+    expect(s).not.toContain('退出码')
+  })
+
   it('startParse 显式空 fileName / Blob 无 name 回 upload；参数 undefined 不入表单', async () => {
     mockFetch((_url, init) => {
       const body = init?.body as FormData
@@ -396,12 +419,12 @@ describe('桌面态契约', () => {
     expect(message).toContain('重新打开 DictBee')
   })
 
-  it('桌面态模型文案替换终端命令并提供自动下载兜底', () => {
+  it('桌面态模型文案替换终端命令并说明内置 small 模型', () => {
     stubLocation('127.0.0.1', '?cliPort=8766&desktop=1')
     const raw = 'ModelNotFoundError: 模型未下载且网络无法访问 HuggingFace。运行 cli/download-model.sh 安装本地模型后重试'
     const modelMessage = humanizeJobError(raw)
     expect(modelMessage).not.toContain('download-model.sh')
-    expect(modelMessage).toContain('自动下载')
+    expect(modelMessage).toContain('内置 small 模型')
     expect(humanizeJobError(null)).not.toContain('终端')
     expect(humanizeJobError(null)).toContain('解析失败')
   })
